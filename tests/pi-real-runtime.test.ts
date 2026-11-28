@@ -16,8 +16,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const executable = process.env.ENDO_PI_EXECUTABLE;
 
@@ -118,7 +118,7 @@ describe.runIf(executable !== undefined && executable.length > 0)("real Pi accep
 		expect(await session.waitForSettled(60_000)).toBe(true);
 		await session.close();
 
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const events = store.page({ limit: 10_000 }).events;
 		const record = store.record("endo.evidence.real-pi-acceptance");
 		store.close();

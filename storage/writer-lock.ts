@@ -24,7 +24,7 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 /** Thrown when another live session attachment already holds the store's writer lock (or recovery is blocked). */
 export class EndoStoreLockedErrorV0 extends Error {
@@ -73,6 +73,8 @@ type ReadLockResult =
 	| { readonly state: "malformed"; readonly raw: string | null }
 	| { readonly state: "ok"; readonly raw: string; readonly holder: ParsedLockHolder };
 
+export class EndoPartialPidLockErrorV0 extends TypeError {}
+
 export function readEndoLockRecordV0(path: string): { raw: string; value: Record<string, unknown> } | null {
 	let fd: number;
 	try {
@@ -92,7 +94,14 @@ export function readEndoLockRecordV0(path: string): { raw: string; value: Record
 		}
 		if (length === bytes.length) throw new TypeError("lock exceeds 4096 bytes");
 		const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length));
-		const value: unknown = JSON.parse(raw);
+		let value: unknown;
+		try {
+			value = JSON.parse(raw);
+		} catch (error) {
+			if (raw === "" || '{"pid":'.startsWith(raw) || (raw.startsWith('{"pid":') && !raw.includes('"format"')))
+				throw new EndoPartialPidLockErrorV0("incomplete PID lock");
+			throw error;
+		}
 		if (typeof value !== "object" || value === null || Array.isArray(value))
 			throw new TypeError("lock is not a JSON object");
 		return { raw, value: value as Record<string, unknown> };
@@ -182,6 +191,43 @@ export function acquireEndoEventStoreWriterLockV0(
 	options: EndoEventStoreWriterLockOptionsV0 = {},
 ): () => void {
 	return acquireEndoWriterLockHandleV0(root, attachment, options).release;
+}
+
+/** A held legacy writer lock: the only admission to a writable legacy event store (R1 #10). */
+export interface EndoLegacyWriterLockV0 {
+	readonly root: string;
+	assertHeld(): void;
+	release(): void;
+}
+
+const legacyWriterLocks = new WeakSet<EndoLegacyWriterLockV0>();
+
+/** Take the root's legacy writer lock and return the handle a writable legacy store requires. */
+export function acquireEndoLegacyWriterLockV0(
+	root: string,
+	attachment: string,
+	options: EndoEventStoreWriterLockOptionsV0 = {},
+): EndoLegacyWriterLockV0 {
+	root = resolve(root);
+	const path = join(root, "events", "session-attachment.lock");
+	if (options.lockPath !== undefined && resolve(options.lockPath) !== path)
+		throw new TypeError("the legacy writer lock must use the root's canonical lock path");
+	const held = acquireEndoWriterLockHandleV0(root, attachment, { ...options, lockPath: path });
+	const handle: EndoLegacyWriterLockV0 = Object.freeze({
+		root: resolve(root),
+		assertHeld: () => held.assertHeld(),
+		release: () => held.release(),
+	});
+	legacyWriterLocks.add(handle);
+	return handle;
+}
+
+/** Refuse unless `handle` was minted by acquireEndoLegacyWriterLockV0 for `root` and its lock file still holds its token. */
+export function assertEndoLegacyWriterLockV0(root: string, handle: EndoLegacyWriterLockV0 | undefined): void {
+	if (handle === undefined || !legacyWriterLocks.has(handle))
+		throw new TypeError("a writable legacy event store requires a held legacy writer lock handle");
+	if (handle.root !== resolve(root)) throw new TypeError("the legacy writer lock handle belongs to another root");
+	handle.assertHeld();
 }
 
 export function acquireEndoWriterLockHandleV0(

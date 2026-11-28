@@ -13,6 +13,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
 import { event, seedRegistry } from "../tests/cockpit-fixtures.ts";
 
 function option(name: string): string | undefined {
@@ -50,7 +51,8 @@ async function request(url: string): Promise<{ ms: number; bytes: number; status
 function seed(dir: string, events: number): number {
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
-	const store = createEndoDurableEventStoreV0(dir);
+	const writerLock = acquireEndoLegacyWriterLockV0(dir, "endo.bench-cockpit");
+	const store = createEndoDurableEventStoreV0(dir, { writerLock });
 	for (let index = 0; index < events; index += 1)
 		store.ingest(
 			event(
@@ -60,6 +62,7 @@ function seed(dir: string, events: number): number {
 			),
 		);
 	store.close();
+	writerLock.release();
 	seedRegistry(dir);
 	return statSync(join(dir, "events", "events.log")).size;
 }

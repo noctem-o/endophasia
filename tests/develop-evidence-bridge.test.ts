@@ -64,7 +64,7 @@ import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const H = (c: string) => c.repeat(64);
@@ -275,7 +275,7 @@ async function buildPositiveFixture(
 	});
 
 	if (options.withAuth !== false) {
-		const evStore = createEndoDurableEventStoreV0(root);
+		const evStore = openTestLegacyStoreV0(root);
 		const runEndKind = options.runEndKind ?? "lifecycle.run-completed";
 		const events: EndoEventV0[] = [
 			makeEvent({

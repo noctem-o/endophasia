@@ -110,16 +110,16 @@ export function ingestCommand(argv: readonly string[]): void {
 		throw new TypeError("usage: endo ingest [<root> | --root dir] <file>");
 	announceEndoRootV0(taken);
 	const value = readJsonValueV0(file);
-	const release = acquireEndoLegacyStoreWriterV0(root, "endo.ingest");
+	const lock = acquireEndoLegacyStoreWriterV0(root, "endo.ingest");
 	try {
-		const store = createEndoDurableEventStoreV0(root);
+		const store = createEndoDurableEventStoreV0(root, { writerLock: lock });
 		try {
 			console.log(canonicalEndoJsonV0(store.ingest(value)));
 		} finally {
 			store.close();
 		}
 	} finally {
-		release();
+		lock.release();
 	}
 }
 

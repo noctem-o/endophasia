@@ -31,7 +31,6 @@ import {
 	validateEndoCockpitSessionTimelineV0,
 } from "../protocol/cockpit.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { createEndoFrameLogV0, endoFrameBytesV0 } from "../storage/log.ts";
 import {
@@ -65,6 +64,7 @@ import {
 	TEST_KEY,
 	validateEndoCockpitSnapshotV0,
 } from "./cockpit-keyed.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 afterAll(() => removeTempRoots((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -484,7 +484,7 @@ describe("independent histories and freshness", () => {
 		expect(second.runtimes[0]!.identity.source.watermark).not.toEqual(identity.watermark);
 		expect(second.runtimes[0]!.identity.source.watermark!.counts).toMatchObject({ change: 1, notification: 1 });
 
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event("tool.started", { toolName: "late" }, { id: "endo.event.late.1" }));
 		store.close();
 		const third = readEndoCockpitSnapshotV0(root);
@@ -500,7 +500,7 @@ describe("independent histories and freshness", () => {
 		expect(checkEndoCockpitSourceFreshnessV0(root, held)).toBe("unchanged");
 		expect(checkEndoCockpitSourceFreshnessV0(root, heldRegistry)).toBe("unchanged");
 
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event("tool.finished", {}, { id: "endo.event.late.2" }));
 		store.close();
 		expect(checkEndoCockpitSourceFreshnessV0(root, held)).toBe("advanced");

@@ -43,8 +43,8 @@ import {
 	loadOrCreateEndoDigestKeyV0,
 	readEndoDigestKeyV0,
 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { FAKE_TRAJECTORY_DIGEST_KEYS } from "./fixtures/trajectory/record-fake.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const REAL = "research/pi-conformance/1.0.1/lifecycle";
@@ -77,7 +77,7 @@ function trajectory(directory: string, name: string, label?: string): EndoTrajec
 	const events = lines(file);
 	const root = mkdtempSync(join(tmpdir(), "endo-trajectory-"));
 	dirs.push(root);
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	for (const event of events) store.ingest(event);
 	store.close();
 	return trajectoryFromStoreV0(root, piSession(events), { label: label ?? file });
@@ -966,7 +966,7 @@ describe("endo trajectory show / diff", () => {
 		const events = lines(`${REAL}/${name}.events.jsonl`);
 		const root = mkdtempSync(join(tmpdir(), "endo-trajectory-cli-"));
 		dirs.push(root);
-		const created = createEndoDurableEventStoreV0(root);
+		const created = openTestLegacyStoreV0(root);
 		for (const event of events) created.ingest(event);
 		created.close();
 		return { root, session: piSession(events) };

@@ -27,6 +27,7 @@ import { event, ingestAll, removeTempRoots, tempRoot, treeHash } from "./cockpit
 import { capabilityOf, get, raw, send, serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY, TEST_KEY } from "./cockpit-keyed.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const path = "/api/v0/compare/candidates";
 type Candidate = EndoCockpitCompareCandidatesV0["candidates"][number];
@@ -74,7 +75,7 @@ function dsh(root: string, id = "session-1", tail = false) {
 	header.id = id;
 	lines[0] = JSON.stringify(header);
 	const bytes = Buffer.from(`${lines.join("\n")}\n`);
-	const store = storage.createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	try {
 		const report = importDshSessionBytesV0(tail ? bytes.subarray(0, bytes.length - 30) : bytes, store, {
 			digestKey: OTHER_KEY,

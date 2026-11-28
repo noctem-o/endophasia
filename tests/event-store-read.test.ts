@@ -39,6 +39,7 @@ import {
 	recoverEndoAttachmentTailV0,
 } from "../storage/store-format-write.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const growth = vi.hoisted(() => ({ hook: null as ((path: string) => void) | null }));
 vi.mock("../storage/log.ts", async (original) => {
@@ -75,7 +76,7 @@ function add(root: string, attachment: string, ...events: EndoEventV0[]) {
 	}
 }
 function addLegacy(root: string, ...events: EndoEventV0[]) {
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	try {
 		for (const event of events) store.ingest(event);
 	} finally {
@@ -262,7 +263,7 @@ it("retains identical and conflicting duplicate events, and refuses a derivation
 
 it("keeps the legacy section and the attachment called legacy distinct, including their cursors", () => {
 	const root = scratch();
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	store.ingest(concurrentEvent("legacy"));
 	store.close();
 	migrateEndoEventStoreV0(root, true);
@@ -527,7 +528,7 @@ it("treats dead migrator temps as residue, not sentinel loss, and resumes an int
 		`${JSON.stringify({ pid: 999999999, attachment: "endo-store-migrate:dead", at: "2026-11-28T00:00:00Z" })}\n`,
 	);
 	writeFileSync(temp, "{}\n");
-	acquireEndoLegacyStoreWriterV0(root, "pi.one")();
+	acquireEndoLegacyStoreWriterV0(root, "pi.one").release();
 	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
 	expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
 	expect(existsSync(temp)).toBe(false);

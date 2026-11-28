@@ -29,9 +29,9 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import { endoFixtureDigestKeyPathV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { archiveEndoWorkspaceV0 } from "../storage/workspace-snapshot.ts";
 import { verifiedInitialCheckpointFixtureV0 } from "./fixtures/verified-initial-checkpoint.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 let fixture: Awaited<ReturnType<typeof verifiedInitialCheckpointFixtureV0>>;
 const baseline: EndoExperimentConditionV0 = {
@@ -351,7 +351,7 @@ describe("verified sibling initial-state preparation", () => {
 			const event = events.find((e) => e.kind === "capture.workspace-snapshot")!;
 			(event.payload as { workspace: string }).workspace = "mutated";
 			rmSync(join(source, "capture", "events", "events.log"));
-			const store = createEndoDurableEventStoreV0(join(source, "capture"));
+			const store = openTestLegacyStoreV0(join(source, "capture"));
 			try {
 				for (const e of events) store.ingest(e);
 			} finally {

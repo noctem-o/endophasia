@@ -18,8 +18,8 @@ import {
 } from "../adapters/pi/evidence.ts";
 import type { EndoConformanceClassificationV0 } from "../protocol/evaluation.ts";
 import type { EndoHarnessFingerprintV0 } from "../protocol/harness.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -232,7 +232,7 @@ describe("Pi boundary: the runtime and its configuration", () => {
 		expect(statusOf(session.capabilityState, "control.thinking")).toBe("unverified");
 		await expect(session.setThinkingLevel("low")).rejects.toBeInstanceOf(PiCapabilityNotAdmittedErrorV0);
 		await session.close();
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const kinds = store.page({ limit: 10_000 }).events.map((event) => event.kind);
 		store.close();
 		expect(kinds).toContain("harness.runtime-changed");

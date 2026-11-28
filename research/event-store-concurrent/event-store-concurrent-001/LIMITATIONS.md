@@ -7,3 +7,13 @@
 - The format contract assumes cooperative local POSIX users and a writable parent for staging the complete initialisation directory; NFS, arbitrary FUSE, hostile ancestor replacement and noncooperative writers are not fenced. A crashed process may leave same-filesystem scratch staging beside the root. A lost sentinel in the brief window before any witness or stream exists leaves no format evidence for a reader to rediscover. Once any survives, its loss is detectable. A witness missing after a valid sentinel may be completed; the sentinel may not.
 - Verification of a sibling snapshot never proves it was simultaneous with another. Discovery is bounded and the absence of a visible event is not an exclusion of its route. Foreign ownership checks cover recognised qualified Pi and Codex producers; arbitrary producer strings do not prove ownership. Conflicting duplicates between attachment streams have no tie-break: both copies lose evidence (D-R2-01). The earlier "later enumerated copy is degraded" rule was deleted because enumeration is not chronology and contradicted A1 ARCHITECTURE §5 and §6.3.
 - A drift report distinguishes observed and sealed size/hash; it doesn't enumerate quarantine files or count an unverified suffix as events. The fixture tests changed bytes on isolated roots; no claim is made about power-loss mechanics beyond the specified POSIX assumptions. Migration truly requires every old unlocked process to be stopped.
+
+## Accepted risks until layer 2 lands
+
+- R1 #10 (registry half) belongs to E/F: duplicate-id refusal must run under the numbered `records.lock.<n>` introduced there. An attachment-only guard misses the CLI identify path, which holds no attachment lock.
+- R2-10: keep bounded seal-diagnostic coverage on the follow-up list. Whole-sentinel witness comparison now rejects non-seal mismatches.
+- R2-11: bounded discovery still depends on filesystem enumeration for unprioritized entries. Segment order and priority handling were addressed in the first pass.
+- R2-12: the DSH canary now reads stream bytes; temporary and discard target hardening in `truncateTo` is deferred.
+- R2-13: ACP prefixes are now recognised in the ownership check; independent ACP provenance coverage remains deferred.
+- R2-14: stale recovery hint and wait behavior around a pre-existing `.recover` are deferred.
+- R2-15: the remaining test-oracle gaps are deferred until E/F's consumer surfaces settle.

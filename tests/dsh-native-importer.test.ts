@@ -41,8 +41,8 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { compareEndoTrajectoriesV0, endoRecordDigestV0 } from "../runtime/contracts/trajectory.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FIXTURES = join(ROOT, "research", "dsh-native", "fixtures", "real");
@@ -720,7 +720,7 @@ describe("no private content survives the whole path (SYNTHETIC canaries on a re
 		const dirtyHeader = { ...header, id: "/CANARY-SESSION-ID", cwd: "/CANARY-CWD/ws", agentPreset: "CANARY-PRESET" };
 		// Through the durable store, to disk, and out again as a trajectory.
 		const root = scratch();
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const report = importDshSessionBytesV0(encodeFrames(dirtyHeader, dirty, 4), store, options);
 		expect(report.status, JSON.stringify(report.refusals)).toBe("imported");
 		const stored = store.page({ limit: 10000 }).events;

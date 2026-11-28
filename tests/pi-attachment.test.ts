@@ -18,6 +18,7 @@ import { validateEndoCapabilityStateV0, validateEndoSourceEntryRefV0 } from "../
 import { replayEndoEventRecordV0 } from "../runtime/contracts/event-replay.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { type FakePiInstall, fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -49,7 +50,7 @@ function attachment(install: FakePiInstall, root: string, cwd: string, extra: Re
 }
 
 function allEvents(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root);
+	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
 	const events = store.page({ limit: 10_000 }).events;
 	store.close();
 	return events;
@@ -460,10 +461,10 @@ describe("session attachment", () => {
 		await session.prompt("hello");
 		await session.waitForSettled(10_000);
 		await session.close();
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const record = store.record("endo.evidence.pi-session-record");
 		store.close();
-		const reopened = createEndoDurableEventStoreV0(root);
+		const reopened = openTestLegacyStoreV0(root);
 		const again = reopened.record("endo.evidence.pi-session-record");
 		reopened.close();
 		expect(again.digest).toBe(record.digest);

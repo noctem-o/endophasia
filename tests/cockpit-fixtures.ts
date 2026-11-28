@@ -17,8 +17,8 @@ import type {
 } from "../protocol/harness.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { endoHarnessRegistryDirectoryV0, openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 export const SPECIMEN = fileURLToPath(new URL("../research/pi-conformance/1.0.0/", import.meta.url));
 export const LIFECYCLE_FIXTURES = fileURLToPath(new URL("./fixtures/pi-lifecycle/fake-pi-1.0.0/", import.meta.url));
@@ -72,7 +72,7 @@ export function lifecycleEvents(name: string): EndoEventV0[] {
 }
 
 export function ingestAll(root: string, events: readonly unknown[]): void {
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	for (const event of events) store.ingest(event);
 	store.close();
 }

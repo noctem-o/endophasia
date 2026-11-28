@@ -14,8 +14,8 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoArtifactV0, EndoCandidateV0, EndoExperimentRecordV0 } from "../protocol/evolution.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -104,7 +104,7 @@ describe("integration — golden path: record, compact, close, reopen, replay, v
 
 		// -- session 1: record everything --------------------------------------
 		const recordBefore = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			store.ingest(event("endo.event.g1", 1));
 			store.ingest(event("endo.event.g2", 2));
 			store.ingest(event("endo.event.g3", 3));
@@ -149,7 +149,7 @@ describe("integration — golden path: record, compact, close, reopen, replay, v
 
 		// -- session 2: everything reopens content-identically -------------------
 		const recordAfter = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			expect(store.length).toBe(3);
 			expect(store.recovery()).toMatchObject({
 				recovered: false,
@@ -215,20 +215,20 @@ describe("integration — adversarial: corruption is refused, never repaired", (
 		const root = tempDir("endo-ig-torn-");
 		const logFile = join(root, "events", "events.log");
 		{
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			store.ingest(event("endo.event.t1", 1));
 			store.ingest(event("endo.event.t2", 2));
 			store.close();
 		}
 		const before = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			const value = canonicalEndoJsonV0(store.record("endo.evidence.rec-t"));
 			store.close();
 			return value;
 		})();
 		rawAppend(logFile, Buffer.from([0, 0, 0, 6, 1, 2, 3, 4, 5, 6]));
 		{
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			expect(store.recovery()).toMatchObject({
 				recovered: true,
 				discardedPartial: true,
@@ -241,7 +241,7 @@ describe("integration — adversarial: corruption is refused, never repaired", (
 			store.close();
 		}
 		const after = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			expect(store.recovery()).toMatchObject({
 				recovered: false,
 				discardedPartial: false,
@@ -262,13 +262,13 @@ describe("integration — adversarial: corruption is refused, never repaired", (
 		const root = tempDir("endo-ig-sealed-");
 		const logFile = join(root, "events", "events.log");
 		{
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			store.ingest(event("endo.event.s1", 1));
 			store.ingest(event("endo.event.s2", 2));
 			store.close();
 		}
 		flipByte(logFile, 8);
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		expect(store.recovery()).toMatchObject({
 			recovered: false,
 			discardedPartial: false,
@@ -317,7 +317,7 @@ describe("integration — adversarial: corruption is refused, never repaired", (
 		const eventLog = join(root, "events", "events.log");
 		const ledgerLog = join(root, "ledger", "ledger.log");
 		{
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			store.ingest(event("endo.event.u1", 1));
 			store.close();
 		}
@@ -327,7 +327,7 @@ describe("integration — adversarial: corruption is refused, never repaired", (
 			ledger.close();
 		}
 		rawAppend(eventLog, framedPayload(Buffer.from("{}")));
-		expect(() => createEndoDurableEventStoreV0(root)).toThrow(TypeError);
+		expect(() => openTestLegacyStoreV0(root)).toThrow(TypeError);
 		rawAppend(ledgerLog, framedPayload(Buffer.from("not-json")));
 		expect(() => createEndoDurableEvidenceLedgerV0(root, LEDGER_ID, EXPERIMENT)).toThrow(TypeError);
 	});
@@ -352,7 +352,7 @@ describe("integration — persisted e2e: crash, recover, replay, continue", () =
 
 		// -- session 1 ----------------------------------------------------------
 		const recordBefore = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			for (let index = 1; index <= 4; index += 1) store.ingest(event(`endo.event.p${index}`, index));
 			const record = store.record("endo.evidence.rec-p", { sessionId: "endo.session.s1" });
 			store.close();
@@ -375,7 +375,7 @@ describe("integration — persisted e2e: crash, recover, replay, continue", () =
 
 		// -- session 2: recover, verify content identity, continue ------------------
 		const recovered = (() => {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			expect(store.recovery()).toMatchObject({
 				recovered: true,
 				discardedPartial: true,

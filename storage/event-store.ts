@@ -49,6 +49,7 @@ import {
 	inspectEndoStoreBarrierV0,
 	refuseEndoStoreBarrierV0,
 } from "./store-format.ts";
+import { assertEndoLegacyWriterLockV0, type EndoLegacyWriterLockV0 } from "./writer-lock.ts";
 
 /**
  * How open classified the event log, and what it discarded.
@@ -79,25 +80,48 @@ export interface EndoDurableEventStoreV0 {
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-export interface EndoDurableEventStoreOptionsV0 extends EndoDurableStoreOptionsV0 {
-	/** Optional explicit log path for read-only callers. A writable legacy open always targets the root's legacy log. */
-	logPath?: string;
-}
+type LegacyLogOptions = Omit<EndoDurableStoreOptionsV0, "readOnly"> & { logPath?: string };
+
+export type EndoDurableEventStoreOptionsV0 = LegacyLogOptions &
+	({ readOnly: true; writerLock?: never } | { readOnly?: false; writerLock: EndoLegacyWriterLockV0 });
+
+const openLegacyWriters = new WeakSet<EndoLegacyWriterLockV0>();
 
 /**
  * Create (or reopen) the durable event store under `root`.
  */
 export function createEndoDurableEventStoreV0(
 	root: string,
-	options: EndoDurableEventStoreOptionsV0 = {},
+	options: EndoDurableEventStoreOptionsV0,
 ): EndoDurableEventStoreV0 {
 	const legacyPath = endoEventStreamPathV0(root, { kind: "legacy" });
-	const path = options.logPath ?? legacyPath;
-	if (options.readOnly !== true && resolve(path) !== resolve(legacyPath))
+	const path = options?.logPath ?? legacyPath;
+	if (options?.readOnly !== true && resolve(path) !== resolve(legacyPath))
 		throw new TypeError("writable log overrides are not allowed; use an attachment writer lock");
-	const assertWritable = () => assertEndoLegacyStoreWritableV0(root);
-	if (options.readOnly !== true) assertWritable();
-	return openEventLog(path, options, assertWritable);
+	const lock = options?.writerLock;
+	const assertWritable = () => {
+		assertEndoLegacyStoreWritableV0(root);
+		assertEndoLegacyWriterLockV0(root, lock);
+	};
+	if (options?.readOnly === true) return openEventLog(path, options);
+	assertWritable();
+	if (lock === undefined) throw new TypeError("missing legacy writer lock");
+	if (openLegacyWriters.has(lock)) throw new TypeError("this legacy lock already has an open event writer");
+	const store = openEventLog(path, options, assertWritable);
+	openLegacyWriters.add(lock);
+	let closed = false;
+	return {
+		...store,
+		get length() {
+			return store.length;
+		},
+		close() {
+			if (closed) return;
+			closed = true;
+			store.close();
+			openLegacyWriters.delete(lock);
+		},
+	};
 }
 
 const openWriters = new WeakSet<EndoAttachmentLockHandleV0>();

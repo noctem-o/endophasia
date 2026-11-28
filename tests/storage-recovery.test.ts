@@ -34,6 +34,7 @@ import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
 import { createEndoFrameLogV0, type EndoFrameLogRecoveryV0 } from "../storage/log.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -148,6 +149,7 @@ interface OpenedStoreV0 {
 	/** Write one more (valid, new) record. */
 	write(): void;
 	recovery(): EndoFrameLogRecoveryV0;
+	close?(): void;
 }
 
 interface StoreCaseV0 {
@@ -165,13 +167,18 @@ const STORES: StoreCaseV0[] = [
 		name: "event store",
 		logFile: (root) => join(root, "events", "events.log"),
 		seed(root) {
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			for (const n of [1, 2, 3]) store.ingest(event(n));
 			store.close();
 		},
 		open(root, readOnly) {
-			const store = createEndoDurableEventStoreV0(root, { readOnly });
-			return { count: () => store.length, write: () => store.ingest(event(4)), recovery: () => store.recovery() };
+			const store = readOnly ? createEndoDurableEventStoreV0(root, { readOnly: true }) : openTestLegacyStoreV0(root);
+			return {
+				count: () => store.length,
+				write: () => store.ingest(event(4)),
+				recovery: () => store.recovery(),
+				close: () => store.close(),
+			};
 		},
 		invalidPayload: Buffer.from(canonicalEndoJsonV0(event(1))), // a duplicate id
 	},
@@ -243,9 +250,11 @@ describe.each(STORES)("$name recovery", (store) => {
 		expect(readFileSync(preservedAt)).toEqual(TORN);
 		expect(opened.count()).toBe(3);
 		opened.write();
+		opened.close?.();
 		const reopened = store.open(root, false);
 		expect(reopened.count()).toBe(4);
 		expect(reopened.recovery()).toMatchObject({ truncated: false, recovered: false, discarded: null });
+		reopened.close?.();
 	});
 
 	it("a corrupt middle frame seals the store in both modes and changes nothing on disk", () => {
@@ -265,6 +274,7 @@ describe.each(STORES)("$name recovery", (store) => {
 			});
 			expect(opened.count()).toBe(1);
 			expect(() => opened.write()).toThrow(TypeError);
+			opened.close?.();
 			expect(tree(root)).toEqual(before);
 		}
 	});

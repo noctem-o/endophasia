@@ -8,7 +8,7 @@ import {
 	readEndoStoreFormatSentinelV0,
 } from "../protocol/store-format.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { isEndoLockPidAliveV0, readEndoLockRecordV0 } from "./writer-lock.ts";
+import { EndoPartialPidLockErrorV0, isEndoLockPidAliveV0, readEndoLockRecordV0 } from "./writer-lock.ts";
 
 export const ENDO_STORE_INIT_LABEL_V0 = "endo-store-init:";
 export const ENDO_WITNESS_TEMP_V0 = /^FORMAT\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -30,7 +30,12 @@ export function endoStoreFormatPathsV0(root: string) {
 }
 
 type BarrierFinding = {
-	readonly kind: "sentinel-lost" | "sentinel-unreadable" | "format-unknown" | "witness-format-mismatch";
+	readonly kind:
+		| "sentinel-lost"
+		| "sentinel-unreadable"
+		| "format-unknown"
+		| "witness-format-mismatch"
+		| "partial-pid-lock";
 	readonly path: string;
 	readonly detail: string;
 };
@@ -129,7 +134,18 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 				return broken("sentinel-unreadable", dir, "not a regular directory");
 		}
 		inspected = paths.lock;
-		const record = readEndoLockRecordV0(paths.lock);
+		let record: ReturnType<typeof readEndoLockRecordV0>;
+		try {
+			record = readEndoLockRecordV0(paths.lock);
+		} catch (error) {
+			if (
+				error instanceof EndoPartialPidLockErrorV0 &&
+				stat(paths.streams) === undefined &&
+				stat(join(paths.events, "witness")) === undefined
+			)
+				return broken("partial-pid-lock", paths.lock, error.message);
+			throw error;
+		}
 		const residue = stat(paths.recovery) === undefined ? [] : [paths.recovery];
 		const raw = record?.value;
 		if (raw !== undefined && Object.hasOwn(raw, "format")) {
@@ -148,10 +164,13 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 				if (witness !== null) {
 					const copy = readEndoStoreFormatSentinelV0(witness.value);
 					if (!copy.ok) return broken("witness-format-mismatch", paths.witness, copy.message);
-					state =
-						canonicalEndoJsonV0(copy.value.legacy) === canonicalEndoJsonV0(sentinel.legacy)
-							? "present"
-							: "seal-mismatch";
+					if (canonicalEndoJsonV0(copy.value) === canonicalEndoJsonV0(sentinel)) state = "present";
+					else if (
+						canonicalEndoJsonV0({ ...copy.value, legacy: sentinel.legacy }) === canonicalEndoJsonV0(sentinel)
+					)
+						state = "seal-mismatch";
+					else
+						return broken("witness-format-mismatch", paths.witness, "the witness is not a copy of the sentinel");
 				}
 				return {
 					state: sentinel.origin === "created" ? "e4-sentinel-only" : "mixed",
@@ -235,6 +254,10 @@ function reason(error: unknown): string {
 export function refuseEndoStoreBarrierV0(root: string, state: EndoStoreFormatV0): void {
 	if (state.state !== "format-barrier-broken") return;
 	const { kind, path, detail } = state.finding;
+	if (kind === "partial-pid-lock")
+		throw new TypeError(
+			`format-barrier-broken (${kind}): ${path}: ${detail}. Nothing was changed. Stop every writer and verify this is an incomplete PID lock before manually removing it; never remove a format sentinel.`,
+		);
 	throw new TypeError(
 		`format-barrier-broken (${kind}): ${path}: ${detail}. Nothing was changed. Inspect with endo store status --root ${root}; do not remove a store-format sentinel.`,
 	);

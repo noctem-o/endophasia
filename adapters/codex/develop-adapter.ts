@@ -56,7 +56,7 @@ import {
 	endoEvaluateNativeApprovalV0,
 } from "../../runtime/contracts/develop-adapter.ts";
 import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
-import { acquireEndoEventStoreWriterLockV0 } from "../../storage/writer-lock.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../../storage/writer-lock.ts";
 import type { ProcessCleanupV0, ProcessExitV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	CodexAppServerClientV0,
@@ -540,14 +540,16 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		}
 
 		// Step 1: Acquire shared single-writer event-store lock BEFORE touching the store or spawning Codex.
-		this.#releaseLock = acquireEndoEventStoreWriterLockV0(this.#o.root, this.#o.attachmentId, {
+		const writerLock = acquireEndoLegacyWriterLockV0(this.#o.root, this.#o.attachmentId, {
 			...(this.#o.writerLockPath === undefined ? {} : { lockPath: this.#o.writerLockPath }),
 			now: () => new Date(this.#now()),
 		});
+		this.#releaseLock = writerLock.release;
 
 		try {
 			// Step 2: Open durable event store; fail closed immediately if sealed (never run with silent audit bypass).
 			this.#store = createEndoDurableEventStoreV0(this.#o.root, {
+				writerLock,
 				...(this.#o.eventLogPath === undefined ? {} : { logPath: this.#o.eventLogPath }),
 			});
 			const rec = this.#store.recovery();

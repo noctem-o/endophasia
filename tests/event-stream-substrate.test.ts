@@ -34,7 +34,10 @@ it("refuses forged, wrong-root, duplicate writer and expired attachment handles"
 		expect(() => openEndoAttachmentEventStreamV0(root, { ...lock })).toThrow(/attachment lock/);
 		expect(() => openEndoAttachmentEventStreamV0(wrongRoot, lock)).toThrow(/attachment lock/);
 		expect(() =>
-			createEndoDurableEventStoreV0(root, { logPath: join(root, "events/attachments/legacy/events.log") }),
+			Reflect.apply(createEndoDurableEventStoreV0, null, [
+				root,
+				{ logPath: join(root, "events/attachments/legacy/events.log") },
+			]),
 		).toThrow(/attachment writer lock/);
 		const store = openEndoAttachmentEventStreamV0(root, lock);
 		expect(() => openEndoAttachmentEventStreamV0(root, lock)).toThrow(/already has an open event writer/);

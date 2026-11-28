@@ -11,7 +11,10 @@ vi.mock("../storage/event-store.ts", async (importActual) => {
 	const actual = await importActual<typeof import("../storage/event-store.ts")>();
 	return {
 		...actual,
-		createEndoDurableEventStoreV0: (root: string, options?: { readOnly?: boolean }) => {
+		createEndoDurableEventStoreV0: (
+			root: string,
+			options: Parameters<typeof actual.createEndoDurableEventStoreV0>[1],
+		) => {
 			const store = actual.createEndoDurableEventStoreV0(root, options);
 			seen.opened += 1;
 			seen.options.push(options);

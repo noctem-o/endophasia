@@ -81,8 +81,8 @@ import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
 import { DevelopCoordinationReviewsStoreV0 } from "../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { git, haveGit } from "./git-fixtures.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const FAKE_CODEX = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -1921,7 +1921,7 @@ describe.skipIf(!haveGit)("E1 §10.6 remediation (AT24) & E2 CLI commands", () =
 
 		// P2 #3: Pi `harness.attached` event using `payload.instance` (not `payload.instanceId`) triggers
 		// `instanceStatus: "recorded-instance-superseded"` for a Pi assignment bound to `pi-inst-old`!
-		const eventStore = createEndoDurableEventStoreV0(env2.root);
+		const eventStore = openTestLegacyStoreV0(env2.root);
 		try {
 			eventStore.ingest({
 				schemaVersion: "endo.event.v0",

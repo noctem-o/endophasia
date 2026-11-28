@@ -40,8 +40,9 @@ import {
 	refuseEndoStoreBarrierV0,
 } from "./store-format.ts";
 import {
-	acquireEndoEventStoreWriterLockV0,
+	acquireEndoLegacyWriterLockV0,
 	acquireEndoWriterLockHandleV0,
+	type EndoLegacyWriterLockV0,
 	EndoStoreLockedErrorV0,
 	isEndoLockPidAliveV0,
 } from "./writer-lock.ts";
@@ -247,12 +248,12 @@ export function initEndoEventStoreV0(root: string): void {
 	if (!initialise(root, current)) throw new TypeError("the store is no longer absent; nothing was initialised");
 }
 
-export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string): () => void {
+export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string): EndoLegacyWriterLockV0 {
 	const state = inspectEndoStoreBarrierV0(root);
 	assertEndoLegacyStoreWritableV0(root, state);
-	let release: () => void;
+	let lock: EndoLegacyWriterLockV0;
 	try {
-		release = acquireEndoEventStoreWriterLockV0(root, attachment);
+		lock = acquireEndoLegacyWriterLockV0(root, attachment);
 	} catch (error) {
 		if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
 		assertEndoLegacyStoreWritableV0(root);
@@ -264,9 +265,9 @@ export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string)
 	}
 	try {
 		assertEndoLegacyStoreWritableV0(root);
-		return release;
+		return lock;
 	} catch (error) {
-		release();
+		lock.release();
 		throw error;
 	}
 }
@@ -311,19 +312,19 @@ export function attachEndoEventStoreWriterV0(
 			}
 		}
 		if (state.state === "legacy-only" || state.state === "legacy-uninitialised") {
-			const release = acquireEndoLegacyStoreWriterV0(root, attachment);
+			const lock = acquireEndoLegacyStoreWriterV0(root, attachment);
 			try {
-				const store = createEndoDurableEventStoreV0(root);
+				const store = createEndoDurableEventStoreV0(root, { writerLock: lock });
 				return {
 					mode: "legacy",
 					store,
 					close: () => {
 						store.close();
-						release();
+						lock.release();
 					},
 				};
 			} catch (error) {
-				release();
+				lock.release();
 				throw error;
 			}
 		}

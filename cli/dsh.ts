@@ -124,7 +124,7 @@ export function dshImportCommand(argv: readonly string[]): void {
 		throw new TypeError("DSH destination could not be opened read-only");
 	}
 	let writer: EndoDurableEventStoreV0 | undefined;
-	let release: (() => void) | undefined;
+	let lock: ReturnType<typeof acquireEndoLegacyStoreWriterV0> | undefined;
 	try {
 		if (reader.recovery().truncated || reader.recovery().sealed)
 			throw new TypeError("DSH import requires a clean destination event log; no recovery was performed");
@@ -145,9 +145,9 @@ export function dshImportCommand(argv: readonly string[]): void {
 					page: (query) => (writer ?? reader).page(query),
 					ingest: (value) => {
 						if (writer === undefined) {
-							release = acquireEndoLegacyStoreWriterV0(root, "dsh.import");
+							lock = acquireEndoLegacyStoreWriterV0(root, "dsh.import");
 							if (logIdentity() !== before) throw new TypeError("DSH destination changed since preflight");
-							writer = createEndoDurableEventStoreV0(root);
+							writer = createEndoDurableEventStoreV0(root, { writerLock: lock });
 						}
 						return writer.ingest(value);
 					},
@@ -168,7 +168,7 @@ export function dshImportCommand(argv: readonly string[]): void {
 			try {
 				reader.close();
 			} finally {
-				release?.();
+				lock?.release();
 			}
 		}
 	}

@@ -16,8 +16,10 @@ import {
 	migrateEndoEventStoreV0,
 	recoverEndoAttachmentTailV0,
 } from "../storage/store-format-write.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const FORMAT = "per-attachment-v1";
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -71,7 +73,7 @@ function cli(root: string, ...args: string[]) {
 }
 
 function legacy(root: string) {
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	store.ingest(concurrentEvent("pi.one"));
 	store.close();
 	return readFileSync(endoStoreFormatPathsV0(root).legacy);
@@ -291,7 +293,7 @@ it.each(["broken-sentinel", "future-format", "invalid-witness", "streams-alone"]
 		const bytes = [contents(paths.lock), contents(paths.witness)];
 		expect(detectEndoStoreFormatV0(root).state).toBe("format-barrier-broken");
 		expect(() => attachEndoEventStoreWriterV0(root, "pi.one")).toThrow(/format-barrier-broken/);
-		expect(() => createEndoDurableEventStoreV0(root)).toThrow(/format-barrier-broken/);
+		expect(() => openTestLegacyStoreV0(root)).toThrow(/format-barrier-broken/);
 		expect(() => initEndoEventStoreV0(root)).toThrow(/format-barrier-broken/);
 		expect(() => migrateEndoEventStoreV0(root, true)).toThrow(/format-barrier-broken/);
 		expect([contents(paths.lock), contents(paths.witness)]).toEqual(bytes);
@@ -305,10 +307,10 @@ it.each(["truncated", "grown-append", "grown-rewritten", "rewritten-same-size", 
 		const root = scratch();
 		const paths = endoStoreFormatPathsV0(root);
 		const bytes = legacy(root);
-		const oldWriter = createEndoDurableEventStoreV0(root);
-		migrateEndoEventStoreV0(root, true);
-		expect(() => oldWriter.ingest(concurrentEvent("pi.two"))).toThrow(/not writable/);
+		const oldWriter = openTestLegacyStoreV0(root);
+		expect(() => migrateEndoEventStoreV0(root, true)).toThrow();
 		oldWriter.close();
+		migrateEndoEventStoreV0(root, true);
 		const changed = Buffer.from(bytes);
 		changed[8] ^= 1;
 		if (kind === "truncated") writeFileSync(paths.legacy, bytes.subarray(0, bytes.length - 1));
@@ -324,7 +326,7 @@ it.each(["truncated", "grown-append", "grown-rewritten", "rewritten-same-size", 
 		const status = cli(root, "status", "--root", root);
 		expect(status.status, status.stderr).toBe(0);
 		expect(JSON.parse(status.stdout)).toMatchObject({ state: "legacy-seal-drift", findings: [{ kind }] });
-		expect(() => createEndoDurableEventStoreV0(root)).toThrow(/not writable/);
+		expect(() => openTestLegacyStoreV0(root)).toThrow(/not writable/);
 		const writer = attachEndoEventStoreWriterV0(root, "pi.two");
 		writer.store.ingest(concurrentEvent("pi.two"));
 		rmSync(paths.lock);
@@ -362,4 +364,75 @@ it("leaves a deterministic torn append in one process, preserves the bytes on re
 	resumed.store.ingest(concurrentEvent("pi.one", 2));
 	expect(resumed.store.length).toBe(2);
 	resumed.close();
+});
+
+it("requires a live root-bound legacy lock and admits only one writer per handle (R1 #10)", () => {
+	const root = scratch();
+	const peer = scratch();
+	expect(() => Reflect.apply(createEndoDurableEventStoreV0, null, [root])).toThrow(
+		/requires a held legacy writer lock/,
+	);
+	const lock = acquireEndoLegacyWriterLockV0(root, "test");
+	let store: ReturnType<typeof createEndoDurableEventStoreV0> | undefined;
+	try {
+		expect(() => Reflect.apply(createEndoDurableEventStoreV0, null, [root])).toThrow(
+			/requires a held legacy writer lock/,
+		);
+		expect(() => createEndoDurableEventStoreV0(peer, { writerLock: lock })).toThrow(/another root/);
+		expect(() => acquireEndoLegacyWriterLockV0(root, "second", { lockPath: join(root, "other.lock") })).toThrow(
+			/canonical lock path/,
+		);
+		store = createEndoDurableEventStoreV0(root, { writerLock: lock });
+		expect(() => createEndoDurableEventStoreV0(root, { writerLock: lock })).toThrow(
+			/already has an open event writer/,
+		);
+		store.ingest(concurrentEvent("pi.one"));
+		lock.release();
+		expect(() => store?.ingest(concurrentEvent("pi.one", 2))).toThrow(/no longer held/);
+	} finally {
+		store?.close();
+		lock.release();
+	}
+});
+
+it("refuses to append after same-size checksum damage while a writer is open (R1 #8)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const writer = attachEndoEventStoreWriterV0(root, "pi.one");
+	try {
+		writer.store.ingest(concurrentEvent("pi.one"));
+		const path = join(endoStoreFormatPathsV0(root).streams, "pi.one", "events.log");
+		const damaged = readFileSync(path);
+		damaged[damaged.length - 1] ^= 1;
+		writeFileSync(path, damaged);
+		expect(() => writer.store.ingest(concurrentEvent("pi.one", 2))).toThrow(/log write failed/);
+		expect(readFileSync(path)).toEqual(damaged);
+	} finally {
+		writer.close();
+	}
+});
+
+it("refuses a witness with unchanged legacy seal but different sentinel metadata (R1 #11)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const { witness } = endoStoreFormatPathsV0(root);
+	const copy = JSON.parse(readFileSync(witness, "utf8"));
+	writeFileSync(witness, JSON.stringify({ ...copy, createdAt: "2001-01-01T00:00:00.000Z" }));
+	expect(detectEndoStoreFormatV0(root)).toMatchObject({
+		state: "format-barrier-broken",
+		finding: { kind: "witness-format-mismatch" },
+	});
+	expect(() => attachEndoEventStoreWriterV0(root, "pi.one")).toThrow(/witness-format-mismatch/);
+});
+
+it("refuses an incomplete PID lock with specific manual recovery instructions (R1 #4)", () => {
+	const root = scratch();
+	const { events, lock } = endoStoreFormatPathsV0(root);
+	mkdirSync(events);
+	const partial = '{"pid":';
+	writeFileSync(lock, partial);
+	expect(() => migrateEndoEventStoreV0(root, true)).toThrow(/incomplete PID lock before manually removing it/);
+	expect(readFileSync(lock, "utf8")).toBe(partial);
+	rmSync(lock);
+	expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
 });

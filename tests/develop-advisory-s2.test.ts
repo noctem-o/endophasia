@@ -57,7 +57,8 @@ import { DevelopAutomationStoreV0 } from "../storage/develop-automation.ts";
 import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
-import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const WORKER = join(REPO_ROOT, "tests", "fixtures", "s2-advisory-worker.ts");
@@ -1027,12 +1028,12 @@ describe("COORDINATOR-AUTOMATION-S2 advisory scheduling", () => {
 		let wrote = false;
 		const run = fakeRun({
 			during: async () => {
-				const release = acquireEndoEventStoreWriterLockV0(root, "pi.live-session");
+				const writerLock = acquireEndoLegacyWriterLockV0(root, "pi.live-session");
 				try {
-					const events = createEndoDurableEventStoreV0(root);
+					const events = createEndoDurableEventStoreV0(root, { writerLock });
 					events.close();
 				} finally {
-					release();
+					writerLock.release();
 				}
 				setStatus(root, projectId, taskId, "in-progress");
 				wrote = true;

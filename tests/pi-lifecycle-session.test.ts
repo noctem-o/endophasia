@@ -22,6 +22,7 @@ import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { type FakePiInstall, fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { recordFakeLifecycleFixtures } from "./fixtures/pi-lifecycle/record-fake.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -296,7 +297,7 @@ describe("crashes", () => {
 			.map((line) => JSON.parse(line) as EndoEventV0);
 		const { install, root, cwd } = setup();
 		// The store holds every recorded fact but none of the lifecycle events derived from them.
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		for (const event of fixture.filter((candidate) => candidate.source === "runtime-fact")) store.ingest(event);
 		store.close();
 		const pi = attachment(install, root, cwd);

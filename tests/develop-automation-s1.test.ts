@@ -53,7 +53,8 @@ import { DevelopAutomationStoreV0, readEndoAutomationProjectionV0 } from "../sto
 import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
-import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const CLI_ENTRY = join(REPO_ROOT, "cli", "index.ts");
@@ -1440,14 +1441,14 @@ describe("COORDINATOR-AUTOMATION-S1 Acceptance Matrix", () => {
 	it("S0-AT11 & S1-AT16: existing lock non-interference — holding real pre-E4 session-attachment.lock does not block tick or event writing", async () => {
 		const root = makeTempDir("endo-s1-at16-");
 		// Acquire the ACTUAL pre-E4 event-store writer lock!
-		const releaseWriterLock = acquireEndoEventStoreWriterLockV0(root, "pi.live-session");
+		const writerLock = acquireEndoLegacyWriterLockV0(root, "pi.live-session");
 		try {
 			const lockPath = join(root, "events", "session-attachment.lock");
 			expect(existsSync(lockPath)).toBe(true);
 			const lockBefore = readFileSync(lockPath, "utf8");
 
 			// Open durable event store and ingest an event while lock is held
-			const evStore = createEndoDurableEventStoreV0(root);
+			const evStore = createEndoDurableEventStoreV0(root, { writerLock });
 			try {
 				evStore.ingest({
 					schemaVersion: "endo.event.v0",
@@ -1507,7 +1508,7 @@ describe("COORDINATOR-AUTOMATION-S1 Acceptance Matrix", () => {
 				evStore.close();
 			}
 		} finally {
-			releaseWriterLock();
+			writerLock.release();
 		}
 	});
 
@@ -2129,7 +2130,7 @@ describe("COORDINATOR-AUTOMATION-S1 Acceptance Matrix", () => {
 		// P2 #1: Count canonical live-adapter turn events (`agent.turn-started` for Pi, `codex.turn-started` for Codex)
 		// without double-counting `codex.prompt-dispatched` or derived lifecycle events.
 		const rootP1 = makeTempDir("endo-s1-codex-p1-");
-		const evStore = createEndoDurableEventStoreV0(rootP1);
+		const evStore = openTestLegacyStoreV0(rootP1);
 		try {
 			evStore.ingest({
 				schemaVersion: "endo.event.v0",

@@ -24,8 +24,8 @@ import { encodeFrames, encodeRaw } from "../research/dsh-native/synthetic.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const FIXTURES = join(fileURLToPath(new URL("../", import.meta.url)), "research", "dsh-native", "fixtures", "real");
 const KEY = endoDigestKeyV0(Buffer.alloc(32, 0x51), "recovery-test");
@@ -257,7 +257,7 @@ describe("the historical header is verified, including the working directory, wi
 	it("never writes the working directory to the durable store either", () => {
 		const root = mkdtempSync(join(tmpdir(), "endo-dsh-header-"));
 		dirs.push(root);
-		const durable = createEndoDurableEventStoreV0(root);
+		const durable = openTestLegacyStoreV0(root);
 		importDshSessionBytesV0(encodeFrames(withCwd, base, 4), durable, options);
 		expect(readEventLogBytesV0(root).toString("latin1")).not.toContain("CANARY-WORKDIR");
 		durable.close();

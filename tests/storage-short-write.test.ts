@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { createEndoFrameLogV0 } from "../storage/log.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const fault = vi.hoisted(() => ({ shortWrites: 0 }));
 
@@ -83,13 +83,13 @@ describe("short writes", () => {
 
 	it("the event store goes dead on a short write, and the next writable open reports and cuts the partial frame", () => {
 		const root = tempDir("endo-short-events-");
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event(1));
 		fault.shortWrites = 1;
 		expect(() => store.ingest(event(2))).toThrow(/log write failed/);
 		expect(() => store.ingest(event(3))).toThrow(/dead/);
 		store.close();
-		const reopened = createEndoDurableEventStoreV0(root);
+		const reopened = openTestLegacyStoreV0(root);
 		expect(reopened.length).toBe(1);
 		const recovery = reopened.recovery();
 		expect(recovery).toMatchObject({ truncated: true, recovered: true });

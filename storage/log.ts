@@ -31,6 +31,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+	type BigIntStats,
 	closeSync,
 	constants,
 	fstatSync,
@@ -40,7 +41,6 @@ import {
 	readFileSync,
 	readSync,
 	renameSync,
-	statSync,
 	writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -290,31 +290,30 @@ export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV
 	let count = 0;
 	/** Set by a read that found a torn tail or a corrupt frame; cleared by truncateTo. */
 	let damaged = false;
-	/** The file size the last read, append or truncate left; a different size means someone else wrote. */
-	let knownBytes = 0;
-
-	const currentBytes = (): number => {
-		try {
-			return statSync(path).size;
-		} catch {
-			return 0;
-		}
+	const generation = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+	const identity = (): string | null => {
+		const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+		return info === undefined ? null : generation(info);
 	};
+	let knownIdentity: string | null = null;
 
 	const read = (): EndoFrameLogReadV0 => {
+		const before = identity();
 		const buffer = readEndoLogBytesV0(path, options.maxReadBytes);
+		const after = identity();
 		const decoded = decodeEndoFrameLogV0(buffer);
 		count = decoded.frames.length;
-		loaded = true;
+		loaded = before === after;
 		damaged = decoded.truncated || decoded.corruptAt !== null;
-		knownBytes = buffer.length;
+		knownIdentity = after;
 		return decoded;
 	};
 
 	return {
 		append(payload: Uint8Array): number {
 			refuseReadOnly("append");
-			if (!loaded || currentBytes() !== knownBytes) read();
+			if (!loaded || identity() !== knownIdentity) read();
+			if (!loaded) throw new EndoLogUnreadableErrorV0("EAGAIN");
 			if (damaged) {
 				throw new TypeError(
 					"the log has a torn tail or a corrupt frame; recover it with truncateTo before appending",
@@ -323,17 +322,22 @@ export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV
 			const frame = frameOf(payload);
 			const fd = openSync(
 				path,
-				constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+				constants.O_WRONLY |
+					constants.O_APPEND |
+					constants.O_NOFOLLOW |
+					(knownIdentity === null ? constants.O_CREAT | constants.O_EXCL : 0),
 				0o666,
 			);
 			try {
+				if (knownIdentity !== null && generation(fstatSync(fd, { bigint: true })) !== knownIdentity)
+					throw new EndoLogUnreadableErrorV0("EAGAIN");
 				writeExactSyncV0(fd, frame, path);
 				fsyncSync(fd);
+				knownIdentity = generation(fstatSync(fd, { bigint: true }));
 			} finally {
 				closeSync(fd);
 			}
 			count += 1;
-			knownBytes += frame.length;
 			return count;
 		},
 		read,
@@ -379,7 +383,7 @@ export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV
 			}
 			loaded = true;
 			damaged = false;
-			knownBytes = out.length;
+			knownIdentity = identity();
 			count = cut;
 			return discarded;
 		},

@@ -15,6 +15,7 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
 
 export const PI_CASSETTE_FIXTURE_FILES_V0 = ["session.events.jsonl", "capture.events.jsonl", "evidence.jsonl"] as const;
 
@@ -106,12 +107,22 @@ export function exportPiCassetteFixtureV0(
 export function materializePiCassetteFixtureV0(dir: string, root: string, attachment = "pi.default"): string {
 	if (existsSync(root) && readdirSync(root).length > 0) throw new TypeError(`${root} is not empty`);
 	mkdirSync(root, { recursive: true });
-	const session = createEndoDurableEventStoreV0(root);
-	for (const event of parseLines(join(dir, "session.events.jsonl"))) session.ingest(event);
-	session.close();
-	const capture = createEndoDurableEventStoreV0(endoCaptureRootV0(root));
-	for (const event of parseLines(join(dir, "capture.events.jsonl"))) capture.ingest(event);
-	capture.close();
+	for (const [target, file] of [
+		[root, "session.events.jsonl"],
+		[endoCaptureRootV0(root), "capture.events.jsonl"],
+	] as const) {
+		const lock = acquireEndoLegacyWriterLockV0(target, "endo.cassette-fixture");
+		try {
+			const store = createEndoDurableEventStoreV0(target, { writerLock: lock });
+			try {
+				for (const event of parseLines(join(dir, file))) store.ingest(event);
+			} finally {
+				store.close();
+			}
+		} finally {
+			lock.release();
+		}
+	}
 	const registry = openEndoHarnessRegistryV0(root, attachment);
 	for (const record of parseLines(join(dir, "evidence.jsonl"))) registry.append("evidence", record as never);
 	cpSync(join(dir, "blobs"), join(endoCaptureRootV0(root), "blobs"), { recursive: true });

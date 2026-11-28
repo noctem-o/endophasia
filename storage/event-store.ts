@@ -8,8 +8,8 @@
  *
  * Legacy opens decode and validate every readable frame before recovering a torn tail;
  * a checksum failure instead seals the log. An attachment open verifies its committed
- * watermark first, and never admits bytes beyond it. A pre-watermark attachment is
- * baselined under its writer lock only after its readable frames validate. An attachment
+ * watermark against an independent receipt first, and never admits bytes beyond it.
+ * An existing attachment log without either commitment can only be inspected locally. An attachment
  * writer never cuts a suffix unless explicitly recovering it, and recovery preserves
  * discarded bytes with their length and digest.
  *
@@ -34,6 +34,7 @@ import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical
 import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { openEndoAttachmentCommitV0 } from "./attachment-commit.ts";
 import { assertEndoAttachmentLockV0, type EndoAttachmentLockHandleV0 } from "./attachment-lock.ts";
+import { assertEndoCommitmentInventoryV0, endoAttachmentReceiptPathV0 } from "./commitment-inventory.ts";
 import type { EndoEventReadCoverageV0 } from "./event-store-read.ts";
 import { type EndoEventStreamIdV0, endoEventStreamKeyV0, endoEventStreamPathV0 } from "./event-stream-path.ts";
 import {
@@ -139,6 +140,7 @@ export function openEndoAttachmentEventStreamV0(
 		const state = inspectEndoStoreBarrierV0(root);
 		refuseEndoStoreBarrierV0(root, state);
 		if (!hasEndoStoreSentinelV0(state)) throw new TypeError("an established per-attachment-v1 sentinel is required");
+		assertEndoCommitmentInventoryV0(root, state.raw);
 		assertEndoAttachmentLockV0(root, attachmentId, lock);
 	};
 	assertHeld();
@@ -149,7 +151,7 @@ export function openEndoAttachmentEventStreamV0(
 		{ maxReadBytes: options.maxReadBytes },
 		{
 			assertWritable: assertHeld,
-			attachment: true,
+			attachmentReceipt: endoAttachmentReceiptPathV0(root, attachmentId),
 			beforeTruncate(read) {
 				if (options.recoverTornTail === true) return;
 				const reason = read.truncated ? "ends in a partial frame" : "has an uncommitted suffix";
@@ -189,6 +191,7 @@ export function openEndoEventStreamReadOnlyV0(
 			truncated: { attachments: false, bytes: false },
 			skippedAttachmentNames: [],
 			verification: "local",
+			commitmentInventory: "not-read",
 		} as const,
 	});
 }
@@ -208,6 +211,7 @@ function openReadOnlyEventLog(
 				throw new TypeError("legacy whole-log reads are not available under the per-attachment-v1 format barrier");
 			if (stream.kind === "legacy" && (state.state === "e4-sentinel-only" || state.witness === "seal-mismatch"))
 				throw new TypeError("there is no verified sealed legacy segment");
+			if (stream.kind === "attachment") assertEndoCommitmentInventoryV0(root, state.raw);
 		} else if (stream?.kind === "attachment") {
 			throw new TypeError("an established per-attachment-v1 sentinel is required");
 		}
@@ -222,7 +226,8 @@ function openReadOnlyEventLog(
 		{ maxReadBytes: options.maxReadBytes, readOnly: true },
 		{
 			assertReadable,
-			attachment: stream?.kind === "attachment",
+			attachmentReceipt:
+				stream?.kind === "attachment" ? endoAttachmentReceiptPathV0(root, stream.attachmentId) : undefined,
 			decode:
 				stream?.kind === "legacy" && before !== null
 					? (bytes) => {
@@ -249,7 +254,7 @@ function openEventLog(
 		assertReadable?: () => void;
 		assertWritable?: () => void;
 		beforeTruncate?: (read: EndoFrameLogReadV0) => void;
-		attachment?: boolean;
+		attachmentReceipt?: string;
 		decode?: (bytes: Buffer | null) => EndoFrameLogReadV0;
 	} = {},
 ): EndoDurableEventStoreV0 {
@@ -257,15 +262,17 @@ function openEventLog(
 	if (!readOnly) mkdirSync(dirname(logPath), { recursive: true });
 	let attachmentCommit: ReturnType<typeof openEndoAttachmentCommitV0>["writer"] | undefined;
 	let preWatermark = false;
-	const decode = access.attachment
-		? (bytes: Buffer | null) => {
-				attachmentCommit?.assertCurrent();
-				const snapshot = openEndoAttachmentCommitV0(logPath, bytes);
-				attachmentCommit = snapshot.writer;
-				preWatermark = snapshot.preWatermark;
-				return snapshot.read;
-			}
-		: access.decode;
+	const receiptPath = access.attachmentReceipt;
+	const decode =
+		receiptPath === undefined
+			? access.decode
+			: (bytes: Buffer | null) => {
+					attachmentCommit?.assertCurrent();
+					const snapshot = openEndoAttachmentCommitV0(logPath, bytes, receiptPath, access.assertWritable);
+					attachmentCommit = snapshot.writer;
+					preWatermark = snapshot.preWatermark;
+					return snapshot.read;
+				};
 	const log = createEndoFrameLogV0(logPath, options, !readOnly || decode !== undefined ? { decode } : undefined);
 	const read = log.read();
 	const { frames } = read;
@@ -286,7 +293,7 @@ function openEventLog(
 	if (!readOnly) {
 		access.assertWritable?.();
 		log.assertCurrent();
-		attachmentCommit?.establish(log.sync, frames);
+		attachmentCommit?.establish();
 	}
 	const discarded = recover ? log.truncateTo(frames.length) : null;
 	if (!readOnly) {

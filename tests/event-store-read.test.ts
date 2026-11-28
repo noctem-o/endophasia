@@ -14,6 +14,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { endoSessionLogV0 } from "../cli/develop-service.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import { commitmentInventoryDirectoryV0, endoAttachmentReceiptPathV0 } from "../storage/commitment-inventory.ts";
 import { readEndoCoordinatorStatusV0 } from "../storage/coordinator-status.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import {
@@ -41,15 +42,17 @@ import {
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
-const growth = vi.hoisted(() => ({ hook: null as ((path: string) => void) | null }));
+const growth = vi.hoisted(() => ({ path: null as string | null, hook: null as ((path: string) => void) | null }));
 vi.mock("../storage/log.ts", async (original) => {
 	const actual = await original<typeof import("../storage/log.ts")>();
 	return {
 		...actual,
 		readEndoLogBytesV0: (...args: Parameters<typeof actual.readEndoLogBytesV0>) => {
-			const hook = growth.hook;
-			growth.hook = null;
-			hook?.(args[0]);
+			if (growth.path === args[0]) {
+				const hook = growth.hook;
+				growth.hook = null;
+				hook?.(args[0]);
+			}
 			return actual.readEndoLogBytesV0(...args);
 		},
 	};
@@ -426,17 +429,26 @@ it("lets absence dominate the weakest standing, and an empty input is absent (R2
 	expect(endoWeakestStandingV0([])).toBe("absent");
 });
 
-it("reports an attachment that has not written its log as absent, not unopenable (R2-03, R1 #7)", () => {
+it("accounts for a managed attachment with matching zero commitments without masking a sibling (RV5)", () => {
 	const root = scratch();
 	initEndoEventStoreV0(root);
 	attachEndoEventStoreWriterV0(root, "pi.one").close();
-	add(root, "pi.two", concurrentEvent("pi.two"));
+	const event = concurrentEvent("pi.two");
+	add(root, "pi.two", event);
 	const read = evidenceRead(root);
-	expect(read.streams.map(({ standing }) => [standing.key, standing.localCompleteness, standing.reason])).toEqual([
-		["attachment:pi.one", "absent", "the attachment log is missing; prior activity is unknown"],
-		["attachment:pi.two", "complete", null],
+	expect(
+		read.streams.map(({ standing, evidenceLength }) => [
+			standing.key,
+			standing.completeness,
+			standing.reason,
+			evidenceLength,
+		]),
+	).toEqual([
+		["attachment:pi.one", "complete", "the attachment has committed no frames", 0],
+		["attachment:pi.two", "complete", null, 1],
 	]);
 	expect(read.findings).toEqual([]);
+	expect(endoStoreSessionLogV0(root)).toEqual({ state: "complete", events: [event] });
 });
 
 it("routes attempts on a migrated legacy-uninitialised root whose seal says no legacy log exists (R2-05, R1 #6)", () => {
@@ -473,6 +485,7 @@ it("reports growth during a bounded read as uncertain and charges no budget for 
 		const root = scratch();
 		initEndoEventStoreV0(root);
 		add(root, "pi.one", concurrentEvent("pi.one"));
+		growth.path = logOf(root, "pi.one");
 		growth.hook = (path) => appendFileSync(path, frame(concurrentEvent("pi.one", 9)));
 		const read = evidenceRead(root, { maxBytes });
 		expect(read.streams[0]?.standing).toMatchObject({
@@ -687,4 +700,83 @@ it("refuses Coordinator lifecycle projection if a session spans two admitted str
 	const read = evidenceRead(root);
 	expect(read.coverage.verification).toBe("global");
 	expect(read.streams.map(({ evidenceLength }) => evidenceLength)).toEqual([1, 1]);
+});
+
+it("keeps a vanished committed attachment in scope, with no negative lookup or exact surviving count (RV3)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const gone = concurrentEvent("pi.two");
+	add(root, "pi.one", concurrentEvent("pi.one"));
+	add(root, "pi.two", gone);
+	const sessionId = gone.coordinates.sessionId!;
+	const before = readEndoEventStoreV0(root);
+	expect(endoCountStreamEventsV0(before, () => true).total).toMatchObject({ kind: "exact", count: 2 });
+	expect(endoSessionStreamsV0(before, sessionId).inLog).toBe("yes");
+
+	rmSync(join(logOf(root, "pi.two"), ".."), { recursive: true });
+	const after = evidenceRead(root);
+	expect(endoSessionStreamsV0(after, sessionId).inLog).toBe("unknown");
+	expect(endoCountStreamEventsV0(after, () => true).total).toMatchObject({ kind: "unavailable" });
+	expect(after.coverage.includedStreams).toContain("attachment:pi.two");
+	expect(after.streams.find(({ standing }) => standing.key === "attachment:pi.two")?.standing.findings).toContainEqual(
+		{ code: "committed-log-loss", stream: "attachment:pi.two" },
+	);
+	expect(() => attachEndoEventStoreWriterV0(root, "pi.two")).toThrow(/commit/);
+});
+
+it.each([
+	"watermark deletion",
+	"watermark corruption",
+	"witness deletion",
+	"witness corruption",
+	"inventory deletion",
+	"inventory corruption",
+	"receipt deletion",
+	"receipt corruption",
+	"attachment deletion",
+])("never strengthens or halves an acknowledged history after %s (companion invariant)", (damage) => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const acknowledged = concurrentEvent("pi.two");
+	add(root, "pi.one", concurrentEvent("pi.one"));
+	add(root, "pi.two", acknowledged);
+	const session = acknowledged.coordinates.sessionId!;
+	const before = evidenceRead(root);
+	expect(endoCountStreamEventsV0(before, () => true).total).toMatchObject({ kind: "exact", count: 2 });
+	expect(endoSessionStreamsV0(before, session).inLog).toBe("yes");
+
+	const log = logOf(root, "pi.two");
+	const companion = damage.startsWith("watermark")
+		? join(`${log}.commit`, "watermark")
+		: damage.startsWith("witness")
+			? endoStoreFormatPathsV0(root).witness
+			: damage === "inventory deletion"
+				? commitmentInventoryDirectoryV0(root)
+				: damage === "inventory corruption"
+					? join(commitmentInventoryDirectoryV0(root), "FORMAT")
+					: damage.startsWith("receipt")
+						? endoAttachmentReceiptPathV0(root, "pi.two")
+						: join(log, "..");
+	if (damage.endsWith("deletion")) rmSync(companion, { recursive: true });
+	else writeFileSync(companion, "{");
+	const after = readEndoEventStoreV0(root);
+	const counted = endoCountStreamEventsV0(after, () => true);
+	expect(counted.total).toMatchObject({ kind: "unavailable" });
+	expect(counted.total).not.toHaveProperty("count");
+	expect(endoSessionStreamsV0(after, session).inLog).toBe("unknown");
+	expect(endoStoreSessionLogV0(root)).toEqual({ state: "unavailable" });
+	if (after.evidence) expect(after.aggregate).not.toBe("complete");
+});
+
+it("withholds a negative lookup on an empty local DEVELOP root (RV6)", () => {
+	const root = scratch();
+	mkdirSync(join(root, "develop"));
+	const read = evidenceRead(root);
+	expect(endoSessionStreamsV0(read, "endo.session.unknown").inLog).toBe("unknown");
+});
+
+it("does not certify an exact count without a store-level inventory (R5)", () => {
+	const root = scratch();
+	addLegacy(root, concurrentEvent("pi.one"));
+	expect(endoCountStreamEventsV0(evidenceRead(root), () => true).total).toMatchObject({ kind: "atLeast", count: 1 });
 });

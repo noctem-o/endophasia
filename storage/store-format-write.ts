@@ -20,6 +20,7 @@ import {
 } from "../protocol/store-format.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { acquireEndoAttachmentLockV0, type EndoAttachmentLockHandleV0 } from "./attachment-lock.ts";
+import { prepareEndoCommitmentInventoryV0 } from "./commitment-inventory.ts";
 import {
 	createEndoDurableEventStoreV0,
 	type EndoDurableEventStoreV0,
@@ -105,8 +106,10 @@ function install(
 	const sentinel: EndoStoreFormatSentinelV0 =
 		legacy === null ? { ...base, origin: "created", legacy } : { ...base, origin: "migrated", legacy };
 	const temporary = `${paths.lock}.format-tmp-${process.pid}-${randomBytes(12).toString("hex")}`;
+	const raw = `${canonicalEndoJsonV0(sentinel)}\n`;
 	try {
-		writeSynced(temporary, `${canonicalEndoJsonV0(sentinel)}\n`);
+		writeSynced(temporary, raw);
+		prepareEndoCommitmentInventoryV0(root, raw, lock.assertHeld);
 		lock.assertHeld();
 		renameSync(temporary, paths.lock);
 		syncDirectory(paths.events);

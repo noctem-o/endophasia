@@ -8,6 +8,11 @@ import {
 	readEndoStoreFormatSentinelV0,
 } from "../protocol/store-format.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import {
+	commitmentInventoryDirectoryV0,
+	ENDO_COMMITMENT_INVENTORY_V0,
+	endoEmptyCommitmentPreparationV0,
+} from "./commitment-inventory.ts";
 import { EndoPartialPidLockErrorV0, isEndoLockPidAliveV0, readEndoLockRecordV0 } from "./writer-lock.ts";
 
 export const ENDO_STORE_INIT_LABEL_V0 = "endo-store-init:";
@@ -141,7 +146,8 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 			if (
 				error instanceof EndoPartialPidLockErrorV0 &&
 				stat(paths.streams) === undefined &&
-				stat(join(paths.events, "witness")) === undefined
+				stat(join(paths.events, "witness")) === undefined &&
+				stat(commitmentInventoryDirectoryV0(root)) === undefined
 			)
 				return broken("partial-pid-lock", paths.lock, error.message);
 			throw error;
@@ -186,11 +192,20 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 		const pid = raw?.pid;
 		if (raw !== undefined && (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff))
 			return broken("format-unknown", paths.lock, "neither a valid PID lock nor a supported sentinel");
-		if (stat(paths.streams) !== undefined || stat(join(paths.events, "witness")) !== undefined) {
-			return broken("sentinel-lost", paths.lock, "E4 stream directory or witness survives without a sentinel");
-		}
-
 		const init = typeof raw?.attachment === "string" && raw.attachment.startsWith(ENDO_STORE_INIT_LABEL_V0);
+		const migrating = typeof raw?.attachment === "string" && raw.attachment.startsWith("endo-store-migrate:");
+		const inventory = stat(commitmentInventoryDirectoryV0(root)) !== undefined;
+		const preparing = inventory && (init || migrating) && endoEmptyCommitmentPreparationV0(root);
+		if (
+			stat(paths.streams) !== undefined ||
+			stat(join(paths.events, "witness")) !== undefined ||
+			(inventory && !preparing)
+		)
+			return broken(
+				"sentinel-lost",
+				paths.lock,
+				"E4 stream directory, witness or commitments survive without a sentinel",
+			);
 		if (
 			init &&
 			typeof pid === "number" &&
@@ -200,13 +215,13 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 				(name) =>
 					name === "session-attachment.lock" ||
 					name === "session-attachment.lock.recover" ||
+					(preparing && name === ENDO_COMMITMENT_INVENTORY_V0) ||
 					ENDO_FORMAT_TEMP_V0.test(name),
 			)
 		) {
 			return { state: "initialising", pid, residue };
 		}
 		const legacy = stat(paths.legacy) !== undefined;
-		const migrating = typeof raw?.attachment === "string" && raw.attachment.startsWith("endo-store-migrate:");
 		const deadTemp = (name: string) => {
 			const match = ENDO_FORMAT_TEMP_V0.exec(name);
 			return match !== null && !isEndoLockPidAliveV0(Number(match[2]));

@@ -6,7 +6,17 @@ import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoSessionLogReadV0 } from "../runtime/contracts/develop-attempt-execution.ts";
 import { createEndoEventStoreV0, ENDO_EVENT_RECORD_PAGE_MAX_LIMIT_V0 } from "../runtime/contracts/event-store.ts";
-import { EndoAttachmentCommittedLossErrorV0, verifyEndoAttachmentCommitV0 } from "./attachment-commit.ts";
+import {
+	EndoAttachmentCommittedLossErrorV0,
+	endoAttachmentCommitGenerationV0,
+	verifyEndoAttachmentCommitV0,
+} from "./attachment-commit.ts";
+import {
+	assertEndoCommitmentInventoryV0,
+	commitmentInventoryDirectoryV0,
+	endoAttachmentReceiptPathV0,
+	readEndoCommitmentInventoryV0,
+} from "./commitment-inventory.ts";
 import {
 	type EndoEventStreamIdV0,
 	type EndoEventStreamKeyV0,
@@ -79,6 +89,7 @@ export type EndoEventStreamIntegrityFindingV0 =
 	| { readonly code: "attachment-directory-rejected"; readonly name: string }
 	| { readonly code: "attachments-unavailable" }
 	| { readonly code: "attachment-discovery-changed" }
+	| { readonly code: "commitment-inventory-unavailable" | "format-witness-unavailable" }
 	| { readonly code: "attachments-truncated"; readonly next: string }
 	| { readonly code: "legacy-suffix-unreadable"; readonly stream: "legacy" }
 	| {
@@ -125,6 +136,7 @@ export interface EndoEventReadCoverageV0 {
 	readonly discoveryComplete: boolean;
 	readonly truncated: { readonly attachments: boolean; readonly bytes: boolean };
 	readonly skippedAttachmentNames: readonly string[];
+	readonly commitmentInventory: "verified" | "unavailable" | "not-required" | "not-read";
 	readonly verification: "global" | "local" | "unavailable";
 }
 
@@ -296,6 +308,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 			discoveryComplete: false,
 			truncated: { attachments: false, bytes: false },
 			skippedAttachmentNames: [],
+			commitmentInventory: "unavailable",
 			verification: "unavailable",
 		},
 		format: state.state,
@@ -325,6 +338,38 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		...attachmentIds(root, cap, findings, options.priority ?? []),
 	])
 		ids.set(endoEventStreamKeyV0(id), id);
+	const inventoryPath = commitmentInventoryDirectoryV0(root);
+	const inventoryGeneration = directoryGeneration(inventoryPath);
+	let commitmentInventory: EndoEventReadCoverageV0["commitmentInventory"] = "not-required";
+	if (hasEndoStoreSentinelV0(initial)) {
+		try {
+			if (options.only !== undefined) {
+				assertEndoCommitmentInventoryV0(root, initial.raw);
+				commitmentInventory = "not-read";
+			} else {
+				const inventory = readEndoCommitmentInventoryV0(root, initial.raw, cap);
+				let next = inventory.next;
+				let attachments = ids.size - (ids.has("legacy") ? 1 : 0);
+				for (const attachmentId of inventory.included) {
+					const id = { kind: "attachment", attachmentId } as const;
+					const key = endoEventStreamKeyV0(id);
+					if (ids.has(key)) continue;
+					if (attachments >= cap) next ??= attachmentId;
+					else {
+						ids.set(key, id);
+						attachments += 1;
+					}
+				}
+				if (next !== null && !findings.some((finding) => finding.code === "attachments-truncated"))
+					findings.push({ code: "attachments-truncated", next });
+				commitmentInventory = next === null ? "verified" : "not-read";
+			}
+		} catch {
+			commitmentInventory = "unavailable";
+			findings.push({ code: "commitment-inventory-unavailable" });
+		}
+		if (initial.witness === "missing") findings.push({ code: "format-witness-unavailable" });
+	}
 	const priority = new Map((options.priority ?? []).map((key, index) => [key, index]));
 	const ordered = [...ids.keys()].sort(
 		(a, b) => (priority.get(a) ?? Infinity) - (priority.get(b) ?? Infinity) || segmentOrder(a, b),
@@ -350,23 +395,40 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		let observedSize: number | null = null;
 		try {
 			const path = endoEventStreamPathV0(root, id);
-			const attachmentGeneration = key === "legacy" ? null : endoLogGenerationV0(path);
+			const receipt = id.kind === "attachment" ? endoAttachmentReceiptPathV0(root, id.attachmentId) : null;
+			const sample = () =>
+				receipt === null
+					? null
+					: JSON.stringify([
+							endoLogGenerationV0(path),
+							endoAttachmentCommitGenerationV0(path),
+							endoLogGenerationV0(receipt),
+						]);
+			const attachmentGeneration = sample();
 			const verifyCommit = (data: Buffer | null) => {
+				if (receipt === null) throw new TypeError("an attachment receipt requires an attachment stream");
 				let result: ReturnType<typeof verifyEndoAttachmentCommitV0>;
 				try {
-					result = verifyEndoAttachmentCommitV0(path, data);
+					result = verifyEndoAttachmentCommitV0(path, data, receipt);
 				} catch (error) {
-					if (attachmentGeneration !== endoLogGenerationV0(path)) throw new EndoLogUnreadableErrorV0("EAGAIN");
+					if (attachmentGeneration !== sample()) throw new EndoLogUnreadableErrorV0("EAGAIN");
 					throw error;
 				}
-				if (attachmentGeneration !== endoLogGenerationV0(path)) throw new EndoLogUnreadableErrorV0("EAGAIN");
+				if (attachmentGeneration !== sample()) throw new EndoLogUnreadableErrorV0("EAGAIN");
 				return result;
 			};
 			const info = lstatSync(path, { throwIfNoEntry: false });
 			if (info === undefined) {
-				if (key !== "legacy") {
-					verifyCommit(null);
-					reason = "the attachment log is missing; prior activity is unknown";
+				if (receipt !== null) {
+					const commit = verifyCommit(null);
+					const directory = lstatSync(dirname(path), { throwIfNoEntry: false });
+					if (commit.evidenceFrames === 0 && directory?.isDirectory() === true) {
+						bytesObserved = 0;
+						completeness = "complete";
+						reason = "the attachment has committed no frames";
+					} else {
+						reason = "the attachment log is missing; prior activity is unknown";
+					}
 				}
 			} else {
 				observedSize = info.size;
@@ -520,9 +582,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		(hasEndoStoreSentinelV0(initial) ? initial.raw : null) !== (hasEndoStoreSentinelV0(final) ? final.raw : null) ||
 		final.state === "initialising" ||
 		final.state === "format-barrier-broken" ||
-		(hasEndoStoreSentinelV0(initial) &&
-			hasEndoStoreSentinelV0(final) &&
-			(initial.witness === "seal-mismatch") !== (final.witness === "seal-mismatch"));
+		(hasEndoStoreSentinelV0(initial) && hasEndoStoreSentinelV0(final) && initial.witness !== final.witness);
 	if (barrierChanged)
 		return diagnostic(
 			final,
@@ -533,11 +593,22 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		(discoveryGeneration === null || discoveryGeneration !== directoryGeneration(paths.streams))
 	)
 		findings.push({ code: "attachment-discovery-changed" });
+	if (hasEndoStoreSentinelV0(initial) && commitmentInventory !== "unavailable") {
+		try {
+			if (inventoryGeneration === null || inventoryGeneration !== directoryGeneration(inventoryPath))
+				throw new TypeError("the commitment inventory changed during discovery");
+			assertEndoCommitmentInventoryV0(root, initial.raw);
+		} catch {
+			commitmentInventory = "unavailable";
+			findings.push({ code: "commitment-inventory-unavailable" });
+		}
+	}
 	const discoveryComplete = options.only === undefined && findings.length === 0;
 	const allRead =
 		discoveryComplete &&
 		format.state !== "absent" &&
 		format.state !== "legacy-uninitialised" &&
+		(!hasEndoStoreSentinelV0(initial) || commitmentInventory === "verified") &&
 		streams.every(({ standing }) =>
 			format.state === "legacy-only"
 				? standing.watermark !== null
@@ -565,6 +636,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 					? [finding.name]
 					: [],
 		),
+		commitmentInventory,
 		verification: allRead ? "global" : "local",
 	};
 	const validated = checkIntegrity(streams, allRead).map((stream): EndoEventStreamReadV0 => {
@@ -617,6 +689,11 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 			...validated.map(({ standing }) => standing.completeness),
 			...(attachmentTruncated ? ["budget-exhausted" as const] : []),
 			...(findings.some((item) => item.code === "attachment-discovery-changed")
+				? ["incomplete-uncertain" as const]
+				: []),
+			...(findings.some(
+				(item) => item.code === "commitment-inventory-unavailable" || item.code === "format-witness-unavailable",
+			)
 				? ["incomplete-uncertain" as const]
 				: []),
 			...(findings.some(
@@ -890,11 +967,7 @@ export function endoSessionStreamsV0(read: EndoEventStoreReadV0, sessionId: stri
 		uncertain,
 		discoveryIncomplete: !read.discoveryComplete,
 		inLog:
-			found.length > 0
-				? "yes"
-				: uncertain.length > 0 || !read.discoveryComplete || read.format === "absent"
-					? "unknown"
-					: "no",
+			found.length > 0 ? "yes" : uncertain.length > 0 || read.coverage.verification !== "global" ? "unknown" : "no",
 	} as const;
 }
 
@@ -935,7 +1008,7 @@ export function endoCountStreamEventsV0(read: EndoEventStoreReadV0, matches: (ev
 	)) {
 		const key = standing.key;
 		const localCount = events.slice(0, evidenceLength).filter(matches).length;
-		const exact = standing.completeness === "complete";
+		const exact = standing.completeness === "complete" && read.coverage.commitmentInventory === "verified";
 		streams.push(key);
 		count += localCount;
 		if (!exact) uncertainStreams.push(key);
@@ -947,7 +1020,7 @@ export function endoCountStreamEventsV0(read: EndoEventStoreReadV0, matches: (ev
 		});
 	}
 	const total: EndoStreamCountV0 =
-		uncertainStreams.length === 0
+		uncertainStreams.length === 0 && read.coverage.commitmentInventory === "verified"
 			? { kind: "exact", count, streams }
 			: { kind: "atLeast", count, streams, uncertainStreams };
 	return { perStream, total };

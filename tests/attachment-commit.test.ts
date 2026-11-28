@@ -16,6 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { EndoAttachmentCommittedLossErrorV0, verifyEndoAttachmentCommitV0 } from "../storage/attachment-commit.ts";
+import { endoAttachmentReceiptPathV0 } from "../storage/commitment-inventory.ts";
 import { createEndoDurableEventStoreV0, openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { endoFrameBytesV0 } from "../storage/log.ts";
@@ -29,7 +30,7 @@ import {
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
-const faults = vi.hoisted(() => ({ failWatermarkRename: false }));
+const faults = vi.hoisted(() => ({ failWatermarkRename: false, failReceiptRename: false }));
 vi.mock("node:fs", async (importOriginal) => {
 	const original = await importOriginal<typeof import("node:fs")>();
 	return {
@@ -37,6 +38,8 @@ vi.mock("node:fs", async (importOriginal) => {
 		renameSync(from: string, to: string) {
 			if (faults.failWatermarkRename && to.endsWith("/events.log.commit/watermark"))
 				throw new Error("injected watermark publication failure");
+			if (faults.failReceiptRename && from.includes("/.receipt-"))
+				throw new Error("injected receipt publication failure");
 			original.renameSync(from, to);
 		},
 	};
@@ -52,11 +55,16 @@ function scratch(initialise = true) {
 	const root = mkdtempSync(join(tmpdir(), "endo-attachment-commit-"));
 	roots.push(root);
 	if (initialise) initEndoEventStoreV0(root);
-	return { root, path: endoEventStreamPathV0(root, stream) };
+	return {
+		root,
+		path: endoEventStreamPathV0(root, stream),
+		receipt: endoAttachmentReceiptPathV0(root, stream.attachmentId),
+	};
 }
 
 afterEach(() => {
 	faults.failWatermarkRename = false;
+	faults.failReceiptRename = false;
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -96,8 +104,25 @@ it.each(["inode replacement", "unexpected append"])("refuses a stale page on liv
 	}
 });
 
-it.each(["shorter", "divergent checked frames", "missing"])("refuses a %s committed log after reopen", (change) => {
+it("invalidates the live writer when its receipt generation changes without a log change", () => {
 	const { root, path } = scratch();
+	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
+	const receipt = endoAttachmentReceiptPathV0(root, stream.attachmentId);
+	try {
+		writer.store.ingest(event(1));
+		const bytes = readFileSync(path);
+		writeFileSync(`${receipt}.replacement`, readFileSync(receipt));
+		renameSync(`${receipt}.replacement`, receipt);
+		expect(() => writer.store.page()).toThrow(/generation changed/);
+		expect(() => writer.store.ingest(event(2))).toThrow(/store is dead/);
+		expect(readFileSync(path)).toEqual(bytes);
+	} finally {
+		writer.close();
+	}
+});
+
+it.each(["shorter", "divergent checked frames", "missing"])("refuses a %s committed log after reopen", (change) => {
+	const { root, path, receipt } = scratch();
 	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
 	try {
 		writer.store.ingest(event(1));
@@ -115,7 +140,7 @@ it.each(["shorter", "divergent checked frames", "missing"])("refuses a %s commit
 	if (altered === null) rmSync(path);
 	else writeFileSync(path, altered);
 	if (change === "divergent checked frames") expect(altered?.length).toBe(original.length);
-	expect(() => verifyEndoAttachmentCommitV0(path, altered)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => verifyEndoAttachmentCommitV0(path, altered, receipt)).toThrow(EndoAttachmentCommittedLossErrorV0);
 	expect(() => openEndoEventStreamReadOnlyV0(root, stream)).toThrow(EndoAttachmentCommittedLossErrorV0);
 	expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
 	expect(() => recoverEndoAttachmentTailV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
@@ -123,7 +148,7 @@ it.each(["shorter", "divergent checked frames", "missing"])("refuses a %s commit
 });
 
 it("records and verifies the committed frame, ordered IDs and byte prefix independently", () => {
-	const { root, path } = scratch();
+	const { root, path, receipt } = scratch();
 	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
 	try {
 		writer.store.ingest(event(2));
@@ -136,6 +161,7 @@ it("records and verifies the committed frame, ordered IDs and byte prefix indepe
 	for (const id of [event(2).id, event(1).id]) orderedIds.update(`${JSON.stringify(id)}\n`);
 	const file = join(`${path}.commit`, "watermark");
 	const watermark = JSON.parse(readFileSync(file, "utf8"));
+	expect(readFileSync(receipt)).toEqual(readFileSync(file));
 	expect(watermark).toEqual({
 		schemaVersion: "endo.attachment-commit.v0",
 		frameEnd: bytes.length,
@@ -145,13 +171,13 @@ it("records and verifies the committed frame, ordered IDs and byte prefix indepe
 		prefixDigest: sha256HexV0(bytes),
 	});
 	writeFileSync(file, JSON.stringify({ ...watermark, orderedEventIdsDigest: "0".repeat(64) }));
-	expect(() => verifyEndoAttachmentCommitV0(path, bytes)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => verifyEndoAttachmentCommitV0(path, bytes, receipt)).toThrow(EndoAttachmentCommittedLossErrorV0);
 	rmSync(file);
-	expect(() => verifyEndoAttachmentCommitV0(path, bytes)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => verifyEndoAttachmentCommitV0(path, bytes, receipt)).toThrow(EndoAttachmentCommittedLossErrorV0);
 });
 
 it.each(["torn", "whole", "bad JSON"])("preserves a %s uncommitted suffix without admitting its event", (kind) => {
-	const { root, path } = scratch();
+	const { root, path, receipt } = scratch();
 	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
 	try {
 		writer.store.ingest(event(1));
@@ -162,7 +188,7 @@ it.each(["torn", "whole", "bad JSON"])("preserves a %s uncommitted suffix withou
 	const next = frame(event(2));
 	const suffix = kind === "torn" ? next.subarray(0, 11) : kind === "whole" ? next : endoFrameBytesV0(Buffer.from("{"));
 	appendFileSync(path, suffix);
-	expect(verifyEndoAttachmentCommitV0(path, readFileSync(path))).toEqual({
+	expect(verifyEndoAttachmentCommitV0(path, readFileSync(path), receipt)).toEqual({
 		evidenceBytes: committed.length,
 		evidenceFrames: 1,
 		diagnostic: "uncommitted-suffix",
@@ -215,8 +241,8 @@ it("does not acknowledge a synced frame if watermark publication fails", () => {
 });
 
 it("distinguishes absent pre-watermark history from an explicitly zero-committed stream", () => {
-	const { root, path } = scratch();
-	expect(verifyEndoAttachmentCommitV0(path, null)).toEqual({
+	const { root, path, receipt } = scratch();
+	expect(verifyEndoAttachmentCommitV0(path, null, receipt)).toEqual({
 		evidenceBytes: 0,
 		evidenceFrames: null,
 		diagnostic: "pre-watermark",
@@ -224,17 +250,33 @@ it("distinguishes absent pre-watermark history from an explicitly zero-committed
 	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
 	writer.close();
 	expect(existsSync(path)).toBe(false);
-	expect(verifyEndoAttachmentCommitV0(path, null)).toEqual({ evidenceBytes: 0, evidenceFrames: 0, diagnostic: null });
+	expect(verifyEndoAttachmentCommitV0(path, null, receipt)).toEqual({
+		evidenceBytes: 0,
+		evidenceFrames: 0,
+		diagnostic: null,
+	});
 });
 
-it.each(["clean", "torn"])("baselines only a validated pre-watermark %s prefix under lock", (kind) => {
-	const { root, path } = scratch();
+it("does not enroll an absent log with recovery residue as a new zero-committed stream", () => {
+	const { root, path, receipt } = scratch();
+	mkdirSync(dirname(path));
+	const discarded = `${path}.discarded-orphan`;
+	const bytes = frame(event(1));
+	writeFileSync(discarded, bytes);
+	expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(existsSync(receipt)).toBe(false);
+	expect(existsSync(`${path}.commit`)).toBe(false);
+	expect(readFileSync(discarded)).toEqual(bytes);
+});
+
+it.each(["clean", "torn"])("exposes a pre-watermark %s prefix only to a local reader", (kind) => {
+	const { root, path, receipt } = scratch();
 	mkdirSync(dirname(path));
 	const first = frame(event(1));
 	const suffix = kind === "torn" ? frame(event(2)).subarray(0, 9) : Buffer.alloc(0);
 	const original = Buffer.concat([first, suffix]);
 	writeFileSync(path, original);
-	expect(verifyEndoAttachmentCommitV0(path, original)).toMatchObject({
+	expect(verifyEndoAttachmentCommitV0(path, original, receipt)).toMatchObject({
 		evidenceFrames: null,
 		diagnostic: "pre-watermark",
 	});
@@ -242,30 +284,115 @@ it.each(["clean", "torn"])("baselines only a validated pre-watermark %s prefix u
 	const reader = openEndoEventStreamReadOnlyV0(root, stream);
 	try {
 		expect(reader.recovery().preWatermark).toBe(true);
+		expect(reader.coverage).toMatchObject({ verification: "local", commitmentInventory: "not-read" });
 		expect(reader.page().events).toEqual([event(1)]);
 	} finally {
 		reader.close();
 	}
-	if (kind === "torn") {
-		expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(
-			/partial frame; nothing was changed/,
-		);
-		expect(existsSync(`${path}.commit`)).toBe(false);
-		const recovery = recoverEndoAttachmentTailV0(root, stream.attachmentId);
-		expect(readFileSync(recovery.discarded!.preservedAt)).toEqual(suffix);
-	}
+	expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => recoverEndoAttachmentTailV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(existsSync(`${path}.commit`)).toBe(false);
+	expect(existsSync(receipt)).toBe(false);
+	expect(readFileSync(path)).toEqual(original);
+});
+
+it("refuses to rebaseline a valid shorter log after losing the watermark directory (RV1)", () => {
+	const { root, path } = scratch();
 	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
 	try {
-		expect(writer.store.page().events).toEqual([event(1)]);
+		writer.store.ingest(event(1));
+		writer.store.ingest(event(2));
 	} finally {
 		writer.close();
 	}
-	expect(readFileSync(path)).toEqual(first);
-	expect(verifyEndoAttachmentCommitV0(path, first)).toEqual({
-		evidenceBytes: first.length,
-		evidenceFrames: 1,
-		diagnostic: null,
-	});
+	const prefix = frame(event(1));
+	truncateSync(path, prefix.length);
+	rmSync(`${path}.commit`, { recursive: true });
+
+	expect(() => {
+		attachEndoEventStoreWriterV0(root, stream.attachmentId).close();
+	}).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(readFileSync(path)).toEqual(prefix);
+	expect(existsSync(`${path}.commit`)).toBe(false);
+});
+
+it("does not cut a later acknowledged frame when the local watermark is restored to an older one (RV2)", () => {
+	const { root, path } = scratch();
+	const file = join(`${path}.commit`, "watermark");
+	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
+	let older: Buffer;
+	try {
+		writer.store.ingest(event(1));
+		older = readFileSync(file);
+		writer.store.ingest(event(2));
+	} finally {
+		writer.close();
+	}
+	const acknowledged = Buffer.concat([frame(event(1)), frame(event(2))]);
+	expect(readFileSync(path)).toEqual(acknowledged);
+	writeFileSync(file, older);
+
+	let failure: unknown;
+	try {
+		recoverEndoAttachmentTailV0(root, stream.attachmentId);
+	} catch (error) {
+		failure = error;
+	}
+	expect(readFileSync(path).length).toBe(acknowledged.length);
+	expect(readFileSync(path)).toEqual(acknowledged);
+	expect(failure).toBeInstanceOf(EndoAttachmentCommittedLossErrorV0);
+});
+
+it.each(["attachment directory", "matching shorter local pair", "independent receipt"])(
+	"refuses read, write and recovery after loss of %s",
+	(change) => {
+		const { root, path } = scratch();
+		const file = join(`${path}.commit`, "watermark");
+		const receipt = endoAttachmentReceiptPathV0(root, stream.attachmentId);
+		const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
+		let firstWatermark: Buffer;
+		try {
+			writer.store.ingest(event(1));
+			firstWatermark = readFileSync(file);
+			writer.store.ingest(event(2));
+		} finally {
+			writer.close();
+		}
+		const committedReceipt = readFileSync(receipt);
+		if (change === "attachment directory") rmSync(dirname(path), { recursive: true });
+		else if (change === "independent receipt") rmSync(receipt);
+		else {
+			writeFileSync(path, frame(event(1)));
+			writeFileSync(file, firstWatermark);
+		}
+		expect(() => openEndoEventStreamReadOnlyV0(root, stream)).toThrow(EndoAttachmentCommittedLossErrorV0);
+		expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+		expect(() => recoverEndoAttachmentTailV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+		if (change === "independent receipt") expect(existsSync(receipt)).toBe(false);
+		else expect(readFileSync(receipt)).toEqual(committedReceipt);
+	},
+);
+
+it("invalidates the writer and refuses recovery if a synced watermark has no matching receipt", () => {
+	const { root, path } = scratch();
+	const writer = attachEndoEventStoreWriterV0(root, stream.attachmentId);
+	const receipt = endoAttachmentReceiptPathV0(root, stream.attachmentId);
+	let priorReceipt: Buffer;
+	try {
+		writer.store.ingest(event(1));
+		priorReceipt = readFileSync(receipt);
+		faults.failReceiptRename = true;
+		expect(() => writer.store.ingest(event(2))).toThrow(/log write failed/);
+		expect(() => writer.store.page()).toThrow(/store is dead/);
+	} finally {
+		writer.close();
+	}
+	expect(readFileSync(path)).toEqual(Buffer.concat([frame(event(1)), frame(event(2))]));
+	expect(readFileSync(receipt)).toEqual(priorReceipt);
+	expect(readFileSync(join(`${path}.commit`, "watermark"))).not.toEqual(priorReceipt);
+	expect(() => openEndoEventStreamReadOnlyV0(root, stream)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => attachEndoEventStoreWriterV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
+	expect(() => recoverEndoAttachmentTailV0(root, stream.attachmentId)).toThrow(EndoAttachmentCommittedLossErrorV0);
 });
 
 it("admits an explicit sealed mixed legacy segment, but refuses whole-log reads and a broken barrier", () => {

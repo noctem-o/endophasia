@@ -1,5 +1,5 @@
 import { createHash, type Hash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdtempSync, opendirSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import {
@@ -51,19 +51,22 @@ function digestFrameIds(hash: Hash, frames: Uint8Array[]): void {
 	}
 }
 
-function readWatermark(directory: string, file: string) {
-	const dir = lstatSync(directory, { throwIfNoEntry: false });
-	if (dir === undefined) return null;
-	if (!dir.isDirectory()) throw new EndoAttachmentCommittedLossErrorV0("the watermark directory is not a directory");
-	const generation = endoLogGenerationV0(file);
+function readCommitmentFile(file: string, required: boolean, label: "watermark" | "receipt") {
 	let bytes: Buffer;
+	let generation: string | null;
 	try {
+		generation = endoLogGenerationV0(file);
+		if (generation === null && !required) return null;
 		bytes = readEndoLogBytesV0(file, 4096, true);
+		if (generation === null || generation !== endoLogGenerationV0(file)) throw new EndoLogUnreadableErrorV0("EAGAIN");
 	} catch (error) {
 		if (error instanceof EndoLogUnreadableErrorV0 && error.code === "EAGAIN") throw error;
-		throw new EndoAttachmentCommittedLossErrorV0("the watermark is missing or unreadable");
+		throw new EndoAttachmentCommittedLossErrorV0(`the ${label} is missing or unreadable`);
 	}
-	if (generation === null || generation !== endoLogGenerationV0(file)) throw new EndoLogUnreadableErrorV0("EAGAIN");
+	return { bytes, generation };
+}
+
+function parseWatermark(bytes: Buffer): Watermark {
 	let value: Partial<Watermark> | null;
 	try {
 		value = JSON.parse(decoder.decode(bytes));
@@ -85,18 +88,33 @@ function readWatermark(directory: string, file: string) {
 		!hexDigest(value.orderedEventIdsDigest)
 	)
 		throw new EndoAttachmentCommittedLossErrorV0("the watermark is invalid");
-	return { watermark: value as Watermark, generation };
+	return value as Watermark;
 }
 
-function inspect(logPath: string, observed: Buffer | null) {
+function inspect(logPath: string, observed: Buffer | null, receiptFile: string) {
 	const directory = `${logPath}.commit`;
 	const file = join(directory, "watermark");
-	const commit = readWatermark(directory, file);
+	const dir = lstatSync(directory, { throwIfNoEntry: false });
+	if (dir !== undefined && !dir.isDirectory())
+		throw new EndoAttachmentCommittedLossErrorV0("the watermark directory is not a directory");
+	if (lstatSync(dirname(receiptFile), { throwIfNoEntry: false })?.isDirectory() !== true)
+		throw new EndoAttachmentCommittedLossErrorV0("the receipt directory is missing or invalid");
+	const local = dir === undefined ? null : readCommitmentFile(file, true, "watermark");
+	const receipt = readCommitmentFile(receiptFile, false, "receipt");
+	if (
+		(local?.generation ?? null) !== endoLogGenerationV0(file) ||
+		(receipt?.generation ?? null) !== endoLogGenerationV0(receiptFile)
+	)
+		throw new EndoLogUnreadableErrorV0("EAGAIN");
 	const bytes = observed ?? Buffer.alloc(0);
 	const prefixHash = createHash("sha256");
 	const idsHash = createHash("sha256");
-	if (commit === null) return { commit, bytes, directory, file, prefixHash, idsHash, prefixRead: null };
-	const watermark = commit.watermark;
+	if (local === null && receipt === null)
+		return { commit: null, bytes, directory, file, prefixHash, idsHash, prefixRead: null };
+	if (local === null || receipt === null || !local.bytes.equals(receipt.bytes))
+		throw new EndoAttachmentCommittedLossErrorV0("the watermark and independent receipt do not agree");
+	const watermark = parseWatermark(local.bytes);
+	const commit = { watermark, generation: local.generation, receiptGeneration: receipt.generation };
 	if (bytes.length < watermark.frameEnd)
 		throw new EndoAttachmentCommittedLossErrorV0(
 			observed === null ? "the committed log is missing" : "the log is shorter than its committed end",
@@ -131,8 +149,12 @@ export function endoAttachmentCommitGenerationV0(path: string): string | null {
 	return endoLogGenerationV0(join(directory, "watermark")) ?? "missing-watermark";
 }
 
-export function verifyEndoAttachmentCommitV0(path: string, bytes: Buffer | null): EndoAttachmentCommitCheckV0 {
-	const { commit } = inspect(path, bytes);
+export function verifyEndoAttachmentCommitV0(
+	path: string,
+	bytes: Buffer | null,
+	receiptPath: string,
+): EndoAttachmentCommitCheckV0 {
+	const { commit } = inspect(path, bytes, receiptPath);
 	if (commit === null) return { evidenceBytes: bytes?.length ?? 0, evidenceFrames: null, diagnostic: "pre-watermark" };
 	const { frameEnd, frameCount } = commit.watermark;
 	return {
@@ -142,16 +164,30 @@ export function verifyEndoAttachmentCommitV0(path: string, bytes: Buffer | null)
 	};
 }
 
-export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
-	const { commit, directory, file, prefixHash, idsHash, prefixRead, bytes: observed } = inspect(path, bytes);
+export function openEndoAttachmentCommitV0(
+	path: string,
+	bytes: Buffer | null,
+	receiptPath: string,
+	assertWritable?: () => void,
+) {
+	const {
+		commit,
+		directory,
+		file,
+		prefixHash,
+		idsHash,
+		prefixRead,
+		bytes: observed,
+	} = inspect(path, bytes, receiptPath);
+	if (assertWritable !== undefined && commit === null && bytes !== null)
+		throw new EndoAttachmentCommittedLossErrorV0("the existing log has no watermark or independent receipt");
 	const read: EndoFrameLogReadV0 = prefixRead ?? decodeEndoFrameLogV0(observed);
-	let frameCount = read.frames.length;
-	let frameEnd = commit?.watermark.frameEnd ?? observed.length - (read.tail?.bytes ?? 0);
-	let frameDigest = frameEnd === 0 ? null : observed.subarray(frameEnd - 32, frameEnd).toString("hex");
+	let frameCount = commit?.watermark.frameCount ?? 0;
+	let frameEnd = commit?.watermark.frameEnd ?? 0;
+	let frameDigest = commit?.watermark.frameDigest ?? null;
 	let generation = commit?.generation ?? null;
+	let receiptGeneration = commit?.receiptGeneration ?? null;
 	const preWatermark = commit === null;
-	const canEstablish = preWatermark && read.corruptAt === null;
-	if (canEstablish) prefixHash.update(observed.subarray(0, frameEnd));
 	if (commit !== null && observed.length > frameEnd) {
 		const suffix = observed.subarray(frameEnd);
 		const suffixRead = decodeEndoFrameLogV0(suffix);
@@ -163,12 +199,14 @@ export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
 	const assertCurrent = (): void => {
 		if (
 			generation !== endoLogGenerationV0(file) ||
+			receiptGeneration !== endoLogGenerationV0(receiptPath) ||
 			(generation === null && lstatSync(directory, { throwIfNoEntry: false }) !== undefined)
 		)
-			throw new EndoAttachmentCommittedLossErrorV0("the live watermark generation changed");
+			throw new EndoAttachmentCommittedLossErrorV0("the live watermark or receipt generation changed");
 	};
 
 	const persist = (): void => {
+		if (assertWritable === undefined) throw new TypeError("the attachment commitment is open read-only");
 		const watermark: Watermark = {
 			schemaVersion: SCHEMA,
 			frameEnd,
@@ -177,20 +215,25 @@ export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
 			orderedEventIdsDigest: idsHash.copy().digest("hex"),
 			prefixDigest: prefixHash.copy().digest("hex"),
 		};
+		const content = Buffer.from(`${JSON.stringify(watermark)}\n`);
 		const first = generation === null;
+		assertWritable();
 		assertCurrent();
 		const stage = first ? mkdtempSync(`${directory}.tmp-`) : directory;
 		const temp = join(stage, `.watermark-${randomUUID()}`);
 		try {
 			const fd = openSync(temp, "wx", 0o600);
 			try {
-				writeExactSyncV0(fd, Buffer.from(`${JSON.stringify(watermark)}\n`), temp);
+				writeExactSyncV0(fd, content, temp);
 				fsyncSync(fd);
+				assertWritable();
 				assertCurrent();
 				renameSync(temp, first ? join(stage, "watermark") : file);
 				const installed = endoLogGenerationV0(fd);
 				syncEndoLogDirectoryV0(stage);
 				if (first) {
+					assertWritable();
+					assertCurrent();
 					renameSync(stage, directory);
 					const attachment = dirname(directory);
 					const attachments = dirname(attachment);
@@ -199,7 +242,6 @@ export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
 					syncEndoLogDirectoryV0(dirname(attachments));
 				}
 				generation = installed;
-				assertCurrent();
 			} finally {
 				closeSync(fd);
 			}
@@ -207,6 +249,26 @@ export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
 			if (first) rmSync(stage, { recursive: true, force: true });
 			else rmSync(temp, { force: true });
 		}
+		const receiptDirectory = dirname(receiptPath);
+		const stagedReceipt = join(receiptDirectory, `.receipt-${randomUUID()}`);
+		try {
+			const fd = openSync(stagedReceipt, "wx", 0o600);
+			try {
+				writeExactSyncV0(fd, content, stagedReceipt);
+				fsyncSync(fd);
+				assertWritable();
+				assertCurrent();
+				renameSync(stagedReceipt, receiptPath);
+				receiptGeneration = endoLogGenerationV0(fd);
+				syncEndoLogDirectoryV0(receiptDirectory);
+			} finally {
+				closeSync(fd);
+			}
+		} finally {
+			rmSync(stagedReceipt, { force: true });
+		}
+		assertWritable();
+		assertCurrent();
 	};
 
 	return {
@@ -214,10 +276,16 @@ export function openEndoAttachmentCommitV0(path: string, bytes: Buffer | null) {
 		preWatermark,
 		writer: {
 			assertCurrent,
-			establish(syncLog: () => void, frames: Uint8Array[]) {
-				if (generation !== null || !canEstablish) return;
-				syncLog();
-				digestFrameIds(idsHash, frames);
+			establish() {
+				if (generation !== null) return;
+				const attachment = opendirSync(dirname(path));
+				try {
+					for (let entry = attachment.readSync(); entry !== null; entry = attachment.readSync())
+						if (entry.name !== "attachment.lock")
+							throw new EndoAttachmentCommittedLossErrorV0("the unenrolled attachment is not empty");
+				} finally {
+					attachment.closeSync();
+				}
 				persist();
 			},
 			append(frame: Buffer, id: string) {

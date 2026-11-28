@@ -123,7 +123,7 @@ it.each(["absent", "empty", "clean", "torn", "sealed", "invalid", "duplicate", "
 					};
 		const maxBytes = kind === "over-budget" ? 1 : undefined;
 		const first = existsSync(path) ? readFileSync(path) : null;
-		const model = evidenceRead(root, { only: [legacy], maxBytes, now: at });
+		const model = evidenceRead(root, { maxBytes, now: at });
 		expect(canonicalEndoJsonV0(endoSessionLogOfStreamV0(model.streams[0]))).toBe(canonicalEndoJsonV0(expected));
 		if (first !== null && kind !== "invalid" && kind !== "duplicate" && kind !== "over-budget") {
 			const old = createEndoDurableEventStoreV0(root, { readOnly: true });
@@ -152,22 +152,31 @@ it("retains unrelated stream standing after checksum damage and recovers the nex
 	bytes[bytes.length - 1] ^= 1;
 	writeFileSync(bad, bytes);
 	const before = evidenceRead(root, { now: at });
-	expect(before.aggregate).toBe("sealed");
-	expect(before.streams.map((item) => [item.standing.key, item.standing.completeness, item.events])).toEqual([
-		["attachment:pi.one", "sealed", [first]],
-		["attachment:pi.two", "complete", [healthy]],
-	]);
+	expect(before.aggregate).toBe("incomplete-uncertain");
+	expect(before.streams[0]).toMatchObject({
+		events: [],
+		evidenceLength: 0,
+		standing: { findings: [{ code: "committed-log-loss", stream: "attachment:pi.one" }] },
+	});
+	expect(before.streams[1]).toMatchObject({
+		events: [healthy],
+		localLength: 1,
+		evidenceLength: 0,
+		standing: { localCompleteness: "complete", verification: "local" },
+	});
 	const two = concurrentEvent("pi.two", 2);
 	appendFileSync(logOf(root, "pi.two"), frame(two).subarray(0, 9));
 	const partial = evidenceRead(root, { only: [stream("pi.two")], maxBytes: 1000 });
-	expect(partial.streams[0]?.standing.completeness).toBe("torn-tail");
+	expect(partial.streams[0]?.standing.localCompleteness).toBe("torn-tail");
+	expect(partial.streams[0]?.evidenceLength).toBe(0);
 	expect(() => add(root, "pi.two", two)).toThrow(/partial frame; nothing was changed/);
 	expect(recoverEndoAttachmentTailV0(root, "pi.two")).toMatchObject({ truncated: true, discardedPartial: true });
 	add(root, "pi.two", two);
 	const after = evidenceRead(root, { only: [stream("pi.two")], maxBytes: 1000 });
 	expect(after.streams[0]).toMatchObject({
 		events: [healthy, two],
-		evidenceLength: 2,
+		localLength: 2,
+		evidenceLength: 0,
 		standing: {
 			completeness: "incomplete-uncertain",
 			findings: [{ code: "discarded-bytes-beside-stream", stream: "attachment:pi.two" }],
@@ -187,12 +196,15 @@ it("shares a finite byte budget across streams and refuses to infer absence afte
 	expect(read.discoveryComplete).toBe(false);
 	expect(read.aggregate).toBe("budget-exhausted");
 	expect(read.budget.consumedBytes).toBeLessThanOrEqual(maxBytes);
-	expect(read.findings).toContainEqual({ code: "attachments-truncated" });
+	expect(read.findings).toContainEqual(
+		expect.objectContaining({ code: "attachments-truncated", next: expect.any(String) }),
+	);
 	expect(endoSessionStreamsV0(read, "endo.session.never").inLog).toBe("unknown");
 	const only = evidenceRead(root, { maxBytes, priority: ["attachment:pi.one"] });
 	expect(only.budget.consumedBytes).toBe(maxBytes);
+	expect(only.streams[0]?.standing.localCompleteness).toBe("complete");
 	expect(only.streams.map(({ standing }) => standing.completeness)).toEqual([
-		"complete",
+		"incomplete-uncertain",
 		"budget-exhausted",
 		"budget-exhausted",
 	]);
@@ -206,7 +218,8 @@ it("rejects an unavailable stream safely without hiding later streams, and sees 
 	symlinkSync("/dev/null", path);
 	add(root, "pi.two", concurrentEvent("pi.two"));
 	const blocked = evidenceRead(root, { maxBytes: 1000 });
-	expect(blocked.streams.map(({ standing }) => standing.completeness)).toEqual(["unopenable", "complete"]);
+	expect(blocked.streams.map(({ standing }) => standing.localCompleteness)).toEqual(["unopenable", "complete"]);
+	expect(blocked.streams[1]?.evidenceLength).toBe(0);
 	rmSync(path);
 	add(root, "pi.one", concurrentEvent("pi.one"));
 	expect(evidenceRead(root, { maxBytes: 1000 }).aggregate).toBe("complete");
@@ -281,7 +294,7 @@ it("keeps the legacy section and the attachment called legacy distinct, includin
 	const resumed = evidenceRead(root, { only: [stream("legacy")] }).streams[0]!;
 	expect(pageEndoEventStreamV0(resumed, page.next).events).toEqual([following]);
 	writeFileSync(logOf(root, "legacy"), frame({ ...own, payload: { changed: true } }));
-	expect(() => pageEndoEventStreamV0(evidenceRead(root).streams[1]!, page.next)).toThrow(/does not match/);
+	expect(() => pageEndoEventStreamV0(evidenceRead(root).streams[1]!, page.next)).toThrow(/has no pages/);
 	expect(endoRouteAttemptEvidenceV0(read, "legacy")).toMatchObject({ ok: true, streams: [a, b] });
 	expect(endoSessionLogV0(root)).toEqual({ state: "unavailable" });
 });
@@ -334,7 +347,8 @@ it("isolates drift and quarantines post-seal duplicates to legacy without spendi
 	const only = evidenceRead(root, { only: [stream("pi.two")], maxBytes: frame(own).length });
 	expect(only.findings).toEqual([]);
 	expect(only.legacySealVerified).toBeNull();
-	expect(only.aggregate).toBe("complete");
+	expect(only.aggregate).toBe("incomplete-uncertain");
+	expect(only.streams[0]?.standing.localCompleteness).toBe("complete");
 	rmSync(endoStoreFormatPathsV0(root).lock);
 	const broken = readEndoEventStoreV0(root, { only: [stream("pi.two")] });
 	expect(broken).toMatchObject({
@@ -418,8 +432,8 @@ it("reports an attachment that has not written its log as absent, not unopenable
 	attachEndoEventStoreWriterV0(root, "pi.one").close();
 	add(root, "pi.two", concurrentEvent("pi.two"));
 	const read = evidenceRead(root);
-	expect(read.streams.map(({ standing }) => [standing.key, standing.completeness, standing.reason])).toEqual([
-		["attachment:pi.one", "absent", "the attachment has not written its log"],
+	expect(read.streams.map(({ standing }) => [standing.key, standing.localCompleteness, standing.reason])).toEqual([
+		["attachment:pi.one", "absent", "the attachment log is missing; prior activity is unknown"],
 		["attachment:pi.two", "complete", null],
 	]);
 	expect(read.findings).toEqual([]);
@@ -455,10 +469,10 @@ it("never seeds resume from legacy bytes beyond the seal (R1 #2)", () => {
 });
 
 it("reports growth during a bounded read as uncertain and charges no budget for it (R2-08, R1 #9)", () => {
-	const root = scratch();
-	initEndoEventStoreV0(root);
-	add(root, "pi.one", concurrentEvent("pi.one"));
 	for (const maxBytes of [10_000, undefined]) {
+		const root = scratch();
+		initEndoEventStoreV0(root);
+		add(root, "pi.one", concurrentEvent("pi.one"));
 		growth.hook = (path) => appendFileSync(path, frame(concurrentEvent("pi.one", 9)));
 		const read = evidenceRead(root, { maxBytes });
 		expect(read.streams[0]?.standing).toMatchObject({
@@ -467,8 +481,6 @@ it("reports growth during a bounded read as uncertain and charges no budget for 
 		});
 		expect(read.budget.consumedBytes).toBe(0);
 		expect(read.aggregate).toBe("incomplete-uncertain");
-		rmSync(logOf(root, "pi.one"));
-		add(root, "pi.one", concurrentEvent("pi.one"));
 	}
 });
 
@@ -485,12 +497,8 @@ it("answers unavailable, never ready or an empty partial log, for a store whose 
 	expect(status.sources.events.state).not.toBe("ready");
 	expect(endoStoreSessionLogV0(root)).toEqual({ state: "unavailable" });
 	const counted = endoCountStreamEventsV0(readEndoEventStoreV0(root), () => true);
-	expect(counted.total).toEqual({
-		kind: "atLeast",
-		count: 0,
-		streams: [],
-		uncertainStreams: ["legacy", "attachment:pi.two"],
-	});
+	expect(counted.total).toMatchObject({ kind: "unavailable", reason: "barrier" });
+	expect(counted.total).not.toHaveProperty("count");
 });
 
 it("counts exactly only over complete streams with complete discovery, else at least with the uncertain streams named (D-R2-09)", () => {
@@ -513,7 +521,7 @@ it("counts exactly only over complete streams with complete discovery, else at l
 	});
 	expect(counted.perStream[0]?.count.kind).toBe("exact");
 	expect(endoCountStreamEventsV0(evidenceRead(root, { only: [stream("pi.one")] }), () => true).total.kind).toBe(
-		"atLeast",
+		"unavailable",
 	);
 });
 
@@ -565,4 +573,118 @@ it("does not count a killed witness publication's temp against the discovery cap
 	expect(read.discoveryComplete).toBe(true);
 	expect(read.findings).toEqual([]);
 	expect(read.aggregate).toBe("complete");
+});
+
+it("never strengthens standing as the same store bytes become less covered (R3 F2)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const event = { ...concurrentEvent("pi.one"), producer: "fixture" };
+	const conflicting = { ...event, payload: { conflict: true } };
+	add(root, "pi.one", event);
+	add(root, "pi.two", conflicting);
+	add(root, "pi.three", concurrentEvent("pi.three"));
+	const full = evidenceRead(root);
+	const first = full.streams.find(({ standing }) => standing.key === "attachment:pi.one")!;
+	expect(first).toMatchObject({ evidenceLength: 0, standing: { completeness: "incomplete-uncertain" } });
+	for (const options of [
+		{ only: [stream("pi.one")] },
+		{ only: [stream("pi.one"), stream("pi.three")] },
+		{ maxAttachments: 1, priority: ["attachment:pi.one"] },
+		{ maxBytes: frame(event).length, priority: ["attachment:pi.one"] },
+	] satisfies EndoEventStoreReadOptionsV0[]) {
+		const narrow = evidenceRead(root, options);
+		const selected = narrow.streams.find(({ standing }) => standing.key === "attachment:pi.one")!;
+		expect(endoWeakestStandingV0([first.standing.completeness, selected.standing.completeness])).toBe(
+			selected.standing.completeness,
+		);
+		expect(selected.evidenceLength).toBeLessThanOrEqual(first.evidenceLength);
+		expect(narrow.coverage).toMatchObject({ verification: "local" });
+		expect(selected).toMatchObject({
+			localLength: 1,
+			standing: { localCompleteness: "complete", verification: "local" },
+		});
+		expect(pageEndoEventStreamV0(selected).events).toEqual([event]);
+		const matches = vi.fn(() => true);
+		expect(endoCountStreamEventsV0(narrow, matches).total).toMatchObject({ kind: "unavailable" });
+		expect(matches).not.toHaveBeenCalled();
+	}
+});
+
+it.each(["invalid-json", "duplicate-id"])("keeps a proved legacy seal before a %s suffix (R3 F3)", (kind) => {
+	const root = scratch();
+	const parent = concurrentEvent("pi.one");
+	addLegacy(root, parent);
+	migrateEndoEventStoreV0(root, true);
+	appendFileSync(
+		endoStoreFormatPathsV0(root).legacy,
+		kind === "invalid-json" ? endoFrameBytesV0(Buffer.from("{")) : frame(parent),
+	);
+	const child = { ...concurrentEvent("pi.one", 2), derivedFrom: [parent.id] };
+	add(root, "pi.one", child);
+	const read = evidenceRead(root);
+	expect(read.streams[0]).toMatchObject({
+		evidenceLength: 1,
+		standing: { completeness: "incomplete-uncertain", watermark: { length: 1 } },
+	});
+	expect(read.streams[1]).toMatchObject({ evidenceLength: 1, standing: { completeness: "complete" } });
+});
+
+it("never turns a disappeared attachment into a complete session log (R3 F5)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	add(root, "pi.one", concurrentEvent("pi.one"));
+	add(root, "pi.two", concurrentEvent("pi.two"));
+	rmSync(logOf(root, "pi.two"));
+	expect(endoStoreSessionLogV0(root)).toEqual({ state: "unavailable" });
+	expect(endoSessionStreamsV0(evidenceRead(root), "endo.session.pi.two").inLog).toBe("unknown");
+});
+
+it("does not report an exact zero for an absent root (R3 F6)", () => {
+	const absent = readEndoEventStoreV0(join(scratch(), "missing"));
+	expect(endoCountStreamEventsV0(absent, () => true).total).toMatchObject({ kind: "unavailable", reason: "absent" });
+});
+
+it("serializes the known skipped name and unknown discovery in an unavailable count (R3 F6)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	for (const key of ["pi.one", "pi.two"]) add(root, key, concurrentEvent(key));
+	const capped = readEndoEventStoreV0(root, { maxAttachments: 1, priority: ["attachment:pi.one"] });
+	expect(endoCountStreamEventsV0(capped, () => true).total).toMatchObject({
+		kind: "unavailable",
+		coverage: {
+			scope: "store",
+			includedStreams: ["attachment:pi.one"],
+			discoveryComplete: false,
+			truncated: { attachments: true, bytes: false },
+			skippedAttachmentNames: ["pi.two"],
+		},
+	});
+});
+
+it("charges successfully read invalid JSON before opening another stream (R3 F8)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const invalid = endoFrameBytesV0(Buffer.from("{".repeat(1000)));
+	for (const key of ["pi.one", "pi.two"]) {
+		const path = logOf(root, key);
+		mkdirSync(join(path, ".."));
+		writeFileSync(path, invalid);
+	}
+	const read = evidenceRead(root, { maxBytes: invalid.length + 14 });
+	expect(read.budget.consumedBytes).toBe(invalid.length);
+	expect(read.streams.map(({ standing }) => standing.completeness)).toEqual(["unopenable", "budget-exhausted"]);
+	expect(read.coverage.truncated.bytes).toBe(true);
+});
+
+it("refuses Coordinator lifecycle projection if a session spans two admitted streams (R3 F4)", async () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const first = concurrentEvent("pi.one");
+	add(root, "pi.one", first);
+	add(root, "pi.two", { ...concurrentEvent("pi.two"), coordinates: first.coordinates });
+	const status = await readEndoCoordinatorStatusV0({ root });
+	expect(status.sources.events.state).toBe("unavailable");
+	const read = evidenceRead(root);
+	expect(read.coverage.verification).toBe("global");
+	expect(read.streams.map(({ evidenceLength }) => evidenceLength)).toEqual([1, 1]);
 });

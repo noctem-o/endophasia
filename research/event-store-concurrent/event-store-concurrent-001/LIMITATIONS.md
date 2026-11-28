@@ -17,3 +17,6 @@
 - R2-13: ACP prefixes are now recognised in the ownership check; independent ACP provenance coverage remains deferred.
 - R2-14: stale recovery hint and wait behavior around a pre-existing `.recover` are deferred.
 - R2-15: the remaining test-oracle gaps are deferred until E/F's consumer surfaces settle.
+
+- R3 global verification is not an atomic multi-file snapshot. There is no separate durable inventory outside attachment directories: a fully removed directory is not rediscoverable from its own watermark. Watermark adoption of a pre-watermark stream verifies the observed baseline, not old acknowledgements. No host power-loss or installed-provider acceptance test was run for this pass.
+- The E4 attempt projection stays unavailable until it can use stream and process identity. Legacy whole-log commands and the descriptor-pinned Coordinator reader do not substitute legacy bytes for a mixed store's whole history.

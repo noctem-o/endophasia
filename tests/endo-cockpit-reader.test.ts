@@ -33,6 +33,8 @@ import {
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { createEndoFrameLogV0, endoFrameBytesV0 } from "../storage/log.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import {
 	ATTACHMENT,
 	CANARY,
@@ -1341,4 +1343,12 @@ describe("public commitments under an explicit digest key (eighth review round, 
 			}
 		}
 	});
+});
+
+it("does not infer absence from a missing legacy path on an E4 or broken root (R3 F7)", () => {
+	const root = tempRoot();
+	initEndoEventStoreV0(root);
+	expect(readLogRaw(root, { digestKey: TEST_KEY }).source.condition.state).toBe("unopenable");
+	rmSync(endoStoreFormatPathsV0(root).lock);
+	expect(readLogRaw(root, { digestKey: TEST_KEY }).source.condition.state).toBe("unopenable");
 });

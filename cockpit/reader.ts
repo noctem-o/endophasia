@@ -49,6 +49,7 @@ import {
 	openEndoHarnessRegistryV0,
 } from "../storage/harness-registry.ts";
 import { EndoLogUnreadableErrorV0 } from "../storage/log.ts";
+import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import {
 	cockpitAliasesV0,
 	cockpitTokenV0,
@@ -221,7 +222,12 @@ function withEventStore<T>(
 	| { source: "unopenable"; condition: EndoCockpitSourceConditionV0 }
 	| { source: "open"; value: T } {
 	const found = probe(`${root}/events/events.log`);
-	if (found.kind === "absent") return { source: "absent" };
+	if (found.kind === "absent") {
+		const format = inspectEndoStoreBarrierV0(root);
+		if (format.state === "format-barrier-broken" || format.state === "initialising" || hasEndoStoreSentinelV0(format))
+			return { source: "unopenable", condition: conditionFor("invalid-store") };
+		return { source: "absent" };
+	}
 	if (found.kind === "unreadable") return { source: "unopenable", condition: unreadable(found.error) };
 	let store: EndoDurableEventStoreV0;
 	try {

@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, opendirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../../protocol/develop-tasks.ts";
+import { inspectEndoStoreBarrierV0 } from "../../storage/store-format.ts";
 import { WRITE_ONCE_TEMPORARY_V0 } from "../../storage/write-once.ts";
 
 const PATH_FLAGS = 0o10000000 | constants.O_NOFOLLOW;
@@ -111,7 +112,16 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				dir(fd, "attempts", attempts, (child) => enumerate(child, attempts, false), true);
 				dir(fd, "receipts", receipts, (child) => enumerate(child, receipts, true), true);
 			});
-			dir(root, "events", events, (fd) => file(fd, "events.log", join(events, "events.log"), true), true);
+			const pinnedRoot = `${fdPath(root)}/.`;
+			if (inspectEndoStoreBarrierV0(pinnedRoot).state === "legacy-only") {
+				const mountStart = mounts.length;
+				const fdStart = fds.length;
+				dir(root, "events", events, (fd) => file(fd, "events.log", join(events, "events.log"), true), true);
+				if (inspectEndoStoreBarrierV0(pinnedRoot).state !== "legacy-only") {
+					mounts.length = mountStart;
+					for (const fd of fds.splice(fdStart)) closeSync(fd);
+				}
+			}
 			// E2-D: descriptor-pin ONLY the requested project's advisory review directory LAST, with a dedicated
 			// per-project entry cap and full mount/FD/entry rollback on any error so primary status stays isolated.
 			if (projectId !== undefined && ENDO_PROJECT_ID_PATTERN_V0.test(projectId)) {

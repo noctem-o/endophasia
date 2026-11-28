@@ -64,6 +64,9 @@ import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { endoFrameBytesV0 } from "../storage/log.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import { attachEndoEventStoreWriterV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -1333,5 +1336,33 @@ describe("DEVELOP-EVIDENCE-BRIDGE-001", () => {
 		if (dupVerified.ok) {
 			expect(dupVerified.files.map((f) => f.path)).toEqual(["a//b.txt", "c///d//e.txt"]);
 		}
+	});
+});
+
+it("does not interpret a sibling completion as an E4 attempt run ending (R3 F4)", async () => {
+	const fx = await buildPositiveFixture();
+	const request = { root: fx.root, attemptId: fx.attemptId, cwd: fx.repo };
+	const read = openTestLegacyStoreV0(fx.root);
+	const events = read.page().events;
+	read.close();
+	const end = events.at(-1)!;
+	expect(end.kind).toBe("lifecycle.run-completed");
+	writeFileSync(
+		endoStoreFormatPathsV0(fx.root).legacy,
+		Buffer.concat(events.slice(0, -1).map((event) => endoFrameBytesV0(Buffer.from(JSON.stringify(event))))),
+	);
+	const open = await readDevelopEvidenceBridgeV0(request);
+	expect(open).toMatchObject({ ok: true, bridge: { execution: { piReport: { run: "open" } } } });
+	migrateEndoEventStoreV0(fx.root, true);
+	const writer = attachEndoEventStoreWriterV0(fx.root, "pi.zulu");
+	try {
+		writer.store.ingest({ ...end, producer: "pi-lifecycle:pi.zulu", payload: { instance: "different-instance" } });
+	} finally {
+		writer.close();
+	}
+	const result = await readDevelopEvidenceBridgeV0(request);
+	expect(result).toMatchObject({
+		ok: true,
+		bridge: { execution: { dispatch: { send: "evidence-unavailable" }, piReport: { run: "not-observed" } } },
 	});
 });

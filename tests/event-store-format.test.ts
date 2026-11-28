@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { pinCoordinatorStoreV0 } from "../adapters/coordinator/status-mounts.ts";
 import type { EndoHarnessFingerprintRecordV0 } from "../protocol/harness.ts";
 import { createEndoDurableEventStoreV0, openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
@@ -435,4 +436,41 @@ it("refuses an incomplete PID lock with specific manual recovery instructions (R
 	expect(readFileSync(lock, "utf8")).toBe(partial);
 	rmSync(lock);
 	expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
+});
+
+it.each([
+	["mixed", "status"],
+	["mixed", "events"],
+	["broken", "status"],
+	["broken", "events"],
+])("refuses normal legacy output on a %s store for %s (R3 F7)", (state, command) => {
+	const root = scratch();
+	legacy(root);
+	migrateEndoEventStoreV0(root, true);
+	if (state === "broken") rmSync(endoStoreFormatPathsV0(root).lock);
+	const result = spawnSync(process.execPath, [CLI, command, "--root", root], { env: env(root), encoding: "utf8" });
+	expect(result.status, result.stderr).not.toBe(0);
+	expect(result.stdout).toBe("");
+	expect(result.stderr).toMatch(state === "broken" ? /format-barrier-broken/ : /unavailable|per-attachment/);
+});
+
+it("never mounts a legacy event log from an E4 or broken store as ordinary Coordinator history (R3 F7)", () => {
+	const root = scratch();
+	legacy(root);
+	mkdirSync(join(root, "develop"));
+	writeFileSync(join(root, "develop", "tasks.json"), "{}");
+	const paths = endoStoreFormatPathsV0(root);
+	const pinnedLog = () => {
+		const pinned = pinCoordinatorStoreV0(root);
+		try {
+			return pinned.mounts.includes(paths.legacy);
+		} finally {
+			pinned.close();
+		}
+	};
+	expect(pinnedLog()).toBe(true);
+	migrateEndoEventStoreV0(root, true);
+	expect(pinnedLog()).toBe(false);
+	rmSync(paths.lock);
+	expect(pinnedLog()).toBe(false);
 });

@@ -24,7 +24,6 @@ import {
 	endoProtectedTrialIsModelConnectedV0,
 	endoProtectedTrialIsStagedV2,
 } from "../../protocol/protected-experiment.ts";
-import type { EndoSessionLogReadV0 } from "../../runtime/contracts/develop-attempt-execution.ts";
 import { DevelopAttemptsServiceV0 } from "../../runtime/contracts/develop-attempts.ts";
 import {
 	endoDevelopEvidenceBridgeV0,
@@ -36,7 +35,7 @@ import { DevelopAttemptsStoreV0 } from "../../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { endoStoreSessionLogV0 } from "../../storage/event-store-read.ts";
+import { readEndoLegacySessionLogV0 } from "../../storage/event-store-read.ts";
 import { GitRevisionObserverV0 } from "../git/revision-observer.ts";
 import { gitStateReaderV0 } from "../git/state-observer.ts";
 import { EndoProtectedRefusalV0, inspectProtectedExperimentV0 } from "../sandbox/protected-report.ts";
@@ -62,11 +61,6 @@ export interface ReadDevelopEvidenceBridgeOptionsV0 {
 export type ReadDevelopEvidenceBridgeResultV0 =
 	| { ok: true; bridge: EndoDevelopEvidenceBridgeV0 }
 	| { ok: false; code: "bad-request" | "not-found" | "unreadable"; reason?: string };
-
-/** The store's events through the stream-aware read: an untrusted format barrier answers unavailable (D-R2-07). */
-function readSessionLogReadOnly(root: string): EndoSessionLogReadV0 {
-	return endoStoreSessionLogV0(root);
-}
 
 /** Stream-hash a plain regular file read-only without following symlinks or allocating unbounded memory. */
 function verifyPlainFileSha256ReadOnly(path: string, expectedSha256: string, maxBytes: number): boolean {
@@ -411,7 +405,7 @@ export async function readDevelopEvidenceBridgeV0(
 	const observationsStore = new DevelopObservationsStoreV0(options.root);
 
 	const attemptsService = new DevelopAttemptsServiceV0(tasksStore, attemptsStore, {
-		sessionLog: () => readSessionLogReadOnly(options.root),
+		sessionLog: () => readEndoLegacySessionLogV0(options.root),
 	});
 	const got = attemptsService.get(options.attemptId);
 	if (!got.ok) {

@@ -1,6 +1,7 @@
 import { ENDO_ATTACHMENT_STORE_FORMAT_V0 } from "../protocol/store-format.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { detectEndoStoreFormatV0, type EndoStoreFormatV0 } from "../storage/store-format.ts";
+import { assertEndoCommitmentInventoryV0 } from "../storage/commitment-inventory.ts";
+import { detectEndoStoreFormatV0, type EndoStoreFormatV0, hasEndoStoreSentinelV0 } from "../storage/store-format.ts";
 import {
 	endoStoreCreatedLineV0,
 	initEndoEventStoreV0,
@@ -25,6 +26,21 @@ function status(argv: readonly string[]): void {
 	if (args.rest.length !== 0) throw new TypeError(STORE_FORMAT_USAGE_V0);
 	announceEndoRootV0(args);
 	const state = detectEndoStoreFormatV0(args.root);
+	if (hasEndoStoreSentinelV0(state)) {
+		try {
+			assertEndoCommitmentInventoryV0(args.root, state.raw);
+		} catch (error) {
+			console.log(
+				canonicalEndoJsonV0({
+					state: "commitment-inventory-unavailable",
+					writable: false,
+					detail: error instanceof Error ? error.message : String(error),
+				}),
+			);
+			process.exitCode = 2;
+			return;
+		}
+	}
 	console.log(canonicalEndoJsonV0(printable(state)));
 	if (state.state === "format-barrier-broken") process.exitCode = 2;
 }

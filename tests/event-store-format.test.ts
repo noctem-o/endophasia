@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { pinCoordinatorStoreV0 } from "../adapters/coordinator/status-mounts.ts";
 import type { EndoHarnessFingerprintRecordV0 } from "../protocol/harness.ts";
+import { commitmentInventoryDirectoryV0 } from "../storage/commitment-inventory.ts";
 import { createEndoDurableEventStoreV0, openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { detectEndoStoreFormatV0, endoStoreFormatPathsV0 } from "../storage/store-format.ts";
@@ -134,6 +135,29 @@ it("uses the public CLI to inspect, initialise and refuse reinitialisation witho
 	expect(existsSync(paths.legacy)).toBe(false);
 	expect(cli(root, "init", "--root", root, "--format", FORMAT).status).toBe(1);
 	expect(readFileSync(paths.lock)).toEqual(body);
+});
+
+it("reports an unwritable store when the inventory anchor disagrees with the sentinel", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	const healthy = cli(root, "status", "--root", root);
+	expect(healthy.status, healthy.stderr).toBe(0);
+	expect(JSON.parse(healthy.stdout)).toMatchObject({ state: "e4-sentinel-only" });
+
+	const anchor = join(commitmentInventoryDirectoryV0(root), "FORMAT");
+	const original = readFileSync(anchor, "utf8");
+	const mismatch = original.replace(/[a-f0-9]\n$/, (end) => (end === "0\n" ? "1\n" : "0\n"));
+	expect(mismatch).not.toBe(original);
+	writeFileSync(anchor, mismatch);
+
+	const broken = cli(root, "status", "--root", root);
+	expect(broken.status, broken.stdout).toBe(2);
+	expect(JSON.parse(broken.stdout)).toMatchObject({
+		state: "commitment-inventory-unavailable",
+		writable: false,
+		detail: expect.stringMatching(/commitment inventory .* does not match its format sentinel/),
+	});
+	expect(readFileSync(anchor, "utf8")).toBe(mismatch);
 });
 
 it("recovers a killed initialiser and refuses a live hung one without claiming its lock", async () => {

@@ -29,6 +29,7 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import * as storeModule from "../storage/event-store.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { createEndoFrameLogV0 } from "../storage/log.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const FIXTURES = fileURLToPath(new URL("../research/dsh-native/fixtures/real/", import.meta.url));
@@ -414,8 +415,9 @@ describe("native DSH CLI privacy and destination isolation", () => {
 			const result = attempt(root, args);
 			expect(result.stdout).not.toContain(canary);
 			expect(result.stderr).not.toContain(canary);
-			if (kind !== "stored-mapping" && existsSync(logPath(root)))
-				expect(readFileSync(logPath(root), "utf8")).not.toContain(canary);
+			if (["tool", "unknown-ignorable"].includes(kind))
+				expect(readEventLogBytesV0(dest).toString("utf8")).not.toContain(canary);
+			else if (kind !== "stored-mapping") expect(() => readEventLogBytesV0(dest)).toThrow(/no recorded event bytes/);
 			if (kind === "stored-mapping") expect(result.status).toBe(1);
 			else
 				report(

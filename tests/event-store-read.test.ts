@@ -553,3 +553,15 @@ it("treats dead migrator temps as residue, not sentinel loss, and resumes an int
 	expect(() => attachEndoEventStoreWriterV0(recovering, "pi.one")).toThrow(/stale-lock recovery barrier/);
 	expect(existsSync(third.legacy)).toBe(false);
 });
+
+it("does not count a killed witness publication's temp against the discovery cap (R1 #12)", () => {
+	const root = scratch();
+	initEndoEventStoreV0(root);
+	add(root, "pi.one", concurrentEvent("pi.one"));
+	writeFileSync(join(endoStoreFormatPathsV0(root).streams, "FORMAT.tmp-0b0e8c2a-3f4d-4e5f-8a9b-0c1d2e3f4a5b"), "{}\n");
+	const read = evidenceRead(root, { maxAttachments: 1 });
+	expect(read.attachmentsTruncated).toBe(false);
+	expect(read.discoveryComplete).toBe(true);
+	expect(read.findings).toEqual([]);
+	expect(read.aggregate).toBe("complete");
+});

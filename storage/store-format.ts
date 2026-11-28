@@ -8,9 +8,10 @@ import {
 	readEndoStoreFormatSentinelV0,
 } from "../protocol/store-format.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { readEndoLockRecordV0 } from "./writer-lock.ts";
+import { isEndoLockPidAliveV0, readEndoLockRecordV0 } from "./writer-lock.ts";
 
 export const ENDO_STORE_INIT_LABEL_V0 = "endo-store-init:";
+export const ENDO_WITNESS_TEMP_V0 = /^FORMAT\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const ENDO_FORMAT_TEMP_V0 = /^(session-attachment\.lock\.format-tmp)-(\d+)-[a-f0-9]{24}$/;
 
 export function endoStoreFormatPathsV0(root: string) {
@@ -187,12 +188,33 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 		}
 		const legacy = stat(paths.legacy) !== undefined;
 		const migrating = typeof raw?.attachment === "string" && raw.attachment.startsWith("endo-store-migrate:");
+		const deadTemp = (name: string) => {
+			const match = ENDO_FORMAT_TEMP_V0.exec(name);
+			return match !== null && !isEndoLockPidAliveV0(Number(match[2]));
+		};
+		const eventsPresent = stat(paths.events) !== undefined;
+		if (
+			raw === undefined &&
+			!legacy &&
+			eventsPresent &&
+			everyEntry(root, (name) => name === "events") &&
+			!everyEntry(paths.events, () => false) &&
+			everyEntry(paths.events, (name) => name === "session-attachment.lock.recover" || deadTemp(name))
+		) {
+			const owner = readEndoLockRecordV0(paths.recovery)?.value.pid;
+			let temp: string | undefined;
+			everyEntry(paths.events, (name) => {
+				temp ??= ENDO_FORMAT_TEMP_V0.exec(name)?.[2];
+				return true;
+			});
+			return { state: "initialising", pid: typeof owner === "number" ? owner : Number(temp ?? 0), residue };
+		}
 		if (
 			init ||
 			(!legacy &&
 				!migrating &&
-				stat(paths.events) !== undefined &&
-				!everyEntry(paths.events, (name) => !ENDO_FORMAT_TEMP_V0.test(name)))
+				eventsPresent &&
+				!everyEntry(paths.events, (name) => !ENDO_FORMAT_TEMP_V0.test(name) || deadTemp(name)))
 		)
 			return broken("sentinel-lost", paths.lock, "E4 initialisation residue without an accountable owner");
 		if (legacy) return { state: "legacy-only", residue };

@@ -14,6 +14,7 @@ import {
 	attachEndoEventStoreWriterV0,
 	initEndoEventStoreV0,
 	migrateEndoEventStoreV0,
+	recoverEndoAttachmentTailV0,
 } from "../storage/store-format-write.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
@@ -354,8 +355,10 @@ it("leaves a deterministic torn append in one process, preserves the bytes on re
 	reader.close();
 	healthy.proceed();
 	expect((await healthy.done).code).toBe(0);
+	expect(() => attachEndoEventStoreWriterV0(root, "pi.one")).toThrow(/partial frame; nothing was changed/);
+	expect(recoverEndoAttachmentTailV0(root, "pi.one")).toMatchObject({ recovered: true, discarded: { bytes: 9 } });
 	const resumed = attachEndoEventStoreWriterV0(root, "pi.one");
-	expect(resumed.store.recovery()).toMatchObject({ recovered: true, discarded: { bytes: 9 } });
+	expect(resumed.store.recovery()).toMatchObject({ truncated: false, discarded: null });
 	resumed.store.ingest(concurrentEvent("pi.one", 2));
 	expect(resumed.store.length).toBe(2);
 	resumed.close();

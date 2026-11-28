@@ -347,3 +347,28 @@ export function attachEndoEventStoreWriterV0(
 		Atomics.wait(initWait, 0, 0, 10);
 	}
 }
+
+/**
+ * Explicit tail recovery for one attachment stream (R1 #3): an ordinary attach refuses a partial final frame, because a
+ * damaged length prefix is indistinguishable from a torn append. This takes the attachment lock, preserves the cut bytes
+ * beside the log as events.log.discarded-*, and reports the recovery. Readers keep that stream incomplete-uncertain
+ * while the discard file remains.
+ */
+export function recoverEndoAttachmentTailV0(root: string, attachment: string) {
+	if (!isWellFormedKindV0(attachment)) throw new TypeError("attachment must be a well-formed dotted kind");
+	root = resolve(root);
+	const state = inspectEndoStoreBarrierV0(root);
+	refuseEndoStoreBarrierV0(root, state);
+	if (!hasEndoStoreSentinelV0(state)) throw new TypeError("an established per-attachment-v1 sentinel is required");
+	const lock = acquireEndoAttachmentLockV0(root, attachment);
+	try {
+		const store = openEndoAttachmentEventStreamV0(root, lock, { recoverTornTail: true });
+		try {
+			return store.recovery();
+		} finally {
+			store.close();
+		}
+	} finally {
+		lock.release();
+	}
+}

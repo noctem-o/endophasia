@@ -13,7 +13,6 @@ import type { EndoCoordinatorStatusV0 } from "../protocol/coordinator-status.ts"
 import { ENDO_COORDINATOR_DEFAULT_STALE_AFTER_MS_V0 } from "../protocol/coordinator-status.ts";
 import { ENDO_ATTEMPT_ID_PATTERN_V0 } from "../protocol/develop-attempts.ts";
 import type { EndoReceiptCurrentV0 } from "../protocol/develop-receipts.ts";
-import type { EndoEventV0 } from "../protocol/event.ts";
 import {
 	type EndoCoordinatorAttentionReadV0,
 	endoCoordinatorAttentionReadV0,
@@ -24,7 +23,7 @@ import { endoDevelopAttentionViewV0 } from "../runtime/contracts/develop-attenti
 import { DevelopAttemptsStoreV0 } from "./develop-attempts.ts";
 import { DevelopReceiptsStoreV0, ENDO_DEVELOP_RECEIPTS_DIRECTORY_V0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "./event-store.ts";
+import { endoStoreSessionLogV0 } from "./event-store-read.ts";
 import { checkDirectoriesSyncV0 } from "./write-once.ts";
 
 export interface ReadEndoCoordinatorStatusOptionsV0 {
@@ -45,34 +44,11 @@ export interface ReadEndoCoordinatorStatusOptionsV0 {
 	projectPath?: string;
 }
 
-/** The store's event log, opened read-only and read whole (the same read as cli/develop-service.ts, without importing cli/). */
+/** The store's events through the stream-aware read (D-R2-09): a store whose format barrier is broken is unavailable. */
 function readEventLogReadOnly(root: string, maxReadBytes?: number): EndoSessionLogReadV0 {
 	if (maxReadBytes !== undefined && checkDirectoriesSyncV0([join(root, "events")]) !== "ok")
 		return { state: "unavailable" };
-	if (!existsSync(join(root, "events", "events.log"))) return { state: "unavailable" };
-	let store: ReturnType<typeof createEndoDurableEventStoreV0>;
-	try {
-		store = createEndoDurableEventStoreV0(root, {
-			readOnly: true,
-			...(maxReadBytes === undefined ? {} : { maxReadBytes }),
-		});
-	} catch {
-		return { state: "unavailable" };
-	}
-	try {
-		const recovery = store.recovery();
-		const events: EndoEventV0[] = [];
-		while (events.length < store.length) {
-			const page = store.page({ afterSequence: events.length, limit: 10_000 });
-			if (page.events.length === 0) return { state: "unavailable" };
-			events.push(...page.events);
-		}
-		return { state: recovery.truncated || recovery.sealed ? "partial" : "complete", events };
-	} catch {
-		return { state: "unavailable" };
-	} finally {
-		store.close();
-	}
+	return endoStoreSessionLogV0(root, maxReadBytes);
 }
 
 /** One status reading of `root`, now. Read-only; see the header. */

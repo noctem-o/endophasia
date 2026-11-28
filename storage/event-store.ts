@@ -105,7 +105,7 @@ const openWriters = new WeakSet<EndoAttachmentLockHandleV0>();
 export function openEndoAttachmentEventStreamV0(
 	root: string,
 	lock: EndoAttachmentLockHandleV0,
-	options: { maxReadBytes?: number } = {},
+	options: { maxReadBytes?: number; recoverTornTail?: boolean } = {},
 ): EndoDurableEventStoreV0 {
 	const attachmentId = lock.attachmentId;
 	const assertHeld = () => {
@@ -117,7 +117,12 @@ export function openEndoAttachmentEventStreamV0(
 	assertHeld();
 	if (openWriters.has(lock)) throw new TypeError("this attachment lock already has an open event writer");
 	const path = endoEventStreamPathV0(root, { kind: "attachment", attachmentId });
-	const store = openEventLog(path, options, assertHeld);
+	const store = openEventLog(path, { maxReadBytes: options.maxReadBytes }, assertHeld, () => {
+		if (options.recoverTornTail === true) return;
+		throw new TypeError(
+			`${path} ends in a partial frame; nothing was changed. An ordinary attach does not cut it, because a damaged length prefix looks the same as a torn append. Stop every writer for ${attachmentId}, then run: endo store recover --root ${root} --attachment ${attachmentId}`,
+		);
+	});
 	openWriters.add(lock);
 	let closed = false;
 	return {
@@ -146,6 +151,7 @@ function openEventLog(
 	logPath: string,
 	options: EndoDurableStoreOptionsV0,
 	assertWritable?: () => void,
+	beforeTruncate?: () => void,
 ): EndoDurableEventStoreV0 {
 	const readOnly = options.readOnly === true;
 	if (!readOnly) mkdirSync(dirname(logPath), { recursive: true });
@@ -165,6 +171,7 @@ function openEventLog(
 	}
 
 	// Only now, with every remaining frame validated, is a torn tail cut.
+	if (read.truncated && !readOnly) beforeTruncate?.();
 	const discarded = read.truncated && !readOnly ? log.truncateTo(frames.length) : null;
 	const recovery: EndoDurableEventStoreRecoveryV0 = {
 		...endoFrameLogRecoveryV0(read, readOnly, discarded),

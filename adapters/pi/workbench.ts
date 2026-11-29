@@ -674,6 +674,12 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#disposed || this.#ended || !session.live || session.piSessionId === null || this.#runner() === null)
 			return { offered: false, reason: "The session has no admitted connection now." };
 		if (this.#closing) return { offered: false, reason: "The session is closing." };
+		if (this.#interventions?.awaitingApproval())
+			return {
+				offered: false,
+				reason:
+					"An intervention is waiting for approval in the terminal. Press Enter there to decline it, or withdraw it on this page.",
+			};
 		if (session.runActive)
 			return {
 				offered: false,
@@ -685,12 +691,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			(this.#command.view.state === "awaiting-approval" || this.#command.view.state === "dispatching")
 		)
 			return { offered: false, reason: "Another prompt is waiting for approval or being sent." };
-		if (this.#interventions?.awaitingApproval())
-			return {
-				offered: false,
-				reason:
-					"An intervention is waiting for approval in the terminal. Press Enter there to decline it, or withdraw it on this page.",
-			};
 		return { offered: true, reason: null };
 	}
 

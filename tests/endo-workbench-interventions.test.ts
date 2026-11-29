@@ -278,7 +278,6 @@ describe("one approval at a time, and no duplicate dispatch", () => {
 		expect([one.status, two.status].sort()).toEqual([202, 409]);
 		expect(t.desk.proposals.size).toBe(1);
 		// And a prompt cannot start while an intervention waits.
-		t.session.runActive = false;
 		expect((await t.call("POST", "prompt/propose", { message: "start" }, grant)).status).toBe(409);
 		expect((await t.status()).offers.prompt.reason).toContain("waiting for approval in the terminal");
 		await t.approval.waitForRequest();

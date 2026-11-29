@@ -62,7 +62,7 @@ it("refuses missing, wrong-attachment and replaced-instance browser targets befo
 	const old = await target(live);
 	const wrong = await target(other);
 	const stalePairCode = live.broker.issuePairingCode().code;
-	live.broker.adapter.rotateInstance();
+	live.session.connectionInstance = "b".repeat(16);
 	const fresh = await target(live);
 	expect(fresh).toMatch(/^[a-f0-9]{64}$/);
 	expect(fresh).not.toBe(old);
@@ -85,9 +85,20 @@ it("refuses missing, wrong-attachment and replaced-instance browser targets befo
 	expect(live.approval.requests).toEqual([]);
 	expect(live.session.promptCalls).toEqual([]);
 	expect(live.desk.proposals.size).toBe(0);
+	const oldGrant = await live.post(
+		"prompt/propose",
+		{ message: "send" },
+		{
+			"Sec-Fetch-Site": "same-origin",
+			"X-Endo-Grant": grant,
+			"X-Endo-Target": fresh,
+		},
+	);
+	expect([oldGrant.status, errorOf(oldGrant)]).toEqual([401, "grant-required"]);
 	expect((await live.post("pair", { code: stalePairCode })).status).toBe(401);
-	const freshGrant = JSON.parse((await live.post("pair", { code: live.broker.issuePairingCode().code })).body)
-		.grant as string;
+	const pairing = await live.post("pair", { code: live.broker.issuePairingCode().code });
+	expect(pairing.status).toBe(200);
+	const freshGrant = JSON.parse(pairing.body).grant as string;
 	const allowed = await live.post(
 		"intervention/propose",
 		{ operation: "stop" },

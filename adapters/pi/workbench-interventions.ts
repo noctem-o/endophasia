@@ -719,6 +719,8 @@ export class WorkbenchInterventionsV0 {
 			return settle("session-ended", "the session was closing or had ended", "session-ended");
 		if (!endoSameRunnerAuthorityV0(c.proposal.runner, this.#h.session.controlRunner))
 			return settle("runner-changed", "the identified Pi runner changed before approval", "runner-changed");
+		if (!this.#h.session.runActive)
+			return settle("no-active-run", "the observed Pi run ended before approval", "no-active-run");
 		if (c.proposal.runStartId !== this.#h.session.runStartId)
 			return settle("run-changed", "the observed Pi run changed before approval", "run-changed");
 		if (answer === null) {

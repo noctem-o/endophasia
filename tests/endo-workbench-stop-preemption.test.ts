@@ -349,26 +349,22 @@ describe("a STOP supersedes an unapproved request, and still needs its own appro
 		});
 	});
 
-	it("reports a run that ended naturally before the STOP was approved as the gate's refusal, not as a stop", async () => {
+	it("refuses a STOP without authorizing it when its run ends before terminal approval", async () => {
 		const t = setup();
 		const grant = await t.pair();
 		const first = await waiting(t, grant);
 		const stop = (await t.request(grant, "stop")).body as { proposalId: string };
 		const q = await t.terminal.waitForQuestion(2);
 		t.session.runActive = false;
-		t.desk.nextApply = {
-			status: "refused",
-			reason: "no-active-run",
-			requestId: null,
-			detail: "no run is active",
-		} as any;
 		t.terminal.type(q.phrase);
 		await settle();
 		expect(await t.view(stop.proposalId, grant)).toMatchObject({
 			state: "refused",
-			approved: true,
+			approved: false,
 			reason: "no-active-run",
 		});
+		expect(t.desk.authorizations).toEqual([]);
+		expect(t.desk.applyCalls).toEqual([]);
 		// The steer stays cancelled: a cancellation is not undone.
 		expect(await t.view(first, grant)).toMatchObject({ state: "refused", reason: "superseded-by-stop" });
 	});

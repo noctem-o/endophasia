@@ -8,14 +8,14 @@
 //
 // Nothing is normalized: the capture log and the blobs hold the scratch paths Pi saw, and a replay needs them exactly.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { acquireEndoCaptureLockV0, endoCaptureRootV0 } from "../adapters/openai-proxy/capture-log.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
-import { attachEndoEventStoreWriterV0, prepareEndoEventStoreFormatV0 } from "../storage/store-format-write.ts";
+import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 
 import { readEndoStoreEventsForAttachmentV0 } from "./trajectory.ts";
 
@@ -112,15 +112,12 @@ export function materializePiCassetteFixtureV0(
 	attachment = "pi.default",
 	format: "legacy" | "per-attachment-v1" = "legacy",
 ): string {
-	prepareEndoEventStoreFormatV0(root, { onAbsent: "legacy" });
-	if (existsSync(root) && readdirSync(root).length > 0) throw new TypeError(`${root} is not empty`);
-	const onAbsent = format === "legacy" ? "legacy" : "initialise";
-	prepareEndoEventStoreFormatV0(root, { onAbsent });
-	const captureLock = acquireEndoCaptureLockV0(root, "endo.cassette-fixture");
+	if (format !== "legacy") initEndoEventStoreV0(root);
+	const captureLock = acquireEndoCaptureLockV0(root, "endo.cassette-fixture", { requireAbsent: format === "legacy" });
 	try {
 		for (const [target, name, absent] of [
-			[root, "session.events.jsonl", onAbsent],
-			[endoCaptureRootV0(root), "capture.events.jsonl", "legacy"],
+			[root, "session.events.jsonl", "refuse"],
+			[endoCaptureRootV0(root), "capture.events.jsonl", "refuse"],
 		] as const) {
 			const writer = attachEndoEventStoreWriterV0(target, attachment, { onAbsent: absent });
 			try {

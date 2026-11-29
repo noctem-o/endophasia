@@ -207,12 +207,13 @@ export function acquireEndoLegacyWriterLockV0(
 	root: string,
 	attachment: string,
 	options: EndoEventStoreWriterLockOptionsV0 = {},
+	publishFresh?: (path: string, content: string) => void,
 ): EndoLegacyWriterLockV0 {
 	root = resolve(root);
 	const path = join(root, "events", "session-attachment.lock");
 	if (options.lockPath !== undefined && resolve(options.lockPath) !== path)
 		throw new TypeError("the legacy writer lock must use the root's canonical lock path");
-	const held = acquireEndoWriterLockHandleV0(root, attachment, { ...options, lockPath: path });
+	const held = acquireEndoWriterLockHandleV0(root, attachment, { ...options, lockPath: path }, publishFresh);
 	const handle: EndoLegacyWriterLockV0 = Object.freeze({
 		root: resolve(root),
 		assertHeld: () => held.assertHeld(),
@@ -237,7 +238,6 @@ export function acquireEndoWriterLockHandleV0(
 	publishFresh?: (path: string, content: string) => void,
 ): { assertHeld(): void; release(): void } {
 	const path = options.lockPath ?? join(root, "events", "session-attachment.lock");
-	if (publishFresh === undefined) mkdirSync(dirname(path), { recursive: true });
 	const now = options.now ?? (() => new Date());
 	const token = randomBytes(12).toString("hex");
 	const content = `${JSON.stringify({ pid: process.pid, attachment, at: now().toISOString(), token })}\n`;
@@ -256,7 +256,14 @@ export function acquireEndoWriterLockHandleV0(
 
 	// Fast path: single atomic O_CREAT|O_EXCL create.
 	try {
-		writeFileSync(path, content, { flag: "wx" });
+		mkdirSync(dirname(path), { recursive: true });
+		try {
+			writeFileSync(path, content, { flag: "wx" });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			mkdirSync(dirname(path), { recursive: true });
+			writeFileSync(path, content, { flag: "wx" });
+		}
 		return handle();
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

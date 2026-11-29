@@ -35,7 +35,7 @@ import {
 	endoFrameLogRecoveryV0,
 } from "./log.ts";
 import { acquireEndoNumberedLockV0 } from "./numbered-lock.ts";
-import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
+import { assertEndoStoreWriteAdmissionV0, withEndoStoreDirectoryAdmissionV0 } from "./store-format-write.ts";
 
 /**
  * The record kinds the registry holds, each with the schema versions it may carry. A log is append-only and may hold
@@ -99,14 +99,25 @@ export function openEndoHarnessRegistryV0(
 ): EndoHarnessRegistryV0 {
 	const readOnly = options.readOnly === true;
 	const directory = endoHarnessRegistryDirectoryV0(root, attachment);
-	const guard = () => {
-		prepareEndoEventStoreFormatV0(root, { onAbsent: "legacy" });
+	const assertAttachment = () => {
 		if (options.lock !== undefined) assertEndoAttachmentLockV0(root, attachment, options.lock);
+	};
+	const rewrite = (record?: Parameters<typeof rewriteRegistry>[3]) => {
+		assertAttachment();
+		withEndoStoreDirectoryAdmissionV0(root, () => mkdirSync(directory, { recursive: true }));
+		return rewriteRegistry(
+			directory,
+			attachment,
+			() => {
+				assertEndoStoreWriteAdmissionV0(root);
+				assertAttachment();
+			},
+			record,
+		);
 	};
 	let current = registrySnapshot(directory, attachment, readOnly, false);
 	if (!readOnly && current.recovery().truncated) {
-		guard();
-		current = rewriteRegistry(directory, attachment);
+		current = rewrite();
 	}
 	const append = <K extends EndoHarnessRegistryKindV0>(
 		kind: K,
@@ -118,8 +129,7 @@ export function openEndoHarnessRegistryV0(
 			throw new TypeError(
 				`the harness registry is sealed: frame ${current.recovery().corruptAt} failed verification`,
 			);
-		guard();
-		current = rewriteRegistry(directory, attachment, { kind, record, ifMissing });
+		current = rewrite({ kind, record, ifMissing });
 	};
 	return {
 		attachment,
@@ -136,16 +146,17 @@ export function openEndoHarnessRegistryV0(
 function rewriteRegistry(
 	directory: string,
 	attachment: string,
+	assertWritable: () => void,
 	append?: {
 		kind: EndoHarnessRegistryKindV0;
 		record: EndoHarnessRegistryRecordsV0[EndoHarnessRegistryKindV0];
 		ifMissing: boolean;
 	},
 ) {
-	mkdirSync(directory, { recursive: true });
 	const release = acquireEndoNumberedLockV0(directory, "records.lock", { waitMs: 1_000 });
 	if (typeof release !== "function") throw new TypeError(`harness registry lock ${release}: ${directory}`);
 	try {
+		assertWritable();
 		const current = registrySnapshot(directory, attachment, false);
 		if (append !== undefined) current.append(append.kind, append.record, append.ifMissing);
 		return current;

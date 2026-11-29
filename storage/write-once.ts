@@ -27,7 +27,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeExactSyncV0 } from "./log.ts";
-import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
+import { withEndoStoreDirectoryAdmissionV0 } from "./store-format-write.ts";
 
 /** The name of a temporary file a writer makes before linking it. A reader skips these. */
 export const WRITE_ONCE_TEMPORARY_V0 = /^\.tmp-[0-9]+-[0-9a-f]{12}$/;
@@ -73,26 +73,27 @@ export function checkDirectoriesSyncV0(dirs: readonly string[]): "ok" | "missing
  * make the same directory at once.
  */
 export function ensureDirectoriesSyncV0(dirs: readonly string[]): boolean {
-	if (dirs[0] !== undefined) prepareEndoEventStoreFormatV0(dirname(dirs[0]), { onAbsent: "legacy" });
-	try {
-		for (const [index, dir] of dirs.entries()) {
-			const existing = lstatSync(dir, { throwIfNoEntry: false });
-			if (existing === undefined) {
-				if (index === 0) mkdirSync(join(dir, ".."), { recursive: true });
-				try {
-					mkdirSync(dir, { mode: 0o700 });
-				} catch (error) {
-					// Another writer made it a moment ago (two first writes at once): what is there is checked below like anything else.
-					if (errno(error) !== "EEXIST") throw error;
+	for (const [index, dir] of dirs.entries()) {
+		const ensure = () => {
+			try {
+				const existing = lstatSync(dir, { throwIfNoEntry: false });
+				if (existing === undefined) {
+					try {
+						mkdirSync(dir, { mode: 0o700 });
+					} catch (error) {
+						// Another writer made it a moment ago (two first writes at once): what is there is checked below like anything else.
+						if (errno(error) !== "EEXIST") throw error;
+					}
 				}
+				// Whoever made it, it must be a plain directory now, not a link to one.
+				return lstatSync(dir).isDirectory();
+			} catch {
+				return false;
 			}
-			// Whoever made it, it must be a plain directory now, not a link to one.
-			if (!lstatSync(dir).isDirectory()) return false;
-		}
-		return true;
-	} catch {
-		return false;
+		};
+		if (!(index === 0 ? withEndoStoreDirectoryAdmissionV0(dirname(dir), ensure) : ensure())) return false;
 	}
+	return true;
 }
 
 /** One record file, read whole as JSON: a regular file (never through a link), at most `limit` bytes, UTF-8. */

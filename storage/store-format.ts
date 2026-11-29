@@ -18,6 +18,7 @@ import { EndoPartialPidLockErrorV0, isEndoLockPidAliveV0, readEndoLockRecordV0 }
 export const ENDO_STORE_INIT_LABEL_V0 = "endo-store-init:";
 export const ENDO_WITNESS_TEMP_V0 = /^FORMAT\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const ENDO_FORMAT_TEMP_V0 = /^(session-attachment\.lock\.format-tmp)-(\d+)-[a-f0-9]{24}$/;
+export const ENDO_STORE_LEGACY_BOOTSTRAP_LABEL_V0 = "endo-store-legacy-bootstrap:";
 
 export function endoStoreFormatPathsV0(root: string) {
 	const events = join(root, "events");
@@ -193,6 +194,8 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 		if (raw !== undefined && (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff))
 			return broken("format-unknown", paths.lock, "neither a valid PID lock nor a supported sentinel");
 		const init = typeof raw?.attachment === "string" && raw.attachment.startsWith(ENDO_STORE_INIT_LABEL_V0);
+		const legacyBootstrap =
+			typeof raw?.attachment === "string" && raw.attachment.startsWith(ENDO_STORE_LEGACY_BOOTSTRAP_LABEL_V0);
 		const migrating = typeof raw?.attachment === "string" && raw.attachment.startsWith("endo-store-migrate:");
 		const inventory = stat(commitmentInventoryDirectoryV0(root)) !== undefined;
 		const preparing = inventory && (init || migrating) && endoEmptyCommitmentPreparationV0(root);
@@ -207,7 +210,7 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 				"E4 stream directory, witness or commitments survive without a sentinel",
 			);
 		if (
-			init &&
+			(init || legacyBootstrap) &&
 			typeof pid === "number" &&
 			everyEntry(root, (name) => name === "events") &&
 			everyEntry(

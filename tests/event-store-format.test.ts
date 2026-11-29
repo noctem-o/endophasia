@@ -35,6 +35,7 @@ import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 const FORMAT = "per-attachment-v1";
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const WORKER = fileURLToPath(new URL("./fixtures/concurrent-event-writer.ts", import.meta.url));
+const FIRST_WRITER = fileURLToPath(new URL("./fixtures/event-store-legacy-first-writer.ts", import.meta.url));
 const roots: string[] = [];
 const workers: {
 	child: ChildProcessWithoutNullStreams;
@@ -57,8 +58,8 @@ function env(root: string) {
 	};
 }
 
-function worker(root: string, mode: string, attachment = "pi.one") {
-	const child = spawn(process.execPath, [WORKER, root, mode, attachment], { env: env(root) });
+function worker(root: string, mode: string, attachment = "pi.one", script = WORKER) {
+	const child = spawn(process.execPath, [script, root, mode, attachment], { env: env(root) });
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
 		child.once("error", reject);
@@ -119,6 +120,63 @@ it("observes two distinct processes on an absent root, waits for one initialiser
 	}
 	expect(readFileSync(paths.lock)).toEqual(bytes);
 });
+
+it.each(["tasks", "coordination", "write-once", "registry", "capture", "fixture", "legacy-attach"])(
+	"does not let a stale absence authorise the %s first write during initialization",
+	async (operation) => {
+		const root = scratch();
+		const source = scratch();
+		const writer = worker(root, operation, source, FIRST_WRITER);
+		expect(await writer.next()).toBe("observed:absent");
+		const init = worker(root, "init-pause");
+		expect(await init.next()).toBe("held:init");
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		writer.proceed();
+		expect(await writer.next()).toMatch(
+			operation === "legacy-attach"
+				? /^refused:the legacy events\.log is not writable under the per-attachment-v1 format barrier/
+				: /^refused:store initialisation has not completed/,
+		);
+		expect((await writer.done).code).toBe(1);
+		expect(readdirSync(root)).toEqual(["events"]);
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		init.proceed();
+		expect(await init.next()).toBe(`endo: created store ${root} (format: ${FORMAT})`);
+		expect(await init.next()).toBe("held:attachment");
+		init.proceed();
+		expect((await init.done).code).toBe(0);
+		expect(existsSync(endoStoreFormatPathsV0(root).legacy)).toBe(false);
+	},
+);
+
+it.each(["tasks", "coordination", "write-once", "registry", "capture", "fixture"])(
+	"preserves a legitimate legacy pre-session root when the %s bootstrap wins the lock",
+	async (operation) => {
+		const root = scratch();
+		const source = scratch();
+		mkdirSync(join(source, "blobs"));
+		writeFileSync(join(source, "session.events.jsonl"), `${JSON.stringify(concurrentEvent("pi.fixture"))}\n`);
+		for (const file of ["capture.events.jsonl", "evidence.jsonl"]) {
+			writeFileSync(join(source, file), "");
+		}
+		const writer = worker(root, `hold-${operation}`, source, FIRST_WRITER);
+		expect(await writer.next()).toBe("held:bootstrap");
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		const init = worker(root, "wait");
+		expect(await init.next()).toBe("waiting:init");
+		writer.proceed();
+		expect(await writer.next()).toBe("written");
+		expect((await writer.done).code).toBe(0);
+		expect(detectEndoStoreFormatV0(root).state).toBe(
+			operation === "fixture" ? "legacy-only" : "legacy-uninitialised",
+		);
+		init.proceed();
+		expect(await init.next()).toBe("held:legacy");
+		init.proceed();
+		expect((await init.done).code).toBe(0);
+		expect(detectEndoStoreFormatV0(root).state).toBe("legacy-only");
+	},
+);
 
 it("uses the public CLI to inspect, initialise and refuse reinitialisation without touching an ambient default", () => {
 	const root = scratch();

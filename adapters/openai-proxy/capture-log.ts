@@ -21,6 +21,7 @@
 //   capture.stopped          {exchanges}
 
 import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { EndoEventV0 } from "../../protocol/event.ts";
 import { validateEndoEventV0 } from "../../protocol/event.ts";
@@ -35,7 +36,11 @@ import {
 	inspectEndoStoreBarrierV0,
 	refuseEndoStoreBarrierV0,
 } from "../../storage/store-format.ts";
-import { prepareEndoEventStoreFormatV0 } from "../../storage/store-format-write.ts";
+import {
+	assertEndoStoreWriteAdmissionV0,
+	prepareEndoEventStoreFormatV0,
+	withEndoStoreDirectoryAdmissionV0,
+} from "../../storage/store-format-write.ts";
 import {
 	acquireEndoLegacyWriterLockV0,
 	acquireEndoWriterLockHandleV0,
@@ -70,9 +75,23 @@ export function endoCaptureLockPathV0(storeRoot: string): string {
 	return join(endoCaptureRootV0(storeRoot), "capture.lock");
 }
 
-export function acquireEndoCaptureLockV0(storeRoot: string, producer: string) {
+export function acquireEndoCaptureLockV0(
+	storeRoot: string,
+	producer: string,
+	options: { onAbsent?: "initialise" | "legacy" | "refuse"; requireAbsent?: boolean } = {},
+) {
+	if (options.onAbsent === undefined || options.onAbsent === "legacy") {
+		withEndoStoreDirectoryAdmissionV0(
+			storeRoot,
+			() => mkdirSync(endoCaptureRootV0(storeRoot), { recursive: true }),
+			options.requireAbsent,
+		);
+	} else {
+		prepareEndoEventStoreFormatV0(storeRoot, options);
+	}
+	let lock: ReturnType<typeof acquireEndoWriterLockHandleV0>;
 	try {
-		return acquireEndoWriterLockHandleV0(storeRoot, producer, { lockPath: endoCaptureLockPathV0(storeRoot) });
+		lock = acquireEndoWriterLockHandleV0(storeRoot, producer, { lockPath: endoCaptureLockPathV0(storeRoot) });
 	} catch (error) {
 		if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
 		throw new EndoStoreLockedErrorV0(
@@ -80,6 +99,13 @@ export function acquireEndoCaptureLockV0(storeRoot: string, producer: string) {
 			error.holder,
 			`E4 supports one capture-bearing run per store root; concurrent sessions without capture are unaffected. Use a separate store root for a second recorded run.${error.recoveryHint === null ? "" : ` ${error.recoveryHint}`}`,
 		);
+	}
+	try {
+		assertEndoStoreWriteAdmissionV0(storeRoot);
+		return lock;
+	} catch (error) {
+		lock.release();
+		throw error;
 	}
 }
 
@@ -121,12 +147,11 @@ export class EndoCaptureLogV0 {
 			onAbsent?: "initialise" | "legacy" | "refuse";
 		} = {},
 	) {
-		prepareEndoEventStoreFormatV0(storeRoot, { onAbsent: options.onAbsent ?? "legacy" });
 		this.#storeRoot = storeRoot;
 		this.root = endoCaptureRootV0(storeRoot);
 		this.key = key;
 		this.producer = `capture:${role}`;
-		this.#lock = acquireEndoCaptureLockV0(storeRoot, this.producer);
+		this.#lock = acquireEndoCaptureLockV0(storeRoot, this.producer, options);
 		let legacyLock: ReturnType<typeof acquireEndoLegacyWriterLockV0> | undefined;
 		try {
 			legacyLock = acquireEndoLegacyWriterLockV0(this.root, this.producer);

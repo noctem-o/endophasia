@@ -10,6 +10,7 @@ import {
 	openSync,
 	readdirSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -33,6 +34,7 @@ import {
 	detectEndoStoreFormatV0,
 	ENDO_FORMAT_TEMP_V0,
 	ENDO_STORE_INIT_LABEL_V0,
+	ENDO_STORE_LEGACY_BOOTSTRAP_LABEL_V0,
 	type EndoStoreBarrierV0,
 	type EndoStoreFormatV0,
 	endoStoreFormatPathsV0,
@@ -196,37 +198,36 @@ export function endoStoreCreatedLineV0(root: string): string {
 	return `endo: created store ${root} (format: ${ENDO_ATTACHMENT_STORE_FORMAT_V0})`;
 }
 
+function publishFirstStoreLock(root: string, path: string, content: string): void {
+	const paths = endoStoreFormatPathsV0(root);
+	mkdirSync(root, { recursive: true });
+	const staged = mkdtempSync(join(dirname(root), ".endo-store-init-"));
+	try {
+		writeSynced(join(staged, basename(path)), content);
+		syncDirectory(staged);
+		if (inspectEndoStoreBarrierV0(root).state !== "absent")
+			throw new EndoStoreLockedErrorV0(path, "concurrent store initialiser");
+		try {
+			renameSync(staged, paths.events);
+		} catch (error) {
+			if (errno(error) === "EEXIST" || errno(error) === "ENOTEMPTY")
+				throw new EndoStoreLockedErrorV0(path, "concurrent store initialiser");
+			throw error;
+		}
+		syncDirectory(root);
+		syncDirectory(dirname(root));
+	} finally {
+		rmSync(staged, { recursive: true, force: true });
+	}
+}
+
 function initialise(root: string, state: EndoStoreBarrierV0, onLock?: () => void): boolean {
 	const paths = endoStoreFormatPathsV0(root);
-	const label = `${ENDO_STORE_INIT_LABEL_V0}${randomUUID()}`;
-	const fresh = state.state === "absent";
 	const lock = acquireEndoWriterLockHandleV0(
 		root,
-		label,
+		`${ENDO_STORE_INIT_LABEL_V0}${randomUUID()}`,
 		{},
-		fresh
-			? (path, content) => {
-					mkdirSync(root, { recursive: true });
-					const staged = mkdtempSync(join(dirname(root), ".endo-store-init-"));
-					try {
-						writeSynced(join(staged, basename(path)), content);
-						syncDirectory(staged);
-						if (inspectEndoStoreBarrierV0(root).state !== "absent")
-							throw new EndoStoreLockedErrorV0(path, "concurrent store initialiser");
-						try {
-							renameSync(staged, paths.events);
-						} catch (error) {
-							if (errno(error) === "EEXIST" || errno(error) === "ENOTEMPTY")
-								throw new EndoStoreLockedErrorV0(path, "concurrent store initialiser");
-							throw error;
-						}
-						syncDirectory(root);
-						syncDirectory(dirname(root));
-					} finally {
-						rmSync(staged, { recursive: true, force: true });
-					}
-				}
-			: undefined,
+		state.state === "absent" ? (path, content) => publishFirstStoreLock(root, path, content) : undefined,
 	);
 	try {
 		onLock?.();
@@ -253,11 +254,17 @@ export function initEndoEventStoreV0(root: string): void {
 }
 
 export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string): EndoLegacyWriterLockV0 {
+	root = resolve(root);
 	const state = inspectEndoStoreBarrierV0(root);
 	assertEndoLegacyStoreWritableV0(root, state);
 	let lock: EndoLegacyWriterLockV0;
 	try {
-		lock = acquireEndoLegacyWriterLockV0(root, attachment);
+		lock = acquireEndoLegacyWriterLockV0(
+			root,
+			attachment,
+			{},
+			state.state === "absent" ? (path, content) => publishFirstStoreLock(root, path, content) : undefined,
+		);
 	} catch (error) {
 		if (!(error instanceof EndoStoreLockedErrorV0) || error.recoveryHint !== null) throw error;
 		assertEndoLegacyStoreWritableV0(root);
@@ -297,10 +304,59 @@ interface EndoStoreAdmissionOptions {
 export const ENDO_STORE_FORMAT_DECIDED_CHANNEL_V0 = "endo.store-format.decided";
 const decided = channel(ENDO_STORE_FORMAT_DECIDED_CHANNEL_V0);
 
+export function assertEndoStoreWriteAdmissionV0(root: string): void {
+	const state = inspectEndoStoreBarrierV0(root);
+	refuseEndoStoreBarrierV0(root, state);
+	if (state.state === "initialising")
+		throw new TypeError("store initialisation has not completed; nothing was changed");
+	if (state.state === "absent") throw new TypeError("no established store format for this write");
+}
+
+/**
+ * Admit a directory bootstrap that intentionally preserves legacy pre-session roots. On an absent root only,
+ * hold the same canonical lock as E4 initialisation through the first directory mutation. The callback must only
+ * create the directory, never take a domain lock or do external I/O. Existing roots need no format lock.
+ */
+export function withEndoStoreDirectoryAdmissionV0<T>(root: string, bootstrap: () => T, requireAbsent = false): T {
+	root = resolve(root);
+	for (;;) {
+		const state = prepareEndoEventStoreFormatV0(root, { onAbsent: "legacy" });
+		if (state.state !== "absent") {
+			if (requireAbsent) throw new TypeError(`${root} is not empty`);
+			return bootstrap();
+		}
+		let lock: ReturnType<typeof acquireEndoWriterLockHandleV0>;
+		try {
+			lock = acquireEndoWriterLockHandleV0(
+				root,
+				`${ENDO_STORE_LEGACY_BOOTSTRAP_LABEL_V0}${randomUUID()}`,
+				{},
+				(path, content) => publishFirstStoreLock(root, path, content),
+			);
+		} catch (error) {
+			if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
+			continue;
+		}
+		try {
+			lock.assertHeld();
+			const current = inspectEndoStoreBarrierV0(root);
+			refuseEndoStoreBarrierV0(root, current);
+			if (current.state !== "initialising" || current.pid !== process.pid || current.residue.length !== 0)
+				throw new TypeError("store format changed during first-write admission");
+			return bootstrap();
+		} finally {
+			lock.release();
+			try {
+				rmdirSync(endoStoreFormatPathsV0(root).events);
+			} catch {}
+		}
+	}
+}
+
 /**
  * The single format decision for every writer of a store root. Returns the established state, initialising an absent root first
- * unless the caller asked to keep it legacy-shaped or to refuse. Nothing under the root is written before this returns, except the
- * initialisation it performs itself.
+ * unless the caller asked to keep it legacy-shaped or to refuse. A returned absence is only an observation:
+ * use the canonical writer lock or withEndoStoreDirectoryAdmissionV0 for the first mutation.
  */
 export function prepareEndoEventStoreFormatV0(
 	root: string,

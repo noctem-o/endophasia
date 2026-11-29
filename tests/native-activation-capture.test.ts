@@ -10,12 +10,14 @@ import {
 } from "../adapters/observe-representation/native-capture.ts";
 import { ObserveRepresentationObserverV0 } from "../adapters/observe-representation/observer.ts";
 import {
+	cudaBudgetFits,
 	NATIVE_CAPTURE_SCHEMA,
 	NATIVE_ENGINE_PIN,
 	type NativeCaptureManifest,
 	type NativeObservation,
 	nativeCoordinate,
 	validateNativeCapture,
+	validateNativeCudaBudget,
 	validateNativePlan,
 } from "../protocol/native-activation-capture.ts";
 import { compareVectors } from "../research/native-activation-capture/calibrate.ts";
@@ -314,4 +316,38 @@ it("characterizes vector error, rejects invalid input and uses token ID to break
 	expect(compareVectors([0, 0], [0, 0], false)).toMatchObject({ pass: true, relativeL2: 0 });
 	expect(compareVectors([0], [1], false)).toMatchObject({ pass: false, relativeL2: null });
 	expect(() => compareVectors([0], [Number.NaN], true)).toThrow(/Non-finite/);
+});
+
+it("admits a sized CUDA run just under live headroom and refuses it one byte over", () => {
+	const unit = 1024 ** 2;
+	const budget = {
+		ggufTensorCount: 57,
+		ggufTensorBytes: 25_944_192,
+		deviceModelBytes: 16_165_504,
+		contextBytes: 1_769_472,
+		computeBytes: 8_701_440,
+		graphReserveBytes: 128 * unit,
+		marginBytes: 256 * unit,
+		nvmlFreeBytes: 1253 * unit,
+		driverFreeBeforeSizingBytes: 902_627_328,
+		driverFreeAfterSizingBytes: 902_627_328,
+		driverDeltaBytes: 411_238_400,
+		requiredBytes: 581_871_232,
+		effectiveContext: 256,
+		batch: 64,
+		ubatch: 64,
+		keyCache: "f16",
+		valueCache: "f16",
+	};
+	const headroom = budget.nvmlFreeBytes - budget.marginBytes;
+	expect(cudaBudgetFits(headroom - 1, budget.nvmlFreeBytes, budget.marginBytes)).toBe(true);
+	expect(cudaBudgetFits(headroom + 1, budget.nvmlFreeBytes, budget.marginBytes)).toBe(false);
+	expect(validateNativeCudaBudget(budget)).toBe(budget);
+	expect(() => validateNativeCudaBudget({ ...budget, requiredBytes: budget.requiredBytes - 1 })).toThrow(/arithmetic/);
+	const outside = {
+		...budget,
+		computeBytes: budget.computeBytes + headroom + 1 - budget.requiredBytes,
+		requiredBytes: headroom + 1,
+	};
+	expect(() => validateNativeCudaBudget(outside)).toThrow(/headroom/);
 });

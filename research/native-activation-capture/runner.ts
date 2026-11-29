@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
 	constants,
+	existsSync,
 	fstatSync,
 	mkdtempSync,
 	openSync,
@@ -17,10 +18,12 @@ import { join, resolve } from "node:path";
 import { readNativeCapture, sha256 } from "../../adapters/observe-representation/native-capture.ts";
 import { readBoundedCaptureFileV0 } from "../../adapters/observe-representation/observer.ts";
 import {
+	cudaBudgetFits,
 	NATIVE_CAPTURE_SCHEMA,
 	NATIVE_LIMITS,
 	type NativePlan,
 	validateNativeCapture,
+	validateNativeCudaBudget,
 	validateNativePlan,
 } from "../../protocol/native-activation-capture.ts";
 
@@ -79,7 +82,7 @@ function pinnedInput(path: string, maxBytes: number) {
 	}
 }
 
-function preflight(plan: NativePlan, modelBytes: number) {
+function preflight(plan: NativePlan, marginMiB: number) {
 	const mem = readFileSync("/proc/meminfo", "utf8");
 	const availableKiB = Number(/^MemAvailable:\s+(\d+) kB$/m.exec(mem)?.[1]);
 	check(
@@ -99,9 +102,9 @@ function preflight(plan: NativePlan, modelBytes: number) {
 	check(result.status === 0 && match, "BACKEND_UNAVAILABLE", "An isolated, single NVIDIA device is required");
 	const freeCudaMiB = Number(match[1]);
 	check(
-		freeCudaMiB * 1024 ** 2 >= modelBytes + 4 * 1024 ** 3,
+		cudaBudgetFits(512, freeCudaMiB, marginMiB),
 		"BACKEND_BUDGET",
-		"CUDA requires the GGUF size plus 4 GiB free headroom",
+		`CUDA sizing bootstrap needs 512 MiB plus the ${marginMiB} MiB margin; NVML reports ${freeCudaMiB} MiB free`,
 	);
 	return { driver: match[2], freeCudaMiB };
 }
@@ -112,6 +115,8 @@ export interface TrialInputs {
 	expectedSha256: string;
 	out: string;
 	timeoutMs: number;
+	cudaMarginMiB?: number;
+	cudaGraphDiagnostics?: boolean;
 }
 
 export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
@@ -125,10 +130,16 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 		"An expected GGUF SHA-256 and a bounded timeout are required",
 	);
 	const binary = realpathSync(inputs.binary);
+	const cudaMarginMiB = inputs.cudaMarginMiB ?? 256;
+	check(
+		Number.isInteger(cudaMarginMiB) && cudaMarginMiB >= 128 && cudaMarginMiB <= 8192,
+		"INVALID_PLAN",
+		"CUDA safety margin must be 128–8192 MiB",
+	);
 	const deadline = performance.now() + inputs.timeoutMs;
 	const gguf = pinnedInput(resolve(inputs.model), (plan.backend === "cpu" ? 2 : 18) * 1024 ** 3);
 	try {
-		const { driver, freeCudaMiB } = preflight(plan, gguf.bytes);
+		const { driver, freeCudaMiB } = preflight(plan, cudaMarginMiB);
 		const modelSha256 = gguf.digest(deadline);
 		check(
 			modelSha256 === inputs.expectedSha256,
@@ -142,32 +153,101 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 			const directory = mkdtempSync(join(realpathSync(inputs.out), "endo-native-"));
 			try {
 				const capturedAt = new Date().toISOString();
+				const cudaGraphDiagnostics = plan.backend === "cuda" && inputs.cudaGraphDiagnostics === true;
 				const t0 = performance.now();
 				const run = spawnSync("/proc/self/fd/4", ["--run"], {
 					stdio: ["pipe", "pipe", "pipe", gguf.fd, executable.fd],
 					cwd: directory,
-					input: JSON.stringify(plan),
+					input: JSON.stringify(
+						freeCudaMiB === null
+							? plan
+							: { ...plan, cudaMarginMiB, cudaFreeMiB: freeCudaMiB, cudaGraphDiagnostics },
+					),
 					encoding: "utf8",
 					timeout: Math.max(Math.floor(deadline - t0), 1),
 					killSignal: "SIGKILL",
 					maxBuffer: 1024 * 1024,
-					env: { LC_ALL: "C" },
+					env: { LC_ALL: "C", ...(cudaGraphDiagnostics ? { GGML_CUDA_GRAPH_DEBUG: "1" } : {}) },
 				});
 				const wallMs = performance.now() - t0;
-				check(
-					!run.error,
-					(run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? "TIMEOUT" : "PROCESS_FAILURE",
-					"Native process could not finish within its budget",
-				);
-				check(!run.signal, "PROCESS_FAILURE", "Native process terminated by signal");
-				const result = JSON.parse(run.stdout);
-				if (run.status !== 0) {
+				let result = null;
+				try {
+					result = JSON.parse(run.stdout);
+				} catch {
+					if (run.status === 0) throw new RunFailure("PROCESS_PROTOCOL", "Expected native JSON output");
+				}
+				const lines = (run.stderr ?? "").trimEnd().split("\n");
+				if (run.error || run.signal || run.status !== 0) {
 					const code =
-						typeof result?.error === "string" && /^[A-Z_]{1,40}$/.test(result.error)
-							? result.error
-							: "NATIVE_FAILURE";
+						(run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+							? "TIMEOUT"
+							: typeof result?.error === "string" && /^[A-Z_]{1,40}$/.test(result.error)
+								? result.error
+								: "NATIVE_FAILURE";
+					if (plan.backend === "cuda") {
+						for (const name of ["logits.bin", "embeddings.bin", "tensors.bin"]) {
+							rmSync(join(directory, name), { force: true });
+						}
+						const path = join(directory, "failure.json");
+						const budgetLine = lines.find((line) => line.startsWith("CUDA_BUDGET "));
+						writeFileSync(
+							path,
+							JSON.stringify(
+								{
+									basis: "UNAVAILABLE",
+									capturedAt,
+									code,
+									plan,
+									stage: lines.findLast((line) => line.startsWith("NATIVE_STAGE "))?.slice(13) ?? null,
+									binarySha256,
+									modelSha256,
+									driver,
+									freeCudaMiB,
+									cudaMarginMiB,
+									status: run.status,
+									signal: run.signal,
+									budget: budgetLine ? JSON.parse(budgetLine.slice(12)) : null,
+									message: result?.message ?? null,
+									stderr: run.stderr,
+								},
+								null,
+								2,
+							),
+							{ flag: "wx", mode: 0o600 },
+						);
+						throw new RunFailure(code, `Native CUDA trial failed; diagnostic record: ${path}`);
+					}
 					throw new RunFailure(code, "Native capture refused the run");
 				}
+				const cudaBudget = plan.backend === "cuda" ? validateNativeCudaBudget(result.cudaBudget) : null;
+				if (cudaBudget)
+					check(
+						cudaBudget.marginBytes === cudaMarginMiB * 1024 ** 2 &&
+							cudaBudget.nvmlFreeBytes === (freeCudaMiB ?? 0) * 1024 ** 2,
+						"PROCESS_PROTOCOL",
+						"Native size plan differs from the admitted inputs",
+					);
+				const deviceFree = result.deviceFree as {
+					beforeInferenceBytes: number;
+					afterInferenceBytes: number;
+				} | null;
+				check(
+					cudaBudget
+						? deviceFree &&
+								[deviceFree.beforeInferenceBytes, deviceFree.afterInferenceBytes].every(
+									(x) => Number.isSafeInteger(x) && x >= 0 && x <= 1024 ** 4,
+								)
+						: deviceFree === null,
+					"PROCESS_PROTOCOL",
+					"Invalid shared device memory samples",
+				);
+				const graph = result.graph as { reused: number; reallocSame: number; reallocDiff: number };
+				check(
+					graph &&
+						[graph.reused, graph.reallocSame, graph.reallocDiff].every((x) => Number.isInteger(x) && x >= 0),
+					"PROCESS_PROTOCOL",
+					"Invalid engine graph counters",
+				);
 				gguf.stable();
 				executable.stable();
 				for (const key of ["peakRssKiB", "prefillMs", "decodeMs", "collectedTensors", "capturedBytes"] as const) {
@@ -242,6 +322,7 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 							timeoutMs: inputs.timeoutMs,
 							flashAttention: false,
 							allOutputRows: true,
+							...(cudaBudget ? { cudaBudget } : {}),
 						},
 						payload: { bytes: payload.length, sha256: sha256(payload) },
 						complete: result.observations.every((r: { basis: unknown }) => r.basis === "OBSERVED"),
@@ -286,10 +367,20 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 						collectedTensors: result.collectedTensors as number,
 						capturedBytes: result.capturedBytes as number,
 						freeCudaMiB,
+						cudaBudget,
+						deviceFree,
+						graph,
 					},
+					graphDiagnostics: cudaGraphDiagnostics
+						? lines.filter((line) =>
+								/sched_reserve: graph:|CUDA Graph id |CUDA graph warmup|disabling CUDA graphs|CUDA graph update failed/.test(
+									line,
+								),
+							)
+						: [],
 				};
 			} catch (e) {
-				rmSync(directory, { recursive: true, force: true });
+				if (!existsSync(join(directory, "failure.json"))) rmSync(directory, { recursive: true, force: true });
 				throw e;
 			}
 		} finally {

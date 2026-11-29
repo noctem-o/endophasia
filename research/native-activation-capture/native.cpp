@@ -2,6 +2,7 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 #include "llama.h"
+#include "llama-ext.h"
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
@@ -34,6 +35,13 @@ static constexpr int max_dim = 8192;
 static constexpr int max_records = 512;
 static constexpr int max_bytes = 16 * 1024 * 1024;
 static constexpr int max_logit_bytes = 32 * 1024 * 1024;
+static constexpr size_t mib = 1ull << 20;
+static constexpr size_t graph_reserve = 128 * mib;
+static constexpr size_t sizing_bootstrap = 512 * mib;
+
+static bool fits_device(size_t required, size_t free, size_t margin) {
+    return free >= margin && required <= free - margin;
+}
 
 struct failure : std::runtime_error {
     const char * code;
@@ -241,6 +249,7 @@ static json run(FILE * model_file, const json & plan) {
     const auto architecture = plan.at("architecture").get<std::string>();
     const auto mode = plan.at("condition").get<std::string>();
     const auto backend = plan.at("backend").get<std::string>();
+    const bool graph_diagnostics = plan.value("cudaGraphDiagnostics", false);
     require(architecture == "llama" || architecture == "inkling2_loop", "UNSUPPORTED_ARCHITECTURE", "unsupported architecture");
     require(mode == "A" || mode == "B" || mode == "C" || mode == "D", "INVALID_PLAN", "unknown condition");
     require(backend == "cpu" || backend == "cuda", "INVALID_PLAN", "unknown backend");
@@ -334,38 +343,33 @@ static json run(FILE * model_file, const json & plan) {
             state.records.push_back({i, position});
         }
     }
-    llama_log_set([](ggml_log_level level, const char * message, void *) {
-        if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) {
+    llama_log_set([](ggml_log_level level, const char * message, void * diagnostics) {
+        if (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN ||
+            (diagnostics && (strstr(message, "sched_reserve: graph:") || strstr(message, "CUDA Graph id ") ||
+                strstr(message, "CUDA graph warmup") || strstr(message, "disabling CUDA graphs") ||
+                strstr(message, "CUDA graph update failed")))) {
             fputs(message, stderr);
         }
-    }, nullptr);
+    }, graph_diagnostics ? &state : nullptr);
     llama_backend_init();
     ggml_backend_dev_t devices[2] = {nullptr, nullptr};
     auto model_params = llama_model_default_params();
     model_params.devices = devices;
     model_params.n_gpu_layers = 0;
     model_params.load_mtp = false;
+    size_t margin = 0;
+    size_t nvml_free = 0;
     if (backend == "cuda") {
+        fputs("NATIVE_STAGE cuda-device\n", stderr);
+        margin = size_t(integer(plan.at("cudaMarginMiB"), 128, 8192)) * mib;
+        nvml_free = size_t(integer(plan.at("cudaFreeMiB"), 1, 1048576)) * mib;
+        require(fits_device(sizing_bootstrap, nvml_free, margin), "BACKEND_BUDGET", "insufficient VRAM to start CUDA sizing");
         devices[0] = ggml_backend_dev_by_name("CUDA0");
-        require(devices[0] != nullptr, "BACKEND_UNAVAILABLE", "CUDA0 unavailable");
-        size_t free = 0, total = 0;
-        ggml_backend_dev_memory(devices[0], &free, &total);
-        require(free >= size_t(model_stat.st_size) + 4 * gib &&
-                !std::getenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY"), "BACKEND_BUDGET", "insufficient CUDA headroom or unified memory configured");
+        require(devices[0] && ggml_backend_dev_type(devices[0]) == GGML_BACKEND_DEVICE_TYPE_GPU &&
+                !std::getenv("GGML_CUDA_ENABLE_UNIFIED_MEMORY"), "BACKEND_UNAVAILABLE", "requires discrete CUDA0 without unified memory");
         model_params.n_gpu_layers = -1;
         model_params.split_mode = LLAMA_SPLIT_MODE_NONE;
     }
-    require(fseek(model_file, 0, SEEK_SET) == 0, "IO_FAILURE", "could not rewind GGUF");
-    const std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
-        llama_model_load_from_file_ptr(model_file, model_params), llama_model_free);
-    require(bool(model), "MODEL_LOAD", "llama.cpp could not load GGUF");
-    require(llama_model_n_layer(model.get()) == map.slots() && llama_model_n_embd(model.get()) == width,
-            "UNSUPPORTED_MODEL", "loaded topology does not match the capture coordinate mapping");
-    const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
-    require(vocab > 0 && vocab <= 262144 && size_t(vocab) * (tokens.size() - prefill + 1) * 4 <= max_logit_bytes &&
-            std::all_of(tokens.begin(), tokens.end(), [&](int id) { return id < vocab; }),
-            "INVALID_PLAN", "invalid vocabulary, token ID or logit budget");
-
     auto params = llama_context_default_params();
     params.n_ctx = context;
     params.n_batch = params.n_ubatch = max_tokens;
@@ -377,8 +381,95 @@ static json run(FILE * model_file, const json & plan) {
     params.embeddings = mode == "D";
     params.cb_eval = mode == "B" ? no_collection : mode == "C" ? capture::callback : nullptr;
     params.cb_eval_user_data = mode == "C" ? &state : nullptr;
+    auto load_model = [&](const llama_model_params & mparams) {
+        require(fseek(model_file, 0, SEEK_SET) == 0, "IO_FAILURE", "could not rewind GGUF");
+        return std::unique_ptr<llama_model, decltype(&llama_model_free)>(
+            llama_model_load_from_file_ptr(model_file, mparams), llama_model_free);
+    };
+    json budget = nullptr;
+    if (backend == "cuda") {
+        fputs("NATIVE_STAGE cuda-size-plan\n", stderr);
+        size_t driver_free = 0;
+        size_t driver_total = 0;
+        ggml_backend_dev_memory(devices[0], &driver_free, &driver_total);
+        require(driver_total > 0, "BACKEND_UNAVAILABLE", "CUDA free-memory query failed");
+        const int64_t tensor_count = gguf_get_n_tensors(header.get());
+        require(tensor_count > 0 && tensor_count <= 100000, "MODEL_HEADER", "tensor count exceeds size-plan bound");
+        size_t tensor_bytes = 0;
+        for (int64_t i = 0; i < tensor_count; ++i) {
+            const size_t n = gguf_get_tensor_size(header.get(), i);
+            require(n <= size_t(model_stat.st_size) - tensor_bytes, "MODEL_HEADER", "GGUF tensor sizes exceed file size");
+            tensor_bytes += n;
+        }
+
+        auto sizing_params = model_params;
+        sizing_params.no_alloc = true;
+        sizing_params.load_mode = LLAMA_LOAD_MODE_NONE;
+        auto sizing_context = params;
+        sizing_context.cb_eval = nullptr;
+        sizing_context.cb_eval_user_data = nullptr;
+        llama_memory_breakdown_data device_bytes;
+        uint32_t effective_context = 0;
+        {
+            auto sizing_model = load_model(sizing_params);
+            require(bool(sizing_model), "SIZE_PLAN_MODEL", "could not size model buffers");
+            const std::unique_ptr<llama_context, decltype(&llama_free)> sizing(
+                llama_init_from_model(sizing_model.get(), sizing_context), llama_free);
+            require(bool(sizing), "SIZE_PLAN_CONTEXT", "could not size context or compute buffers");
+            effective_context = llama_n_ctx(sizing.get());
+            for (const auto & [buft, bytes] : llama_get_memory_breakdown(sizing.get())) {
+                if (!ggml_backend_buft_is_host(buft) && ggml_backend_buft_get_device(buft) == devices[0]) {
+                    device_bytes.model += bytes.model;
+                    device_bytes.context += bytes.context;
+                    device_bytes.compute += bytes.compute;
+                }
+            }
+        }
+        size_t after_sizing_free = 0;
+        ggml_backend_dev_memory(devices[0], &after_sizing_free, &driver_total);
+        require(driver_total > 0 && device_bytes.model > 0 && device_bytes.compute > 0,
+                "SIZE_PLAN_CONTEXT", "could not verify device sizing");
+        const size_t live_free = std::min({nvml_free, driver_free, after_sizing_free});
+        const size_t driver_delta = nvml_free - live_free;
+        const size_t required_after_init = std::max(tensor_bytes, device_bytes.model) +
+            device_bytes.context + device_bytes.compute + graph_reserve;
+        budget = {
+            {"ggufTensorCount", tensor_count}, {"ggufTensorBytes", tensor_bytes}, {"deviceModelBytes", device_bytes.model},
+            {"contextBytes", device_bytes.context}, {"computeBytes", device_bytes.compute}, {"graphReserveBytes", graph_reserve},
+            {"marginBytes", margin}, {"nvmlFreeBytes", nvml_free}, {"driverFreeBeforeSizingBytes", driver_free},
+            {"driverFreeAfterSizingBytes", after_sizing_free}, {"driverDeltaBytes", driver_delta},
+            {"requiredBytes", required_after_init + driver_delta}, {"effectiveContext", effective_context},
+            {"batch", sizing_context.n_batch}, {"ubatch", sizing_context.n_ubatch},
+            {"keyCache", ggml_type_name(params.type_k)}, {"valueCache", ggml_type_name(params.type_v)},
+        };
+        std::cerr << "CUDA_BUDGET " << budget.dump() << '\n';
+        require(fits_device(required_after_init, live_free, margin), "BACKEND_BUDGET", "sized CUDA run and caller margin exceed live free VRAM");
+    }
+    if (devices[0]) {
+        fputs("NATIVE_STAGE model-load\n", stderr);
+    }
+    const auto model = load_model(model_params);
+    require(bool(model), "MODEL_LOAD", "llama.cpp could not load GGUF");
+    require(llama_model_n_layer(model.get()) == map.slots() && llama_model_n_embd(model.get()) == width,
+            "UNSUPPORTED_MODEL", "loaded topology does not match the capture coordinate mapping");
+    const int vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+    require(vocab > 0 && vocab <= 262144 && size_t(vocab) * (tokens.size() - prefill + 1) * 4 <= max_logit_bytes &&
+            std::all_of(tokens.begin(), tokens.end(), [&](int id) { return id < vocab; }),
+            "INVALID_PLAN", "invalid vocabulary, token ID or logit budget");
+    if (devices[0]) {
+        fputs("NATIVE_STAGE context-init\n", stderr);
+    }
     const std::unique_ptr<llama_context, decltype(&llama_free)> ctx(llama_init_from_model(model.get(), params), llama_free);
     require(bool(ctx), "CONTEXT_INIT", "could not initialize inference context");
+    size_t free_before_inference = 0;
+    size_t free_after_inference = 0;
+    if (devices[0]) {
+        fputs("NATIVE_STAGE cuda-inference-admission\n", stderr);
+        size_t total = 0;
+        ggml_backend_dev_memory(devices[0], &free_before_inference, &total);
+        require(total > 0 && fits_device(graph_reserve, free_before_inference, margin),
+                "BACKEND_BUDGET", "allocated context did not leave the live graph reserve and margin");
+    }
     require(llama_n_ubatch(ctx.get()) >= unsigned(prefill) && llama_n_batch(ctx.get()) >= unsigned(prefill) &&
             llama_n_seq_max(ctx.get()) == 1, "UNSUPPORTED_BATCH", "prefill would not fit in one physical microbatch");
     const std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
@@ -391,6 +482,9 @@ static json run(FILE * model_file, const json & plan) {
         embeddings = std::make_unique<output_file>("embeddings.bin");
     }
     double prefill_ms = 0, decode_ms = 0;
+    if (devices[0]) {
+        fputs("NATIVE_STAGE inference\n", stderr);
+    }
     for (int start = 0; start < int(tokens.size()); start += state.count) {
         state.first = start;
         state.count = start == 0 ? prefill : 1;
@@ -423,6 +517,11 @@ static json run(FILE * model_file, const json & plan) {
     if (embeddings) {
         embeddings->close();
     }
+    if (devices[0]) {
+        size_t total = 0;
+        ggml_backend_dev_memory(devices[0], &free_after_inference, &total);
+        require(total > 0, "RESOURCE_FAILURE", "could not sample device free memory after inference");
+    }
 
     size_t offset = 0;
     json observations = json::array();
@@ -445,6 +544,7 @@ static json run(FILE * model_file, const json & plan) {
         }
         payload.close();
     }
+    const auto perf = llama_perf_context(ctx.get());
     return {
         {"engine", engine_revision}, {"build", build_configuration}, {"runtime", llama_print_system_info()},
         {"modelName", text("general.name", false)}, {"fileType", file_type},
@@ -457,10 +557,16 @@ static json run(FILE * model_file, const json & plan) {
         {"peakRssKiB", peak_rss_kib()}, {"prefillMs", prefill_ms}, {"decodeMs", decode_ms},
         {"collectedTensors", state.tensors}, {"capturedBytes", offset}, {"observations", observations},
         {"device", backend == "cpu" ? "CPU" : ggml_backend_dev_description(devices[0])},
+        {"cudaBudget", budget},
+        {"deviceFree", devices[0] ? json{{"beforeInferenceBytes", free_before_inference},
+                                          {"afterInferenceBytes", free_after_inference}} : json(nullptr)},
+        {"graph", {{"reused", perf.n_reused}, {"reallocSame", perf.n_reallocs_same}, {"reallocDiff", perf.n_reallocs_diff}}},
     };
 }
 
 static void self_test() {
+    require(fits_device(999, 1100, 100) && !fits_device(1001, 1100, 100) && !fits_device(0, 99, 100),
+            "TEST_FAILURE", "device budget boundary");
     const topology map{10, 2, 8, 4, 2, 8, true};
     require(map.slots() == 28 && map.slot(3, 2) == 17 && map.visit(3, 2) == 15 &&
             map.slot(8, -1) == 8 && map.visit(8, -1) == 26, "TEST_FAILURE", "loop mapping");

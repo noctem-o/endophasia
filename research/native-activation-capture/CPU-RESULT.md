@@ -1,6 +1,6 @@
 # TinyStories CPU capture: selected rows, unchanged logits
 
-**CPU CAPTURE DEMONSTRATED** for one native quantized checkpoint and fixed schedule on 2026-11-29. This is primary observation of the GGUF execution, not a synthetic fixture or a reference replay. CUDA and recurrent capture remain **UNAVAILABLE** as measurements. Independent replication is still outstanding.
+**CPU CAPTURE DEMONSTRATED** for one native quantized checkpoint and fixed schedule on 2026-11-29. This is primary observation of the GGUF execution, not a synthetic fixture or a reference replay. See the [separate CUDA result](CUDA-RESULT.md) for the subsequent sizing, calibration and scope. Independent replication is still outstanding.
 
 | Identity | Value |
 | --- | --- |
@@ -23,6 +23,6 @@ C observed 9 named node occurrences and 15 selected rows per trial, 17,280 bytes
 
 Median capture throughput was about 3.5% lower for prefill and 4.3% lower for decode than callback-only in this run. The ranges overlap and the host was shared, with an existing llama-server and a low-priority CUDA compilation running. These are descriptive timings, not isolated latency or kernel costs. Wall time includes model load and native binary writes, not the wrapper's checkpoint hashing. RSS is Linux native-process `VmHWM`, not Node's RSS or device memory.
 
-The scheduler source establishes an extra split-end synchronization in B's callback path and selected observation boundaries in C. The instrument counted the selected node read phases, not backend split count, timing per barrier, graph launches, or kernel fusion. Device peak memory was not measured. The CUDA preflight refused before inference at the available VRAM; the Inkling checkpoint was hashed and inspected, not executed. Use [the workstation procedure](README.md#prepare-the-operator-cuda-and-inkling-experiment) before making any recurrent or CUDA evidence claim.
+The scheduler source establishes an extra split-end synchronization in B's callback path and selected observation boundaries in C. The instrument counted the selected node read phases, not backend split count, timing per barrier, graph launches, or kernel fusion. Device peak memory was not measured. The initial fixed CUDA guard refused before inference; the revised sizing check enabled a separate [CUDA run](CUDA-RESULT.md). The Inkling checkpoint was hashed and inspected, not executed.
 
 The calibration command, checkpoint download bound and tests are in [the operator procedures](README.md). Trial logit and capture digests are emitted in the machine-readable summary; the local summary of this run has SHA-256 `93a6551e774f9598d58edaafd2014e072ac26e905a6f30b3be738826e1fd11e5`. Raw tensors, logits and manifests remain local and are not committed.

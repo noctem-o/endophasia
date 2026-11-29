@@ -41,6 +41,30 @@ export interface NativeLoop {
 	varying: boolean;
 }
 
+export function cudaBudgetFits(requiredBytes: number, freeBytes: number, marginBytes: number) {
+	return freeBytes >= marginBytes && requiredBytes <= freeBytes - marginBytes;
+}
+
+export interface NativeCudaBudget {
+	ggufTensorCount: number;
+	ggufTensorBytes: number;
+	deviceModelBytes: number;
+	contextBytes: number;
+	computeBytes: number;
+	graphReserveBytes: number;
+	marginBytes: number;
+	nvmlFreeBytes: number;
+	driverFreeBeforeSizingBytes: number;
+	driverFreeAfterSizingBytes: number;
+	driverDeltaBytes: number;
+	requiredBytes: number;
+	effectiveContext: number;
+	batch: number;
+	ubatch: number;
+	keyCache: "f16";
+	valueCache: "f16";
+}
+
 const unavailable = [
 	"not-observed",
 	"ambiguous-name",
@@ -102,6 +126,7 @@ export interface NativeCaptureManifest {
 		timeoutMs: number;
 		flashAttention: false;
 		allOutputRows: true;
+		cudaBudget?: NativeCudaBudget;
 	};
 	payload: { bytes: number; sha256: string };
 	complete: boolean;
@@ -135,6 +160,47 @@ function text(value: unknown, max = 256): value is string {
 
 function sha(value: unknown): value is string {
 	return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+export function validateNativeCudaBudget(raw: unknown): NativeCudaBudget {
+	requireNative(
+		exact(
+			raw,
+			"ggufTensorCount ggufTensorBytes deviceModelBytes contextBytes computeBytes graphReserveBytes marginBytes nvmlFreeBytes driverFreeBeforeSizingBytes driverFreeAfterSizingBytes driverDeltaBytes requiredBytes effectiveContext batch ubatch keyCache valueCache",
+		),
+		"CUDA budget fields",
+	);
+	const q = raw as Obj;
+	const gib = 1024 ** 3;
+	requireNative(
+		n(q.ggufTensorCount, 1, 100000) &&
+			n(q.ggufTensorBytes, 1, 18 * gib) &&
+			n(q.deviceModelBytes, 1, 64 * gib) &&
+			n(q.contextBytes, 0, 64 * gib) &&
+			n(q.computeBytes, 1, 64 * gib) &&
+			q.graphReserveBytes === 128 * 1024 ** 2 &&
+			n(q.marginBytes, 128 * 1024 ** 2, 8 * gib) &&
+			n(q.nvmlFreeBytes, 1, 1024 * gib) &&
+			n(q.driverFreeBeforeSizingBytes, 0, 1024 * gib) &&
+			n(q.driverFreeAfterSizingBytes, 0, 1024 * gib) &&
+			n(q.effectiveContext, 32, 256) &&
+			n(q.batch, 1, 64) &&
+			n(q.ubatch, 1, q.batch) &&
+			q.keyCache === "f16" &&
+			q.valueCache === "f16",
+		"CUDA budget inputs",
+	);
+	const delta =
+		q.nvmlFreeBytes - Math.min(q.nvmlFreeBytes, q.driverFreeBeforeSizingBytes, q.driverFreeAfterSizingBytes);
+	const required =
+		Math.max(q.ggufTensorBytes, q.deviceModelBytes) + q.contextBytes + q.computeBytes + q.graphReserveBytes + delta;
+	requireNative(
+		q.driverDeltaBytes === delta &&
+			q.requiredBytes === required &&
+			cudaBudgetFits(required, q.nvmlFreeBytes, q.marginBytes),
+		"CUDA budget arithmetic or headroom",
+	);
+	return raw as NativeCudaBudget;
 }
 
 function intList(value: unknown, min: number, max: number, limit: number): value is number[] {
@@ -325,7 +391,12 @@ export function validateNativeCapture(raw: unknown): NativeCaptureManifest {
 		"engine provenance",
 	);
 	requireNative(
-		exact(m.execution, "kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows"),
+		exact(m.execution, "kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows") ||
+			(p.backend === "cuda" &&
+				exact(
+					m.execution,
+					"kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows cudaBudget",
+				)),
 		"execution fields",
 	);
 	const ex = m.execution as Obj;
@@ -339,6 +410,13 @@ export function validateNativeCapture(raw: unknown): NativeCaptureManifest {
 			ex.allOutputRows === true,
 		"execution settings",
 	);
+	if (Object.hasOwn(ex, "cudaBudget")) {
+		const budget = validateNativeCudaBudget(ex.cudaBudget);
+		requireNative(
+			budget.effectiveContext === ex.effectiveContext && budget.batch === ex.nBatch && budget.ubatch === ex.nUbatch,
+			"CUDA budget execution configuration",
+		);
+	}
 	requireNative(exact(m.payload, "bytes sha256"), "payload fields");
 	const payload = m.payload as Obj;
 	requireNative(n(payload.bytes, 0, p.maxBytes) && sha(payload.sha256), "payload identity");

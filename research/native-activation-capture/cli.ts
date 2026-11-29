@@ -8,13 +8,23 @@ import { RunFailure, runTrial } from "./runner.ts";
 
 function main(args: string[]) {
 	const [command, ...rest] = args;
-	if (command === "capture" && rest.length === 6) {
-		const [binary, model, expectedSha256, planFile, out, timeoutMs] = rest;
+	if (command === "capture" && (rest.length === 6 || rest.length === 7)) {
+		const [binary, model, expectedSha256, planFile, out, timeoutMs, margin] = rest;
 		const read = readBoundedCaptureFileV0(resolve(planFile), 16 * 1024);
 		if (!read.ok) throw new RunFailure("INVALID_PLAN", "Capture plan must be a bounded regular file");
 		const plan = JSON.parse(read.bytes.toString("utf8"));
 		if (plan?.condition !== "C") throw new RunFailure("INVALID_PLAN", "Capture requires condition C");
-		const trial = runTrial({ binary, model, expectedSha256, out, timeoutMs: Number(timeoutMs) }, plan);
+		const trial = runTrial(
+			{
+				binary,
+				model,
+				expectedSha256,
+				out,
+				timeoutMs: Number(timeoutMs),
+				cudaMarginMiB: margin === undefined ? undefined : Number(margin),
+			},
+			plan,
+		);
 		console.log(
 			JSON.stringify({
 				directory: trial.directory,
@@ -26,10 +36,19 @@ function main(args: string[]) {
 		if (!trial.capture?.manifest.complete) process.exitCode = 3;
 		return;
 	}
-	if (command === "calibrate" && rest.length === 5) {
-		const [binary, model, out, backend, timeoutMs] = rest;
+	if (command === "calibrate" && (rest.length === 5 || rest.length === 6)) {
+		const [binary, model, out, backend, timeoutMs, margin] = rest;
 		if (backend !== "cpu" && backend !== "cuda") throw new TypeError("Expected cpu or cuda");
-		const result = calibrate({ binary, model, out, timeoutMs: Number(timeoutMs) }, backend);
+		const result = calibrate(
+			{
+				binary,
+				model,
+				out,
+				timeoutMs: Number(timeoutMs),
+				cudaMarginMiB: margin === undefined ? undefined : Number(margin),
+			},
+			backend,
+		);
 		console.log(JSON.stringify(result, null, 2));
 		if (result.result !== "within-tolerance") process.exitCode = 3;
 		return;
@@ -59,8 +78,8 @@ function main(args: string[]) {
 	throw new RunFailure(
 		"OPT_IN_REQUIRED",
 		[
-			"capture BINARY GGUF GGUF_SHA256 PLAN_JSON EXISTING_OUTPUT_DIR TIMEOUT_MS",
-			"calibrate BINARY STORIES15M_GGUF EXISTING_OUTPUT_DIR (cpu|cuda) TIMEOUT_MS",
+			"capture BINARY GGUF GGUF_SHA256 PLAN_JSON EXISTING_OUTPUT_DIR TIMEOUT_MS [CUDA_MARGIN_MIB]",
+			"calibrate BINARY STORIES15M_GGUF EXISTING_OUTPUT_DIR (cpu|cuda) TIMEOUT_MS [CUDA_MARGIN_MIB]",
 			"convert CAPTURE_DIR (l_out|result_norm) (PASS|none) EXISTING_REPRESENTATIONS_DIR",
 		].join("\n"),
 	);

@@ -1,6 +1,6 @@
 # Native GGUF activation capture
 
-MECH-INTERP-001 is a local, opt-in research tool, not a Studio or serving-time feature. It runs fixed single-sequence inference, copies selected named nodes while they're live, and emits binary rows with a closed manifest. Start with [the calibration protocol](CALIBRATION.md), [the CPU result](CPU-RESULT.md) and [the programme design](../../docs/designs/mechanistic-interpretability.md). A CPU result applies only to the tested binary, checkpoint and schedule.
+MECH-INTERP-001 is a local, opt-in research tool, not a Studio or serving-time feature. It runs fixed single-sequence inference, copies selected named nodes while they're live, and emits binary rows with a closed manifest. Start with [the calibration protocol](CALIBRATION.md), [the CPU result](CPU-RESULT.md), [the CUDA result](CUDA-RESULT.md) and [the programme design](../../docs/designs/mechanistic-interpretability.md). Results apply only to the tested binary, checkpoint and schedule.
 
 ## Build and calibrate on CPU
 
@@ -26,7 +26,7 @@ node research/native-activation-capture/cli.ts calibrate "$WORK/cpu/endo-native-
   "$WORK/stories15M-q8_0.gguf" "$WORK/results" cpu 30000 > "$WORK/cpu-summary.json"
 ```
 
-The fetch is explicit and capped at 28 MB; the runner never downloads weights. Calibration retains 37 private trial directories, with raw full-vocabulary final prefill/decode logits and, for C, activation rows. Only D produces public-API embedding readback. No activation file is created in A, B, or D. A summary includes per-trial hash anchors and timing for each condition. Exit 3 means a measured comparison failed a predeclared tolerance; exit 1 is refusal or a failed run. No raw files belong in git.
+The fetch is explicit and capped at 28 MB; the runner never downloads weights. CPU calibration retains 37 private trial directories, with raw full-vocabulary final prefill/decode logits and, for C, activation rows. CUDA also retains three untimed graph-diagnostic trials and any separate post-hoc prefix-control trials. Only D produces public-API embedding readback. No activation file is created in A, B, or D. A summary includes per-trial hash anchors and timing for each condition. Exit 3 means a measured comparison failed a predeclared tolerance; exit 1 is refusal or a failed run. No raw files belong in git.
 
 ## Evidence format and limits
 
@@ -38,7 +38,11 @@ An acquisition directory contains:
 
 The contract supports only Q8_0 and Q4_K S/M files for the pinned `llama` and `inkling2_loop` graphs. `l_out` has an explicit physical layer and, for Inkling core layers, an explicit zero-based pass. `result_norm` is model-global with null layer/pass. Accept only supported materialized 2-D rows in CPU or CUDA storage; no arbitrary names, tensor views, non-contiguous layouts, weights, attention axes, expert IDs or derivatives. Duplicates or missing sites are unavailable, never silently substituted. Row identity uses the provided batch tokens and positions, not the count of callbacks.
 
-Hard ceilings are 64 total tokens, 32 selectors, 512 requested rows, 8,192 channels per row, 16 MiB capture payload, 32 MiB logits, four threads and 256 context slots. Requested byte and row caps can be lower. A plan whose row count already exceeds its cap is refused before inference; a byte budget hit can produce a partial artifact and exit 3. Use a 100–300,000 ms trial deadline. The Linux process address-space limit is 4 GiB on CPU; CPU GGUF size is bounded to 2 GiB, CUDA GGUF size to 18 GiB. CUDA requires one visible device, no unified-memory override, at least 6 GiB available host memory and free VRAM of at least file size plus 4 GiB. This is a conservative point-in-time admission check, not a hard allocator cap or a VRAM reservation. An abstract local socket admits only one active native run per user/network namespace. The runner retains only a bounded copy while inference is in progress.
+Hard ceilings are 64 total tokens, 32 selectors, 512 requested rows, 8,192 channels per row, 16 MiB capture payload, 32 MiB logits, four threads and 256 context slots. Requested byte and row caps can be lower. A plan whose row count already exceeds its cap is refused before inference; a byte budget hit can produce a partial artifact and exit 3. Use a 100–300,000 ms trial deadline. The Linux process address-space limit is 4 GiB on CPU; CPU GGUF size is bounded to 2 GiB, CUDA GGUF size to 18 GiB. CUDA requires one visible discrete GPU, no unified-memory override and at least 6 GiB available host memory.
+
+CUDA sizing starts only when the free-memory query can accommodate a 512 MiB driver bootstrap allowance plus the caller's margin (default 256 MiB, accepted 128–8192). This is not an estimate of model memory. For the actual decision the pinned engine simulates model/KV/compute allocation for the requested context and batch using the same `no_alloc` memory breakdown used by its fit helper. Admission requires `max(GGUF tensor table bytes, simulated device weight bytes) + simulated device context + simulated device compute + 128 MiB graph/library reserve + driver free-memory delta <= NVML free bytes - margin`. The delta is the drop from the pre-launch NVML number to the minimum of it and the before/after sizing CUDA free-memory queries. It includes runtime initialization, rounding and any intervening shared load, not solely measured context consumption. The 128 MiB reserve is policy, not a graph-memory measurement. Once the real context is allocated, the native runner rechecks free memory against the remaining graph reserve and margin before inference. These are conservative admission checks, not a hard allocator cap or VRAM reservation.
+
+CUDA manifests and summaries preserve the calculation's inputs; before/after inference samples describe global free device memory, not per-process peak. If the launched CUDA worker fails, `failure.json` preserves the stage, plan, sizing record if available, and exact bounded stderr; partial binary outputs are discarded. An abstract local socket admits only one active native run per user/network namespace.
 
 Use only trusted native binaries and local GGUF files. The runner hashes open descriptors, executes that same binary descriptor and supplies the same model descriptor to llama.cpp; it checks for concurrent changes. It doesn't enforce a system sandbox. New trial output is private and names are fixed; artifact reading pins the directory descriptor, disallows symlinks and linked or nonregular entries, validates sizes before allocating, and never follows paths from evidence. A soft failure can publish complete **accounting** with unavailable rows, but a failed or timed-out process does not publish a valid manifest.
 
@@ -58,7 +62,7 @@ The resulting `endo.observe-representation-capture.v0` file is accepted by the e
 
 ## Prepare the operator CUDA and Inkling experiment
 
-Do not stop or reconfigure serving processes to run this. Use a time or workstation where sufficient memory is already free. Record driver, GPU free memory and `MemAvailable` before running. Keep CPU and CUDA evidence separate. Compiling CUDA or detecting the driver is not CUDA validation.
+TinyStories can fit beside a serving worker if the sized admission check passes; do not stop a serving process just to run calibration. For Inkling, use a workstation with enough free memory or the [operator-only router procedure](ROUTER-WINDOW.md) during agreed maintenance. Keep CPU and CUDA evidence separate. Compiling CUDA or detecting the driver is not CUDA validation.
 
 ```bash
 nvidia-smi --query-gpu=name,driver_version,memory.free --format=csv
@@ -69,10 +73,10 @@ cmake -S research/native-activation-capture -B "$WORK/cuda" -G Ninja \
 cmake --build "$WORK/cuda" -j 2
 mkdir -m 700 "$WORK/cuda-calibration" "$WORK/inkling"
 node research/native-activation-capture/cli.ts calibrate "$WORK/cuda/endo-native-capture" \
-  "$WORK/stories15M-q8_0.gguf" "$WORK/cuda-calibration" cuda 30000 > "$WORK/cuda-summary.json"
+  "$WORK/stories15M-q8_0.gguf" "$WORK/cuda-calibration" cuda 30000 256 > "$WORK/cuda-summary.json"
 ```
 
-The target Inkling 2 Mini Q4_K has 16,525,559,776 bytes and SHA-256 `36e99f1f56ca33cb356f19d7e3822938f65af1cde978ad13170238928d4c955f`. Metadata inspection found 24 physical layers, core `[6,18)`, 3 fixed passes, block size 6, gate rank 64, width 2,304 and vocabulary 201,024. The free-device threshold is **19,857 MiB** (round up file size + 4 GiB) for this file. Abort if the GPU doesn't meet it, if the GGUF hash differs, or if the CUDA calibration wasn't completed. Keep the default F16 cache and flash attention disabled for this specific procedure; it's not a reproduction of the long-context server. Initial measurements use only the existing three passes.
+The target Inkling 2 Mini Q4_K has 16,525,559,776 bytes and SHA-256 `36e99f1f56ca33cb356f19d7e3822938f65af1cde978ad13170238928d4c955f`. Metadata inspection found 24 physical layers, core `[6,18)`, 3 fixed passes, block size 6, gate rank 64, width 2,304 and vocabulary 201,024. The runner sizes the actual configuration before allocating it. Abort if sizing refuses or the GGUF hash differs. Review the conventional calibration first: exit 3 is evidence of a failed witness, not permission to claim schedule-invariant rows. Keep the default F16 cache and flash attention disabled for this specific procedure; it's not a reproduction of the long-context server. Initial measurements use only the existing three passes.
 
 ```bash
 INKLING="$HOME/models/inkling-2-mini/atomicchat/Inkling-2-Mini-Uncensored-AD-Q4_K.gguf"
@@ -140,4 +144,4 @@ for (const [i, obs] of ref.manifest.observations.entries()) {
 JS
 ```
 
-The repeat tolerance is the predeclared calibration witness tolerance, not an expectation of equivalence across passes. For stronger target-specific validation, repeat the single-prefix witness around a known position and independently inspect the pinned graph identities. To characterize CUDA graph effects, use a separate diagnostic build or a profiler that traces the native child; the timing runner clears inherited environment overrides and filters debug logs. Gate/message banks, head routing and expert routing remain **UNAVAILABLE** in this contract. No fitted lens transfers automatically from a reference model to this GGUF.
+The repeat tolerance is the predeclared calibration witness tolerance, not an expectation of equivalence across passes or differently batched schedules. Inspect pinned graph identities and compare matching schedules first. The CUDA calibration runs graph diagnostics separately from timing; a full fusion or barrier-count study would still require a profiler that traces the native child. Gate/message banks, head routing and expert routing remain **UNAVAILABLE** in this contract. No fitted lens transfers automatically from a reference model to this GGUF.

@@ -94,7 +94,9 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 	const comparisons: Record<string, ReturnType<typeof compareVectors>[]> = {};
 	const compare = (label: string, a: readonly number[], b: readonly number[], ranked: boolean) => {
 		comparisons[label] ??= [];
-		comparisons[label].push(compareVectors(a, b, ranked));
+		const metric = compareVectors(a, b, ranked);
+		comparisons[label].push(metric);
+		return metric;
 	};
 	const logits = (label: string, a: Trial, b: Trial) => {
 		const width = a.identity.vocab;
@@ -147,28 +149,59 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 	}
 	const reference = trials.C[0].capture;
 	if (!reference) throw new TypeError("Missing C reference capture");
-	for (const position of CALIBRATION_PLAN.positions) {
-		const prefix = runTrial(config, {
+	const prefixChecks = CALIBRATION_PLAN.positions.map((position) => {
+		const prefixPlan = {
 			...CALIBRATION_PLAN,
 			backend,
 			tokens: CALIBRATION_PLAN.tokens.slice(0, position + 1),
 			prefill: position + 1,
 			positions: [position],
-		}).capture;
+		};
+		const prefixTrial = runTrial(config, prefixPlan);
+		const prefix = prefixTrial.capture;
 		if (!prefix?.manifest.complete) throw new TypeError("Prefix witness is incomplete");
-		for (const row of prefix.manifest.observations) {
+		const rows = prefix.manifest.observations.map((row) => {
 			const base = reference.manifest.observations.find(
 				(r) => r.selector === row.selector && r.position === position,
 			);
 			if (row.basis !== "OBSERVED" || base?.basis !== "OBSERVED") throw new TypeError("Missing prefix witness row");
-			compare(
-				"prefix-row-witness",
-				readNativeVector(reference.payload, base),
-				readNativeVector(prefix.payload, row),
-				false,
+			return {
+				name: row.tensor.name,
+				...compare(
+					"prefix-row-witness",
+					readNativeVector(reference.payload, base),
+					readNativeVector(prefix.payload, row),
+					false,
+				),
+			};
+		});
+		let postHoc = null;
+		if (backend === "cuda" && rows.some((r) => !r.pass)) {
+			const d = runTrial(config, { ...prefixPlan, condition: "D", positions: [], selectors: [] });
+			const a = runTrial(config, { ...prefixPlan, condition: "A", positions: [], selectors: [] });
+			const dFull = trials.D[0].embeddings;
+			const norm = prefix.manifest.observations.find(
+				(r) => r.basis === "OBSERVED" && r.tensor.name === "result_norm",
 			);
+			if (!dFull || !d.embeddings || norm?.basis !== "OBSERVED")
+				throw new TypeError("Missing post-hoc control rows");
+			const hiddenWidth = norm.tensor.shape[0];
+			const vocab = a.identity.vocab;
+			const publicPrefix = f32Row(d.embeddings, position, hiddenWidth);
+			postHoc = {
+				callbackOffTrialId: basename(a.directory),
+				publicEmbeddingTrialId: basename(d.directory),
+				samePrefixLogitsAvsC: compareVectors(
+					f32Row(a.logits, 0, vocab),
+					f32Row(prefixTrial.logits, 0, vocab),
+					true,
+				),
+				samePrefixPublicVsCapturedNorm: compareVectors(publicPrefix, readNativeVector(prefix.payload, norm), false),
+				crossSchedulePublicNorm: compareVectors(f32Row(dFull, position, hiddenWidth), publicPrefix, false),
+			};
 		}
-	}
+		return { position, trialId: basename(prefixTrial.directory), rows, postHoc };
+	});
 	const results = Object.fromEntries(
 		Object.entries(comparisons).map(([label, values]) => [
 			label,
@@ -209,6 +242,28 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 			];
 		}),
 	);
+	const graphDiagnostics =
+		backend === "cuda"
+			? (["A", "B", "C"] as const).map((condition) => {
+					const trial = runTrial(
+						{ ...config, cudaGraphDiagnostics: true },
+						{
+							...CALIBRATION_PLAN,
+							backend,
+							condition,
+							positions: condition === "C" ? CALIBRATION_PLAN.positions : [],
+							selectors: condition === "C" ? CALIBRATION_PLAN.selectors : [],
+						},
+					);
+					return {
+						condition,
+						trialId: basename(trial.directory),
+						counters: trial.metrics.graph,
+						lines: trial.graphDiagnostics,
+						cudaBudget: trial.metrics.cudaBudget,
+					};
+				})
+			: [];
 	return {
 		backend,
 		identity: trials.A[0].identity,
@@ -216,7 +271,9 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 		tolerances: TOLERANCES,
 		result: Object.values(results).every((r) => r.failed === 0) ? "within-tolerance" : "outside-tolerance",
 		comparisons: results,
+		prefixChecks,
 		performanceByCondition,
+		graphDiagnostics,
 		trials: Object.fromEntries(
 			conditions.map((condition) => [
 				condition,

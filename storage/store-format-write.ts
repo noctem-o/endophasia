@@ -10,8 +10,8 @@ import {
 	openSync,
 	readdirSync,
 	renameSync,
-	rmSync,
 	rmdirSync,
+	rmSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isWellFormedKindV0 } from "../protocol/identity.ts";

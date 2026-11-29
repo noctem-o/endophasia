@@ -34,6 +34,7 @@ import {
 	isCockpitStreamKey,
 	isEndoCockpitCandidateSelectorV0,
 	isEndoCockpitDevelopSelectorV0,
+	isEndoCockpitPublicIdV0,
 	isEndoCockpitSourceKindAdmittedV0,
 	isWellFormedKindV0,
 	parseEndoCockpitCandidateCursorV0,
@@ -46,7 +47,6 @@ import {
 	readEndoCockpitSnapshotV0,
 	readEndoCockpitTimelineV0,
 } from "../cockpit/index.ts";
-import { isEndoCockpitPublicIdV0 } from "../protocol/cockpit-fields.ts";
 import {
 	ENDO_OBSERVE_REPRESENTATION_SELECTOR_PATTERN_V0,
 	ENDO_OBSERVE_REPRESENTATIONS_ABSENT_V0,

@@ -133,7 +133,7 @@ describe("the frontend's source", () => {
 		);
 	});
 
-	it("imports protocol types and only the pure Coordinator schema at runtime", () => {
+	it("imports only the allowlisted pure protocol validators at runtime", () => {
 		const coordinatorProtocol = code(
 			readFileSync(new URL("../protocol/coordinator-status.ts", import.meta.url), "utf8"),
 		);
@@ -161,7 +161,12 @@ describe("the frontend's source", () => {
 				if (specifier.startsWith("./") || specifier.startsWith("../")) {
 					if (/protocol\//.test(specifier)) {
 						expect(specifier, `${name}: ${specifier}`).toMatch(/^(\.\.\/)+protocol\/[a-z-]+\.ts$/);
-						if (!typeOnly) {
+						if (!typeOnly && specifier === "../../protocol/cockpit-fields.ts") {
+							expect(name).toBe("api.ts");
+							expect(text).toContain(
+								'import { isEndoCockpitPublicIdV0 } from "../../protocol/cockpit-fields.ts";',
+							);
+						} else if (!typeOnly) {
 							expect([
 								"../../../protocol/coordinator-status.ts",
 								"../../../protocol/coordinator-coordination.ts",

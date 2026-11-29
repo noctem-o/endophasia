@@ -1,16 +1,24 @@
 // One request at a time, no polling, no prefetch. Cancellation plus the reducer's request identity fence late responses. A read
 // happens when DEVELOP is first opened and when the operator asks (Refresh, a page of sessions, a session, a page of its activity).
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
-import { fetchDevelop } from "./api.ts";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import type { CockpitStreamKey } from "../../cockpit/stream-contract.ts";
+import { fetchCockpitStreams, fetchDevelop } from "./api.ts";
 import { type DevelopRequest, initialDevelop, paced, reduceDevelop } from "./model/develop.ts";
 
-export function useDevelop(active: boolean) {
+export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" = "legacy") {
 	const [state, dispatch] = useReducer(reduceDevelop, undefined, initialDevelop);
 	const latest = useRef(state);
 	latest.current = state;
 	const sequence = useRef(0);
 	const running = useRef<AbortController | null>(null);
 	const entered = useRef(false);
+	const [stream, setStream] = useState<CockpitStreamKey | undefined>();
+	const [streamInventory, setStreamInventory] = useState<{
+		keys: CockpitStreamKey[];
+		problem: string | null;
+	}>({ keys: [], problem: null });
+	const selectedStream = useRef(stream);
+	const previousMode = useRef(mode);
 	const focusAfterRead = useRef<string | null>(null);
 	const cancel = useCallback(() => {
 		sequence.current += 1;
@@ -19,7 +27,7 @@ export function useDevelop(active: boolean) {
 		running.current = null;
 		dispatch({ type: "cancel" });
 	}, []);
-	const load = useCallback((read: DevelopRequest) => {
+	const load = useCallback((read: DevelopRequest, discoverStreams = false) => {
 		if (paced(latest.current, performance.now())) return;
 		focusAfterRead.current = document.activeElement instanceof HTMLElement ? document.activeElement.id : null;
 		running.current?.abort();
@@ -27,19 +35,65 @@ export function useDevelop(active: boolean) {
 		running.current = controller;
 		const id = ++sequence.current;
 		dispatch({ type: "start", id, read });
-		void fetchDevelop(read, controller.signal).then((reply) => {
+		void (async () => {
+			if (discoverStreams) {
+				const inventory = await fetchCockpitStreams(controller.signal);
+				if (sequence.current !== id) return;
+				if (inventory?.mode !== "per-attachment") {
+					setStreamInventory((previous) => ({
+						...previous,
+						problem: "Attachment inventory unavailable. Reload the list to try again.",
+					}));
+				} else {
+					const keys = inventory.streams.map(({ key }) => key);
+					const selection = selectedStream.current;
+					if (selection !== undefined && !keys.includes(selection)) {
+						if (inventory.discoveryComplete) {
+							selectedStream.current = undefined;
+							setStream(undefined);
+							latest.current = initialDevelop();
+							dispatch({ type: "reset" });
+							dispatch({ type: "start", id, read });
+						} else {
+							keys.push(selection);
+						}
+					}
+					setStreamInventory({
+						keys,
+						problem: inventory.discoveryComplete
+							? null
+							: "Attachment inventory incomplete. Other attachments may exist. Reload the list to try again.",
+					});
+				}
+			}
+			const reply = await fetchDevelop(read, controller.signal, selectedStream.current);
 			if (sequence.current !== id) return;
 			running.current = null;
 			dispatch({ type: "finish", id, reply, now: performance.now(), at: new Date() });
-		});
+		})();
 	}, []);
 	useEffect(() => {
 		if (active && !entered.current) {
 			entered.current = true;
-			load({ kind: "list" });
+			load({ kind: "list" }, mode === "per-attachment");
 		}
-		if (!active) cancel();
-	}, [active, load, cancel]);
+		if (!active) {
+			if (mode === "per-attachment") entered.current = false;
+			cancel();
+		}
+	}, [active, mode, load, cancel]);
+	useLayoutEffect(() => {
+		if (previousMode.current === mode) return;
+		previousMode.current = mode;
+		cancel();
+		selectedStream.current = undefined;
+		setStream(undefined);
+		setStreamInventory({ keys: [], problem: null });
+		latest.current = initialDevelop();
+		dispatch({ type: "reset" });
+		entered.current = active;
+		if (active) load({ kind: "list" }, mode === "per-attachment");
+	}, [active, mode, cancel, load]);
 	useEffect(
 		() => () => {
 			sequence.current += 1;
@@ -73,7 +127,23 @@ export function useDevelop(active: boolean) {
 		dispatch,
 		paced: paced(state, performance.now()),
 		cancel,
-		refresh: () => load({ kind: "list" }),
+		stream,
+		availableStreams: streamInventory.keys,
+		streamInventoryProblem: streamInventory.problem,
+		selectStream: (selection: CockpitStreamKey | undefined) => {
+			if (
+				selection === selectedStream.current ||
+				(selection !== undefined && !streamInventory.keys.includes(selection))
+			)
+				return;
+			selectedStream.current = selection;
+			setStream(selection);
+			cancel();
+			latest.current = initialDevelop();
+			dispatch({ type: "reset" });
+			load({ kind: "list" });
+		},
+		refresh: () => load({ kind: "list" }, mode === "per-attachment"),
 		more: () => {
 			const held = latest.current.inventory;
 			if (held?.page.nextCursor && held.generation !== null)

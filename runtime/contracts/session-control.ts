@@ -17,6 +17,7 @@
 //   carry the grant's public id and scope, never a token.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import {
 	type EndoExecutionProtectionStatusV0,
 	type EndoExecutionProtectionV0,
@@ -38,6 +39,7 @@ export const ENDO_SESSION_CONTROL_END_REASONS_V0 = [
 	"revoked-by-page",
 	"re-paired",
 	"session-changed",
+	"runner-changed",
 	"workspace-changed",
 	"protection-lost",
 	"closing",
@@ -58,6 +60,7 @@ export interface EndoSessionControlSubjectV0 {
 	/** `endo.session.…` of the connected runtime, or null when none is connected. */
 	session: string | null;
 	attachment: string;
+	runner: EndoRunnerAuthorityV0 | null;
 	/** The canonical (real) path of the directory the runtime was launched in. */
 	workspaceRoot: string;
 }
@@ -69,6 +72,7 @@ export interface EndoSessionGrantV0 {
 	launchId: string;
 	session: string;
 	attachment: string;
+	runner: EndoRunnerAuthorityV0;
 	workspaceRoot: string;
 	operations: readonly EndoSessionControlOperationV0[];
 	issuedAtMs: number;
@@ -191,6 +195,7 @@ export class EndoSessionControlV0 {
 		if (this.#o.closed()) return no("The session is closing or has ended.");
 		const subject = this.#o.subject();
 		if (subject.session === null) return no("No session is connected.");
+		if (subject.runner === null) return no("No identified runner is connected.");
 		if (
 			!endoProtectionHoldsV0(protection, need, { session: subject.session, workspaceRoot: subject.workspaceRoot })
 		) {
@@ -259,6 +264,7 @@ export class EndoSessionControlV0 {
 			subject.launchId !== armed.subject.launchId ||
 			subject.session !== armed.subject.session ||
 			subject.attachment !== armed.subject.attachment ||
+			!endoSameRunnerAuthorityV0(subject.runner, armed.subject.runner) ||
 			subject.workspaceRoot !== armed.subject.workspaceRoot
 		)
 			return null;
@@ -269,6 +275,7 @@ export class EndoSessionControlV0 {
 			launchId: subject.launchId,
 			session: subject.session as string,
 			attachment: subject.attachment,
+			runner: { ...subject.runner! },
 			workspaceRoot: subject.workspaceRoot,
 			operations: this.#operations,
 			issuedAtMs,
@@ -305,6 +312,7 @@ export class EndoSessionControlV0 {
 			subject.session !== grant.session
 		)
 			return this.#end("session-changed");
+		if (!endoSameRunnerAuthorityV0(subject.runner, grant.runner)) return this.#end("runner-changed");
 		if (subject.workspaceRoot !== grant.workspaceRoot) return this.#end("workspace-changed");
 		const protection = endoObserveProtectionV0(this.#o.protection);
 		if (
@@ -420,5 +428,5 @@ export class EndoSessionControlV0 {
 
 function describe(grant: Held): EndoSessionGrantV0 {
 	const { holder: _holder, sends: _sends, deadline: _deadline, ...described } = grant;
-	return described;
+	return { ...described, runner: { ...described.runner } };
 }

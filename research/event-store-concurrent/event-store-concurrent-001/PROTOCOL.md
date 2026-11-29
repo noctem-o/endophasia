@@ -1,4 +1,4 @@
-# Store-format protocol — implemented B–D
+# Store-format protocol — B–F
 
 This is the implementation update to the A2 protocol. The closed, fixture-pinned sentinel carries `schemaVersion: "endo.store-format.v0"`, `format: "per-attachment-v1"`, `createdAt`, `attachment` (operator-readable), `origin` and `legacy`. There is no `pid` or `token`. Created roots use `legacy: null`. Migrated roots use a seal of `{bytes, frames, sha256, prefixDigest}` or `{logPresent: false}`. Both digests in a present-log seal are lowercase SHA-256 hex. The prefix digest hashes newline-terminated, canonical per-event hashes, so a present empty log uses the SHA-256 of empty input rather than null.
 
@@ -26,7 +26,7 @@ A `format-tmp-<dead pid>-*` with no sentinel is migrator residue, not sentinel l
 
 A writable legacy event store requires the held canonical legacy writer lock for that root, checked at open and before each append. One handle admits one writable event store. Read-only opens need no handle. An unexpected log generation change invalidates the exclusive handle, including when the byte count did not change. The witness compares the complete canonical sentinel: a legacy-seal-only difference is drift, and a difference in any other field breaks the format barrier. An incomplete PID lock with no surviving E4 artefacts still refuses writes; the operator can recover after stopping all writers and confirming that the damaged file is a PID lock, not a sentinel.
 
-R1 #10's registry half belongs to E/F. Duplicate-id refusal must run under its numbered `records.lock.<n>`, since the CLI identify path holds no attachment lock.
+The numbered `records.lock.<n>` covers registry recovery and a fresh duplicate-ID check, including standalone identification. A retry can reuse an ID only if the existing record matches byte for byte.
 
 ## R3: committed attachment watermarks
 

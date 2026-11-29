@@ -24,6 +24,7 @@ import {
 	type EndoInterventionRefusalReasonV0,
 	endoInterventionProposalContentProblemV0,
 } from "../../protocol/intervention.ts";
+import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "./canonical-json.ts";
 import type { EndoDigestKeyV0 } from "./keyed-digest.ts";
 
@@ -117,6 +118,7 @@ export function endoInterventionAuthorizationV0(
 		proposalDigest: proposal.proposalDigest,
 		session: proposal.session,
 		attachment: proposal.attachment,
+		...(proposal.runner === undefined ? {} : { runner: proposal.runner, runStartId: proposal.runStartId }),
 		authority: provider.authority,
 		decision,
 		reason,
@@ -146,6 +148,8 @@ export interface EndoInterventionGateInputV0 {
 	messageVerified: boolean | null;
 	currentSession: string;
 	currentAttachment: string;
+	currentRunner: EndoRunnerAuthorityV0 | null;
+	currentRunStartId: string | null;
 	capability: { admitted: true } | { admitted: false; reason: string };
 	sessionLive: boolean;
 	runActive: boolean;
@@ -201,6 +205,17 @@ export function endoInterventionGateV0(input: EndoInterventionGateInputV0): Endo
 	if (!input.capability.admitted) return refuse("capability-unavailable", input.capability.reason);
 	if (!input.sessionLive) return refuse("session-ended", "the session has ended; nothing is running to receive it");
 	if (!input.runActive) return refuse("no-active-run", `no run is active: ${proposal.operation} needs one`);
+	if (
+		!endoSameRunnerAuthorityV0(proposal.runner, input.currentRunner) ||
+		!endoSameRunnerAuthorityV0(authorization.runner, input.currentRunner)
+	)
+		return refuse("runner-changed", "the proposal and authorization must bind the current identified runner");
+	if (
+		input.currentRunStartId === null ||
+		proposal.runStartId !== input.currentRunStartId ||
+		authorization.runStartId !== input.currentRunStartId
+	)
+		return refuse("run-changed", "the proposal and authorization must bind the same observed run");
 	return { ok: true };
 }
 

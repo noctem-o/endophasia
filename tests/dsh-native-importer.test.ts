@@ -837,6 +837,13 @@ describe("DSH stays inside its adapter and explicit CLI leaf", () => {
 					continue;
 				}
 				if (file === join(ROOT, "cli", "index.ts")) source = source.replace('"./dsh.ts"', '"./chosen-harness.ts"');
+				if (
+					file === join(ROOT, "protocol", "dsh-import.ts") ||
+					file === join(ROOT, "storage", "dsh-import-lineage.ts")
+				) {
+					expect(source, file).not.toMatch(/from "[^"]*adapters\/|DeepSeek Harness|@deepseek-ai\/dsh|readDshLog/);
+					continue;
+				}
 				expect(source, file).not.toMatch(/dsh-native|DeepSeek Harness|@deepseek-ai\/dsh|\bdsh\./i);
 			}
 		}

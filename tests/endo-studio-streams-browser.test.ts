@@ -1,0 +1,315 @@
+import { appendFileSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
+import { ATTACHMENT, removeTempRoots, seedRegistry, tempRoot } from "./cockpit-fixtures.ts";
+import { serve, stopServers } from "./cockpit-http-fixtures.ts";
+import { OTHER_KEY } from "./cockpit-keyed.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
+import { ensureSharedStudioUiDir } from "./helpers/studio-ui-build.ts";
+import { comparePiEvents } from "./studio-compare-fixtures.ts";
+import { Approval, FakeSession } from "./workbench-fixtures.ts";
+
+const executable = findBrowser();
+const required = process.env.ENDO_REQUIRE_BROWSER === "1";
+const screenshots = process.env.ENDO_SHOTS_DIR;
+let browser: Browser | undefined;
+
+beforeAll(async () => {
+	if (executable === null && required) throw new Error("Chromium is required");
+	if (executable !== null) browser = await Browser.launch(executable);
+	if (screenshots) mkdirSync(screenshots, { recursive: true });
+});
+afterEach(stopServers);
+afterAll(async () => {
+	await browser?.close();
+	removeTempRoots((root) => rmSync(root, { recursive: true, force: true }));
+});
+
+const suite = executable === null && !required ? describe.skip : describe;
+
+const earlySession = `endo.session.${ATTACHMENT}`;
+const targetSession = "endo.session.pi.fake-session-1";
+const targetPosition = 111;
+
+function seedHandoffStream(root: string, first = targetPosition) {
+	const writer = attachEndoEventStoreWriterV0(root, ATTACHMENT);
+	try {
+		for (let i = 1; i < first; i++) writer.store.ingest(concurrentEvent(ATTACHMENT, i));
+		for (const event of comparePiEvents("baseline", targetSession))
+			writer.store.ingest({ ...event, derivedFrom: [] });
+		for (let i = 1_000; i < 1_070; i++) writer.store.ingest(concurrentEvent(ATTACHMENT, i));
+	} finally {
+		writer.close();
+	}
+}
+
+const chooseStream = (page: Page, attachment: string) =>
+	page.eval(`(() => {
+		const picker = document.querySelector(".develop-stream-picker select");
+		picker.value = ${JSON.stringify(`attachment:${attachment}`)};
+		picker.dispatchEvent(new Event("change", { bubbles: true }));
+	})()`);
+
+async function openRecording(page: Page) {
+	await page.waitFor("document.querySelector('.develop-stream-picker select')");
+	await chooseStream(page, ATTACHMENT);
+	await selectTargetRecording(page);
+	await page.waitFor("document.querySelector('[data-testid=open-observe]')");
+}
+
+const targetRow =
+	"[...document.querySelectorAll('[data-session-row]')].find(row => row.textContent.startsWith('pi.fake-session-1'))";
+async function selectTargetRecording(page: Page) {
+	await page.waitFor(targetRow);
+	await page.eval(`${targetRow}.click()`);
+}
+
+async function openConcurrent(root: string, workbench?: WorkbenchBrokerV0) {
+	const ui = loadEndoStudioUiFilesV0(await ensureSharedStudioUiDir());
+	const server = await serve(root, { ui, workbench, readBudget: { duty: 1, burstMs: 1e6 } });
+	const page = await browser!.open();
+	await page.goto(`${server.baseUrl}/`);
+	await page.waitFor("document.querySelector('.stream-select button')");
+	await page.settled();
+	return page;
+}
+
+suite("Concurrent Studio Observe", () => {
+	it.each(["recorded", "live"] as const)("opens the %s session beyond the first stream page", async (kind) => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root);
+		const workbench =
+			kind === "live"
+				? new WorkbenchBrokerV0({
+						session: new FakeSession(),
+						key: OTHER_KEY,
+						attachment: ATTACHMENT,
+						approver: new Approval().approver,
+					})
+				: undefined;
+		const page = await openConcurrent(root, workbench);
+		try {
+			await page.click("button[data-workspace=develop]");
+			if (kind === "recorded") {
+				await openRecording(page);
+				await page.click("[data-testid=open-observe]");
+			} else {
+				await page.waitFor("document.querySelector('[data-testid=live-observe]')");
+				await page.click("[data-testid=live-observe]");
+			}
+			await page.waitFor("document.querySelector('.stream-events li')");
+			expect(await page.text(".stream-events li")).toContain(`#${targetPosition}`);
+			expect(await page.text("#stream-timeline")).toContain(targetSession);
+			expect(await page.text(".stream-events")).not.toContain(earlySession);
+			expect(await page.eval("document.querySelector('#stream-timeline select')?.value")).toBe(targetSession);
+			expect(
+				page.seen.requests.filter((url) => url.includes(`/streams/attachment:${ATTACHMENT}/snapshot`)),
+			).toHaveLength(1);
+			if (screenshots) writeFileSync(join(screenshots, `observe-${kind}-handoff.png`), await page.screenshot());
+			await page.click("#stream-timeline button:last-of-type");
+			await page.waitFor(
+				"document.querySelector('#stream-timeline')?.textContent.includes('No verified entries for the selected session')",
+			);
+			expect(await page.eval("document.querySelector('#stream-timeline select')?.value")).toBe(targetSession);
+			expect(await page.eval("document.querySelector('.stream-events li')")).toBe(null);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("does not silently relocate a recorded handoff when its first position changed", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root);
+		const page = await openConcurrent(root);
+		try {
+			await page.click("button[data-workspace=develop]");
+			await openRecording(page);
+			rmSync(root, { recursive: true, force: true });
+			initEndoEventStoreV0(root);
+			seedHandoffStream(root, targetPosition + 1);
+			await page.click("[data-testid=open-observe]");
+			await page.waitFor("document.querySelector('#stream-timeline .note-warn, .stream-events li')");
+			expect(await page.text("#stream-timeline .note-warn")).toContain("Handoff unavailable");
+			expect(await page.eval("document.querySelector('.stream-events li')")).toBe(null);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("does not show another session when the live broker's session has no located stream position", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root);
+		const session = new FakeSession();
+		session.piSessionId = "not-recorded";
+		const workbench = new WorkbenchBrokerV0({
+			session,
+			key: OTHER_KEY,
+			attachment: ATTACHMENT,
+			approver: new Approval().approver,
+		});
+		const page = await openConcurrent(root, workbench);
+		try {
+			await page.click("button[data-workspace=develop]");
+			await page.waitFor("document.querySelector('[data-testid=live-observe]')");
+			await page.click("[data-testid=live-observe]");
+			await page.waitFor("document.querySelector('#stream-timeline .note-warn, .stream-events li')");
+			expect(await page.text("#stream-timeline")).toContain("Handoff unavailable");
+			expect(await page.eval("document.querySelector('.stream-events li')")).toBe(null);
+			if (screenshots) writeFileSync(join(screenshots, "observe-handoff-unavailable.png"), await page.screenshot());
+			await page.click("#stream-timeline button");
+			await page.waitFor("document.querySelector('.stream-events li')");
+			expect(await page.text(".stream-events li")).toContain(earlySession);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("adds a new attachment on Develop refresh without dropping the selected stream", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root);
+		const page = await openConcurrent(root);
+		try {
+			await page.click("button[data-workspace=develop]");
+			await page.waitFor(
+				"document.querySelector('.develop-stream-picker select') && !document.querySelector('#develop-refresh').disabled",
+			);
+			await chooseStream(page, ATTACHMENT);
+			await page.waitFor(
+				"document.querySelector('[data-session-row]') && !document.querySelector('#develop-refresh').disabled",
+			);
+			await selectTargetRecording(page);
+			await page.waitFor(
+				"document.querySelector('[data-testid=activity-title]') && !document.querySelector('#develop-refresh').disabled",
+			);
+			await page.click("#develop-refresh");
+			await page.waitFor("!document.querySelector('#develop-refresh').disabled");
+			expect(await page.text("[data-testid=activity-title]")).toBe("pi.fake-session-1");
+			const added = attachEndoEventStoreWriterV0(root, "pi.second");
+			try {
+				added.store.ingest(concurrentEvent("pi.second"));
+			} finally {
+				added.close();
+			}
+			expect(await page.eval("document.querySelector('.develop-stream-picker select').options.length")).toBe(2);
+			await page.click("#develop-refresh");
+			await page.waitFor("document.querySelector('.develop-stream-picker select').options.length === 3");
+			expect(await page.eval("document.querySelector('.develop-stream-picker select').value")).toBe(
+				`attachment:${ATTACHMENT}`,
+			);
+			await page.waitFor("!document.querySelector('#develop-refresh').disabled");
+			expect(await page.eval(`${targetRow} !== undefined`)).toBe(true);
+			if (screenshots) writeFileSync(join(screenshots, "develop-refreshed-inventory.png"), await page.screenshot());
+			await chooseStream(page, "pi.second");
+			await page.waitFor(
+				"document.querySelector('.develop-stream-picker select').value === 'attachment:pi.second' && !document.querySelector('#develop-refresh').disabled",
+			);
+			if (screenshots) writeFileSync(join(screenshots, "develop-new-attachment.png"), await page.screenshot());
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("makes an initial Develop inventory failure visible and recovers in place on reload", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root);
+		const page = await openConcurrent(root);
+		try {
+			await page.block(["*/api/v0/streams"]);
+			await page.click("button[data-workspace=develop]");
+			await page.waitFor(
+				"document.querySelector('#develop-refresh') && !document.querySelector('#develop-refresh').disabled",
+			);
+			expect(await page.text("#main")).toContain("Attachment inventory unavailable");
+			expect(await page.text("#main")).not.toContain("No recorded sessions");
+			if (screenshots)
+				writeFileSync(join(screenshots, "develop-inventory-unavailable.png"), await page.screenshot());
+			await page.block([]);
+			await page.click("#develop-refresh");
+			await page.waitFor("document.querySelector('.develop-stream-picker select')");
+			expect(await page.text("#main")).not.toContain("Attachment inventory unavailable");
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("keeps attachment selection, runtime identity, degraded history and barrier failure independent", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		for (const attachment of [ATTACHMENT, "codex.builder"]) {
+			const writer = attachEndoEventStoreWriterV0(root, attachment);
+			try {
+				const event = concurrentEvent(attachment);
+				writer.store.ingest(
+					attachment === ATTACHMENT
+						? event
+						: {
+								...event,
+								producer: `codex-app-server:${attachment}`,
+								kind: "codex.turn-started",
+							},
+				);
+			} finally {
+				writer.close();
+			}
+		}
+		seedRegistry(root);
+		appendFileSync(endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "codex.builder" }), "xyz");
+		const ui = loadEndoStudioUiFilesV0(await ensureSharedStudioUiDir());
+		const server = await serve(root, { ui });
+		const page = await browser!.open();
+		try {
+			await page.goto(`${server.baseUrl}/`);
+			await page.waitFor("document.querySelectorAll('.stream-select button').length === 2");
+			expect(await page.text("#stream-discovery")).toContain("torn-tail");
+			expect(await page.text("#stream-discovery")).toContain("Stale");
+			expect(await page.eval("document.querySelector('#stream-timeline') === null")).toBe(true);
+			await page.click(".stream-select li:nth-child(2) button");
+			await page.waitFor("document.querySelector('.stream-events li') !== null");
+			expect(await page.text("#stream-timeline")).toContain(`Harness registry · ${ATTACHMENT}`);
+			expect(await page.text("#stream-timeline")).toContain("1.0.0");
+			expect(await page.text("#stream-timeline")).not.toContain("codex.builder");
+			if (screenshots) writeFileSync(join(screenshots, "observe-concurrent.png"), await page.screenshot());
+			await page.click(".stream-select li:nth-child(1) button");
+			await page.waitFor("document.querySelector('.stream-events li')?.textContent.includes('codex')");
+			expect(await page.text("#stream-timeline")).toContain("At least 1 verified event");
+			expect(await page.text("#stream-timeline")).not.toContain("1.0.0");
+			if (screenshots) writeFileSync(join(screenshots, "observe-degraded-stream.png"), await page.screenshot());
+			await page.click("button[data-workspace=develop]");
+			await page.waitFor("document.querySelectorAll('.develop-stream-picker option').length === 3");
+			await page.eval(`(() => {
+				const picker = document.querySelector(".develop-stream-picker select");
+				picker.value = ${JSON.stringify(`attachment:${ATTACHMENT}`)};
+				picker.dispatchEvent(new Event("change", { bubbles: true }));
+			})()`);
+			await page.waitFor(
+				`performance.getEntriesByType("resource").some(entry => entry.name.endsWith(${JSON.stringify(`/streams/attachment:${ATTACHMENT}/develop/sessions`)}))`,
+			);
+			expect(
+				page.seen.requests.some((url) => url.endsWith(`/streams/attachment:${ATTACHMENT}/develop/sessions`)),
+			).toBe(true);
+			await page.click("button[data-workspace=observe]");
+			await page.waitFor("document.querySelectorAll('.stream-select button').length === 2");
+			unlinkSync(endoStoreFormatPathsV0(root).lock);
+			await page.click("#refresh");
+			await page.waitFor(
+				"document.querySelector('#stream-discovery')?.textContent.includes('Event evidence unavailable')",
+			);
+			expect(await page.eval("document.querySelector('#stream-timeline') === null")).toBe(true);
+			expect(page.seen.requests.filter((url) => /\/workbench\/(prompt|intervention|attempt)/.test(url))).toEqual([]);
+			if (screenshots) writeFileSync(join(screenshots, "observe-barrier-unavailable.png"), await page.screenshot());
+		} finally {
+			await page.close();
+		}
+	});
+});

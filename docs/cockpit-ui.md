@@ -73,6 +73,26 @@ Deviations from the concept, and why, are in [studio-ui-architecture.md](studio-
 
 ## What the frontend will not claim
 
+On a per-attachment store, Observe lists the streams separately. Select an attachment to see its harness registry, stream
+integrity and session timeline. The session filter covers the selected stream's current page. A stream's recording time
+is not its connection state; a stale or damaged stream does not make another stream live or dead. If store identity or
+coverage cannot be verified, Studio reports unavailable evidence instead of an empty or current history.
+
+`/api/v0/snapshot` and `/api/v0/timeline` still read the legacy stream; their `afterSequence` remains a legacy position.
+`/api/v0/streams` lists stream standing. Use `/api/v0/streams/<key>/snapshot` or `/timeline` with `limit` and the returned
+`nextCursor` (as `cursor`). A key is `legacy` or `attachment:<id>`. The cursor commits to the stream key and the
+verified prefix it consumed; another stream's cursor or a changed prefix is refused. There is no store-wide position.
+The scoped `/develop/sessions` and `/develop/session/<selector>` suffixes use the same stream key and bind their generation
+to the watermark vector. The paired Coordinator's `/api/v0/workbench/workspace/coordinator/v1` route shows event standing
+per stream while the original route still returns v0.
+
+Observe selection is read-only. Sending a prompt, steering or stopping a run uses the separate live workbench paired
+to that attachment. Studio sends the selected launch and runner's opaque target with each request; replacing the
+instance invalidates its pairing and pending commands. Terminal approval remains where required, and cannot dispatch to
+the replacement. Observe uses bounded explicit reads, while live Develop and Coordinator keep their existing bounded
+polling. SSE would add persistent subscribers, revocation and delivery state without providing stronger evidence or
+reducing the cost of validated reads.
+
 | Rule | How the page keeps it |
 | :--- | :--- |
 | A missing value is not zero | A null cost or reasoning count reads "not recorded"; a recorded zero reads `0`; a null classification reads "unclassified"; a source without a position reads "no position", never length 0 |

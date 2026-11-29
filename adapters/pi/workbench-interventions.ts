@@ -48,6 +48,7 @@ import type {
 	EndoInterventionProposalV0,
 	EndoInterventionRefusalReasonV0,
 } from "../../protocol/intervention.ts";
+import { endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import { endoWorkbenchTerminalCommandInV0 } from "../../protocol/workbench.ts";
 import {
 	type EndoConsumptionSliceLimitsV0,
@@ -358,7 +359,8 @@ export class WorkbenchInterventionsV0 {
 		const no = (reason: string) => ({ offered: false, reason });
 		const session = this.#h.session;
 		if (this.#closing || this.#h.closed()) return no("The session is closing or has ended.");
-		if (!session.live || session.piSessionId === null) return no("The session has no admitted connection now.");
+		if (!session.live || session.piSessionId === null || session.controlRunner === null)
+			return no("The session has no admitted connection now.");
 		if (!session.runActive)
 			return no(
 				"No run is open. Steer, queue and stop act on a run that is open; a new prompt starts one. A recording's last known state is never a live run.",
@@ -715,6 +717,12 @@ export class WorkbenchInterventionsV0 {
 			);
 		if (this.#h.closed() || this.#closing)
 			return settle("session-ended", "the session was closing or had ended", "session-ended");
+		if (!endoSameRunnerAuthorityV0(c.proposal.runner, this.#h.session.controlRunner))
+			return settle("runner-changed", "the identified Pi runner changed before approval", "runner-changed");
+		if (!this.#h.session.runActive)
+			return settle("no-active-run", "the observed Pi run ended before approval", "no-active-run");
+		if (c.proposal.runStartId !== this.#h.session.runStartId)
+			return settle("run-changed", "the observed Pi run changed before approval", "run-changed");
 		if (answer === null) {
 			return c.abort.signal.aborted
 				? settle("withdrawn", "withdrawn before it was approved", "not-authorized")
@@ -765,7 +773,12 @@ export class WorkbenchInterventionsV0 {
 		} else if (result.status === "refused") {
 			// Refused with no request: the gate stopped it, nothing was sent. With a request: only Pi's own refusal is a refusal; a timeout,
 			// a lost connection or a fault rejected a request that was already written, so its outcome is unknown.
-			if (result.requestId === null || result.reason === "runtime-refused")
+			if (
+				result.requestId === null ||
+				result.reason === "runtime-refused" ||
+				result.reason === "runner-changed" ||
+				result.reason === "run-changed"
+			)
 				c.view = { ...c.view, state: "refused", reason: result.reason };
 			else c.view = { ...c.view, state: "unknown" };
 		} else {

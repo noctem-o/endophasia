@@ -28,6 +28,7 @@ import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { readAttempts } from "../studio-ui/src/model/attempts-wire.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { Approval, FakeSession, settle } from "./workbench-fixtures.ts";
 
 const KEY = endoDigestKeyV0(Buffer.alloc(32, 9), "workbench-attempt-test");
@@ -508,9 +509,20 @@ describe("the broker: the paired page requests an attempt; the terminal still ap
 		// A session with no connection: not offered either.
 		const gone = await paged();
 		gone.session.piSessionId = null;
-		expect((await gone.call("POST", "attempt/propose", { attemptId: gone.attempt.id }, gone.grant)).status).toBe(409);
+		const body = { attemptId: gone.attempt.id };
+		expect(await gone.call("POST", "attempt/propose", body, gone.grant)).toMatchObject({
+			status: 401,
+			body: { error: "grant-required" },
+		});
+		const fresh = await gone.call("POST", "pair", { code: gone.broker.issuePairingCode().code });
+		expect(fresh.status).toBe(200);
+		expect(await gone.call("POST", "attempt/propose", body, (fresh.body as { grant: string }).grant)).toMatchObject({
+			status: 409,
+			body: { error: "not-offered" },
+		});
 		expect(busy.session.records).toEqual([]);
 		expect(gone.session.records).toEqual([]);
+		expect(gone.session.promptCalls).toEqual([]);
 	});
 
 	it("a lost reply after the send is shown as unknown, bound, and never asked again", async () => {
@@ -554,6 +566,7 @@ describe("over a real attachment to the fake Pi and a real event store", () => {
 		cleanup.push(() => install.remove());
 		const root = temp("endo-wba-real-");
 		const cwd = temp("endo-wba-real-cwd-");
+		openTestLegacyStoreV0(root).close();
 		const s = store(root, cwd);
 		const pi = new PiAttachmentV0({
 			root,

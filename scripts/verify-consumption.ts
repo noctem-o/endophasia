@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { endoInterventionCaptureSourceV0 } from "../cli/intervention-capture.ts";
-import { readEndoStoreEventsV0 } from "../cli/trajectory.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoInterventionMessageRefV0 } from "../protocol/intervention.ts";
 import { rawDirectory, researchDataRoot } from "../research/data.ts";
 import { endoFindConsumptionV0, endoUserMessageTextsV0 } from "../runtime/contracts/intervention.ts";
@@ -52,7 +52,9 @@ const summary = {
 for (const root of roots) {
 	for (const store of trialStores(root)) {
 		summary.stores += 1;
-		const events = readEndoStoreEventsV0(store).filter((event) => event.kind.startsWith("intervention."));
+		const events = readEndoStoreEventsForAttachmentV0(store, "pi.default").filter((event) =>
+			event.kind.startsWith("intervention."),
+		);
 		const proposal = events.find((event) => event.kind === "intervention.proposal")?.payload as
 			| { message: EndoInterventionMessageRefV0 | null }
 			| undefined;

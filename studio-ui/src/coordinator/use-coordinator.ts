@@ -13,7 +13,12 @@ import type { CoordinatorCoordinationReply, CoordinatorOperationsReply, Coordina
 
 export const COORDINATOR_AUTO_REFRESH_MS = 30_000;
 
-export function useCoordinator(grant: string | null, launchId: string | null, onGrantRequired: () => void) {
+export function useCoordinator(
+	grant: string | null,
+	launchId: string | null,
+	onGrantRequired: () => void,
+	streams: boolean,
+) {
 	const [refreshes, setRefreshes] = useState(0);
 	const [autoRefresh, setAutoRefresh] = useState(false);
 	const [read, setRead] = useState<{
@@ -49,7 +54,7 @@ export function useCoordinator(grant: string | null, launchId: string | null, on
 		queueMicrotask(async () => {
 			if (abort.signal.aborted) return;
 			const [reply, coordinationReply, operationsReply] = await Promise.all([
-				fetchCoordinator(grant, abort.signal),
+				fetchCoordinator(grant, abort.signal, streams),
 				fetchCoordinatorCoordination(grant, abort.signal),
 				fetchCoordinatorOperations(grant, abort.signal),
 			]);
@@ -77,7 +82,7 @@ export function useCoordinator(grant: string | null, launchId: string | null, on
 			}
 		});
 		return () => abort.abort();
-	}, [grant, launchId, refreshes]);
+	}, [grant, launchId, refreshes, streams]);
 
 	const current = read?.grant === grant && read.launchId === launchId && read.refreshes === refreshes ? read : null;
 	const reply = current?.reply ?? null;

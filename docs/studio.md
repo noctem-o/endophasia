@@ -190,12 +190,18 @@ recording are not the same thing, and this page lists recordings.**
   and last-outcome counts. Ambiguous and insufficient recordings are listed with their reason and cannot be selected. Filters (alias text,
   source, recorded state) apply to the loaded list only and say so; **Load next sessions** is explicit. *Project: unavailable* is shown
   once: the recorded evidence does not establish a project, so none is guessed.
+  On a per-attachment store, **Reload list** refreshes the attachment picker as well as the selected stream's session list.
+  It keeps a still-listed attachment selected. If discovery fails, Develop marks the inventory unavailable and keeps the last
+  picker, if there is one, so you can reload in place.
 - **Activity (centre).** The selected recording's counts and positions, the producer clock of its last event (labelled; it is not an
   order and not "now"), tool calls and results reported as errors, then its events in storage order with position, producer clock,
   category, kind, producer, how the presented fields are known (the OBS/REP/DER/N-A marks) and flags. Category chips and *Flagged only*
   filter the loaded events; **Load next 100 events** is explicit. Tool arguments, results, prompts and paths are withheld by design.
-  *Open in Observe* sets Observe's session filter and makes one explicit read from just before the session's first event (Observe shows
-  its own window and may need paging). *Open in Compare as Recording A* switches to Compare and preselects the recording there only if
+  *Open in Observe* sets Observe's session filter and reads from just before the session's first event (Observe shows its own window
+  and may need paging). On a per-attachment store, a recorded handoff checks that the session still starts at the requested
+  stream-local position; a live handoff looks for the broker-reported session within that attachment's verified recorded prefix.
+  If Observe cannot locate that anchor, it says the handoff is unavailable rather than opening unrelated evidence. This does not
+  retarget the live workbench. *Open in Compare as Recording A* switches to Compare and preselects the recording there only if
   Compare lists it as selectable; otherwise it says nothing was preselected.
 - **Inspector (right).** For the session: identity (source, alias, attachment where grounded, project and process-now both shown as
   unavailable and why), the recorded lifecycle and its counts, the event-log condition and position it was read under (a degraded log is

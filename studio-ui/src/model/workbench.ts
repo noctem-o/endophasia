@@ -223,7 +223,8 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			// A different launch is a different process: nothing held from the old one (grant, text, a prompt) belongs to it.
 			const fresh =
 				(state.launchId !== null && state.launchId !== status.launchId) ||
-				(state.status !== null && state.status.session !== status.session);
+				(state.status !== null &&
+					(state.status.session !== status.session || state.status.target !== status.target));
 			const base = fresh ? { ...initialWorkbench(), view: state.view, follow: state.follow } : state;
 			// The broker says the session is DISCONNECTED (its answer, not a failure to reach it): the private text it held is gone, so the
 			// page forgets its copy too. An unreachable broker is a different thing and clears nothing.
@@ -401,6 +402,7 @@ export const CONTROL_END_WORDS: Readonly<Record<string, string>> = {
 	"revoked-by-page": "this page gave it up",
 	"re-paired": "a page was paired again",
 	"session-changed": "the connected session is not the one it was granted for",
+	"runner-changed": "the identified runner is not the one it was granted for",
 	"workspace-changed": "the workspace is not the one it was granted for",
 	"protection-lost": "the agent's execution boundary is no longer observed as enforced",
 	closing: "the session is closing",
@@ -437,6 +439,8 @@ export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
 	"proposal-tampered": "the request no longer matched what was approved",
 	"proposal-for-another-session": "the request was for another session",
 	"no-active-run": "no run was open any more",
+	"run-changed": "a different run was open by the time it could be sent",
+	"runner-changed": "the identified runner changed before it could be sent",
 	"runtime-failed": "the runtime did not answer",
 	"not-authorized": "it was withdrawn or the page was no longer paired",
 	"authorization-denied": "it was declined in the terminal",

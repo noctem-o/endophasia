@@ -10,6 +10,7 @@ import { useNarrow } from "../ui/use-narrow.ts";
 import type { Observe } from "../use-observe.ts";
 import type { RepresentationsApi } from "../use-representations.ts";
 import { Attention } from "./Attention.tsx";
+import { ConcurrentStreams, type ObserveHandoff } from "./ConcurrentStreams.tsx";
 import { EventTable, revealRow } from "./EventTable.tsx";
 import { InspectorBody } from "./Inspector.tsx";
 import { Overview } from "./Overview.tsx";
@@ -95,11 +96,13 @@ export function ObserveWorkspace({
 	view,
 	onViewChange,
 	representations,
+	handoff,
 }: {
 	observe: Observe;
 	view: "timeline" | "representations";
 	onViewChange(view: "timeline" | "representations"): void;
 	representations: RepresentationsApi;
+	handoff: ObserveHandoff | null;
 }): ReactElement {
 	const { state, dispatch, locked, goTo, setPageSize } = observe;
 	const [hovered, setHovered] = useState<number | null>(null);
@@ -164,6 +167,15 @@ export function ObserveWorkspace({
 				<PanelBoundary resetKey="representation-explorer">
 					<RepresentationExplorer api={representations} />
 				</PanelBoundary>
+			</div>
+		);
+	}
+
+	if (observe.streams !== "legacy") {
+		return (
+			<div className="observe" data-testid="observe">
+				{modeBar}
+				<ConcurrentStreams refresh={state.attempts} handoff={handoff} />
 			</div>
 		);
 	}

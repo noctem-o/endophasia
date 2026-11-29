@@ -38,17 +38,23 @@ import {
 import type { EndoRecordingProxyV0 } from "../adapters/openai-proxy/record.ts";
 import { PiAttachmentV0, type PiSessionAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
-import { piTrajectoryAttachmentsV0, projectPiTrajectoryV0 } from "../adapters/pi/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { type EndoExperimentEnvironmentV0, endoExperimentEnvironmentProblemV0 } from "../protocol/experiment-spec.ts";
+import type { EndoInterventionProposalV0 } from "../protocol/intervention.ts";
 import type { JsonValueV0 } from "../protocol/primitives.ts";
 import type { EndoTrajectoryComparisonV0 } from "../protocol/trajectory.ts";
-import { localOperatorAuthorityV0 } from "../runtime/contracts/intervention.ts";
+import {
+	endoInterventionProposalContentV0,
+	endoInterventionProposalDigestV0,
+	localOperatorAuthorityV0,
+} from "../runtime/contracts/intervention.ts";
 import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { compareEndoTrajectoriesV0 } from "../runtime/contracts/trajectory.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import { endoDigestKeyFromEnvironmentV0, loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { endoCountStreamEventsV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { prepareEndoEventStoreFormatV0 } from "../storage/store-format-write.ts";
 import {
 	archiveEndoWorkspaceV0,
 	pinEndoWorkspaceTimesV0,
@@ -62,16 +68,25 @@ import {
 	verifyGovernedCassetteReplayV0,
 } from "./cassette-launch-policy.ts";
 import { captureGenerationV0, writeQualifiedCheckpointCandidateV0 } from "./checkpoint-candidate.ts";
+import { incompleteEndoEventEvidenceV0 } from "./event-evidence.ts";
 import { endoInterventionCaptureSourceV0 } from "./intervention-capture.ts";
+import { trajectoryFromStoreV0 } from "./trajectory.ts";
 
 export const PI_CASSETTE_DRIVER_VERSION_V0 = "pi-cassette-driver.1";
 /** The driver version of a session with an intervention step (`prompt-intervene`); every other session stays .1. */
-export const PI_CASSETTE_DRIVER_VERSION_INTERVENTION_V0 = "pi-cassette-driver.2";
+export const PI_CASSETTE_DRIVER_VERSION_INTERVENTION_V0 = "pi-cassette-driver.4";
+const LEGACY_INTERVENTION_DRIVER = "pi-cassette-driver.2";
 const PI_CASSETTE_DRIVER_VERSIONS_V0: readonly string[] = [
 	PI_CASSETTE_DRIVER_VERSION_V0,
+	LEGACY_INTERVENTION_DRIVER,
 	PI_CASSETTE_DRIVER_VERSION_INTERVENTION_V0,
 	PI_CASSETTE_GOVERNED_DRIVER_V0,
 ];
+
+function cassetteInterventionIntentDigest(proposal: EndoInterventionProposalV0): string {
+	const { runner: _runner, runStartId: _run, ...intent } = endoInterventionProposalContentV0(proposal);
+	return endoInterventionProposalDigestV0(intent);
+}
 
 /** The producer the driver's steps are recorded under, in the session's capture log. */
 export const PI_CASSETTE_DRIVER_PRODUCER_V0 = "capture:driver";
@@ -89,10 +104,9 @@ export type PiCassetteStepV0 =
 	| { op: "prompt-kill"; text: string; afterChunks: number }
 	/**
 	 * Prompt; once the proxy has relayed `after.chunks` chunks of exchange `after.exchange`, apply one intervention
-	 * through the intervention desk (protocol/intervention.ts); wait for agent_settled. The proposal and its
-	 * authorization are recorded before the prompt, as the operator's scenario (`origin: "operator-scenario"`,
-	 * `confirmation: "scenario"`); only the apply happens at the delivery point. A steer or queue carries a message; a
-	 * stop does not. A replay re-issues it at the recorded point.
+	 * through the intervention desk (protocol/intervention.ts); wait for agent_settled. The scenario fixes the intent
+	 * before the prompt; the proposal and authorization bind the observed runner and run at the delivery point. A
+	 * steer or queue carries a message; a stop does not. A replay re-issues the intent with fresh authority.
 	 */
 	| {
 			op: "prompt-intervene";
@@ -228,6 +242,7 @@ export interface PiCassetteAttachmentConfigV0 {
 	readonly keySource: PiCassetteKeySourceV0;
 	readonly requestTimeoutMs: number;
 	readonly governedToolFree?: boolean;
+	readonly replaySessionId?: string;
 	/** Variables added to Pi's environment (a pinned environment's, `{root}` already replaced). */
 	readonly variables?: Readonly<Record<string, string>>;
 }
@@ -241,6 +256,7 @@ export function piCassetteAttachmentV0(config: PiCassetteAttachmentConfigV0): Pi
 		provider: config.provider,
 		model: config.model,
 		requestTimeoutMs: config.requestTimeoutMs,
+		...(config.replaySessionId === undefined ? {} : { replaySessionId: config.replaySessionId }),
 		...(config.governedToolFree === true ? { tools: "none" as const, governedToolFree: true } : {}),
 		digestKey: piCassetteKeyV0(config.keySource),
 		digestDomain: config.keySource.kind === "fixture" ? "fixture" : "private",
@@ -344,9 +360,12 @@ async function untilRelayed(
 }
 
 function copyEvidence(from: string, to: string): void {
-	for (const part of ["harness", "artifacts"])
-		if (existsSync(join(from, part))) cpSync(join(from, part), join(to, part), { recursive: true });
-	rmSync(join(to, "harness", "pi.default", "pi-session.json"), { force: true });
+	const source = openEndoHarnessRegistryV0(from, "pi.default", { readOnly: true });
+	if (source.recovery().truncated || source.recovery().sealed)
+		throw new TypeError("cassette requires complete Pi registry evidence");
+	const destination = openEndoHarnessRegistryV0(to, "pi.default");
+	for (const { kind, record } of source.entries()) destination.appendIfMissing(kind, record);
+	if (existsSync(join(from, "artifacts"))) cpSync(join(from, "artifacts"), join(to, "artifacts"), { recursive: true });
 }
 
 export interface PiCassetteRecordOptionsV0 {
@@ -412,8 +431,7 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 	)
 		throw new TypeError("unsupported governed workspace path");
 	const key = piCassetteKeyV0(options.keySource);
-	mkdirSync(options.store, { recursive: true });
-	if (options.evidenceFrom !== null) copyEvidence(options.evidenceFrom, options.store);
+	prepareEndoEventStoreFormatV0(options.store);
 	const scratch = createPiCassetteScratchV0(options.scratchRoot, {
 		baseUrl: `${options.proxy.origin}/v1`,
 		provider: options.provider,
@@ -435,6 +453,13 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 		}
 	}
 	const log = new EndoCaptureLogV0(options.store, key, "record", { async: true });
+	try {
+		if (options.evidenceFrom !== null) copyEvidence(options.evidenceFrom, options.store);
+	} catch (error) {
+		await log.close();
+		rmSync(scratch.root, { recursive: true, force: true });
+		throw error;
+	}
 	const notes: string[] = [];
 	let step = 0;
 	const driverVersion =
@@ -547,8 +572,12 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 			} else if (entry.op === "prompt-intervene") {
 				if (session === null) await open("open");
 				prompted(entry.text, "intervene");
-				// The proposal and its authorization are the scenario's, recorded before the prompt: only the apply is
-				// timed by the proxy's delivery point.
+				await session!.prompt(entry.text);
+				if (!(await untilRelayed(options.proxy, entry.after.exchange, entry.after.chunks, options.timeoutMs)))
+					throw new TypeError(
+						`the proxy did not relay ${entry.after.chunks} chunks of exchange ${entry.after.exchange} before the ${entry.operation}`,
+					);
+				const at = options.proxy.delivery();
 				const proposal = desk!.propose({
 					operation: entry.operation,
 					...(entry.message === undefined ? {} : { message: entry.message }),
@@ -559,12 +588,7 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 					proposal.proposalId,
 					localOperatorAuthorityV0(proposal.proposalDigest, "scenario"),
 				);
-				await session!.prompt(entry.text);
-				if (!(await untilRelayed(options.proxy, entry.after.exchange, entry.after.chunks, options.timeoutMs)))
-					notes.push(
-						`the proxy did not relay ${entry.after.chunks} chunks of exchange ${entry.after.exchange} before the ${entry.operation}`,
-					);
-				const at = options.proxy.delivery();
+				const settling = session!.waitForSettled(options.timeoutMs);
 				const result = await desk!.apply(proposal.proposalId, authorization.authorizationId, at);
 				driver("intervene", {
 					operation: entry.operation,
@@ -574,11 +598,12 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 							? null
 							: ({ ...log.keep(Buffer.from(entry.message, "utf8")) } as unknown as JsonValueV0),
 					proposalDigest: proposal.proposalDigest,
+					intentDigest: cassetteInterventionIntentDigest(proposal),
 					result: result.status,
 				});
 				if (result.status === "refused")
 					notes.push(`the ${entry.operation} was refused: ${result.reason} (${result.detail})`);
-				const settled = await session!.waitForSettled(options.timeoutMs);
+				const settled = await settling;
 				driver("settled", { observed: settled });
 				if (!settled) notes.push(`agent_settled was not observed after the ${entry.operation}`);
 			} else if (entry.op === "prompt-stop") {
@@ -622,7 +647,7 @@ export async function recordPiCassetteSessionV0(options: PiCassetteRecordOptions
 		if (session !== null) await (session as PiSessionAttachmentV0).close().catch(() => {});
 		await options.proxy.flush();
 		options.proxy.log = null;
-		log.close();
+		await log.close();
 		rmSync(scratch.root, { recursive: true, force: true });
 	}
 	if (options.governedToolFree === true)
@@ -696,8 +721,8 @@ export interface PiCassetteReplayReportV0 {
 	 */
 	missDetails: { exchange: number; reason: string; divergence: JsonValueV0 | null }[];
 	/**
-	 * Interventions (steer, queue, stop) the replay re-issued at their recorded points, with whether the proposal's
-	 * digest equals the recorded one and what the desk answered. Empty for a session with none.
+	 * Interventions (steer, queue, stop) re-issued at the recorded points, with whether the proposal intent matched
+	 * and what the desk answered. The runner-bound authorization always differs. Empty for a session with none.
 	 */
 	interventions: {
 		operation: string;
@@ -764,27 +789,29 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 	const sourceTrajectoryDigest = storeTrajectory(options.store, `endo.session.pi.${piSessionId}`).digest;
 	if (cassette.listen === null) throw new TypeError("the cassette does not record where the proxy listened");
 	const port = Number(new URL(cassette.listen).port);
-	if (existsSync(options.out) && createEndoDurableEventStoreV0(options.out, { readOnly: true }).length > 0)
+	const destination = readEndoEventStoreV0(options.out);
+	const { total } = endoCountStreamEventsV0(destination, () => true);
+	const newRoot = destination.evidence && destination.format === "absent" && destination.coverage.discoveryComplete;
+	if (!newRoot && total.kind !== "exact") throw incompleteEndoEventEvidenceV0(options.out, destination);
+	if (total.kind === "exact" && total.count > 0)
 		throw new TypeError(`${options.out} already holds events; a replay records into a new store`);
-	mkdirSync(options.out, { recursive: true });
-	copyEvidence(options.store, options.out);
-	const registry = join(options.out, "harness", "pi.default");
-	mkdirSync(registry, { recursive: true });
-	writeFileSync(
-		join(registry, "pi-session.json"),
-		`${JSON.stringify({ sessionDir: join(options.out, "pi-sessions", "pi.default"), sessionId: piSessionId }, null, 2)}\n`,
-	);
+	prepareEndoEventStoreFormatV0(options.out);
 	const { root: scratchRoot, created: scratchCreated } = restoreScratch(options.store, key, script);
 	const log = new EndoCaptureLogV0(options.out, key, "replay");
-	if (options.alterScratch !== undefined) {
-		options.alterScratch.apply(scratchRoot);
-		log.record("capture.control", { alteredScratch: options.alterScratch.describe }, PI_CASSETTE_DRIVER_PRODUCER_V0);
-	}
 	const notes: string[] = [];
 	let interventionsOut: PiCassetteReplayReportV0["interventions"] = [];
 	let server: Awaited<ReturnType<typeof startEndoCassetteServerV0>> | null = null;
 	let session: PiSessionAttachmentV0 | null = null;
 	try {
+		copyEvidence(options.store, options.out);
+		if (options.alterScratch !== undefined) {
+			options.alterScratch.apply(scratchRoot);
+			log.record(
+				"capture.control",
+				{ alteredScratch: options.alterScratch.describe },
+				PI_CASSETTE_DRIVER_PRODUCER_V0,
+			);
+		}
 		server = await startEndoCassetteServerV0({
 			cassette,
 			key,
@@ -804,6 +831,7 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 			keySource: options.keySource,
 			requestTimeoutMs: Math.max(60_000, options.timeoutMs),
 			variables: script.environment?.variables ?? {},
+			replaySessionId: piSessionId,
 			...(governedPolicy === null ? {} : { governedToolFree: true }),
 		};
 		const blobs = createEndoBlobStoreV0(endoCaptureRootV0(options.store), key, { readOnly: true });
@@ -864,35 +892,39 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 				driver("prompt", { replayOf: entry.step as number, mode: pendingPrompt.mode });
 				if (pendingPrompt.mode === "stop") arm(pointAfter(index));
 				if (pendingPrompt.mode === "intervene") {
-					// Re-issue the recorded intervention at the recorded delivery point, as STOP is: the pause is armed
-					// before the prompt, the proposal and its authorization are the scenario's (same nonce, same session,
-					// so the same digest), and only the apply waits for the point.
 					const recorded = script.steps.slice(index + 1).find((later) => later.op === "intervene");
 					if (recorded === undefined)
 						throw new TypeError("the cassette records an intervening prompt with no intervention step");
+					const recordedIntent =
+						script.driverVersion === LEGACY_INTERVENTION_DRIVER ? recorded.proposalDigest : recorded.intentDigest;
+					if (typeof recordedIntent !== "string" || !/^[0-9a-f]{64}$/.test(recordedIntent))
+						throw new TypeError("the cassette lacks a valid intervention intent digest");
 					const at = (recorded.at as { exchange: number; chunks: number } | null) ?? null;
 					arm(at);
 					const operation = recorded.operation as "steer" | "queue" | "stop";
 					const messageRef = recorded.message as { digest: EndoKeyedDigestV0 } | null;
 					const message =
 						messageRef === null ? undefined : Buffer.from(blobs.get(messageRef.digest)).toString("utf8");
+					await session!.prompt(text);
+					const pointReached = await (armed ?? Promise.resolve(false));
+					if (!pointReached)
+						throw new TypeError(
+							`the ${operation} point (exchange ${at?.exchange}, chunk ${at?.chunks}) was never reached`,
+						);
+					armed = null;
 					const proposal = desk!.propose({
 						operation,
 						...(message === undefined ? {} : { message }),
 						origin: "operator-scenario",
 						nonce: `scenario-step-${entry.step}`,
 					});
+					const proposalDigestMatches = cassetteInterventionIntentDigest(proposal) === recordedIntent;
+					if (!proposalDigestMatches) throw new TypeError("the cassette's intervention intent changed");
 					const authorization = desk!.authorize(
 						proposal.proposalId,
 						localOperatorAuthorityV0(proposal.proposalDigest, "scenario"),
 					);
-					await session!.prompt(text);
-					const pointReached = await (armed ?? Promise.resolve(false));
-					if (!pointReached)
-						notes.push(
-							`the ${operation} point (exchange ${at?.exchange}, chunk ${at?.chunks}) was never reached`,
-						);
-					armed = null;
+					const settling = session!.waitForSettled(options.timeoutMs);
 					// Pi answers `steer` and `follow_up` at once, so those are awaited before the cassette resumes (the message
 					// is queued before the response can end). It answers `abort` only once the run is idle, which cannot
 					// happen while the cassette is paused: a STOP is sent, the cassette resumed, and the answer awaited.
@@ -905,17 +937,17 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 						operation,
 						result: result.status,
 						pointReached,
-						proposalDigestMatches: proposal.proposalDigest === recorded.proposalDigest,
+						proposalDigestMatches,
 						at: at as unknown as JsonValueV0,
 					});
 					interventions.push({
 						operation,
 						recordedAt: at,
 						reissuedAt: at,
-						proposalDigestMatches: proposal.proposalDigest === recorded.proposalDigest,
+						proposalDigestMatches,
 						result: result.status === "refused" ? `refused: ${result.reason}` : result.status,
 					});
-					const settled = await session!.waitForSettled(options.timeoutMs);
+					const settled = await settling;
 					driver("settled", { replayOf: entry.step as number, observed: settled });
 					if (!settled) notes.push(`agent_settled was not observed after recorded step ${entry.step}`);
 				}
@@ -974,7 +1006,7 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 	} finally {
 		if (session !== null) await (session as PiSessionAttachmentV0).close().catch(() => {});
 		await server?.close();
-		log.close();
+		await log.close();
 		rmSync(scratchCreated, { recursive: true, force: true });
 	}
 	const missDetails = readEndoCaptureEventsV0(options.out)
@@ -1021,20 +1053,5 @@ export async function replayPiCassetteSessionV0(options: PiCassetteReplayOptions
 }
 
 export function storeTrajectory(root: string, session: string) {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	try {
-		const events: EndoEventV0[] = [];
-		let after = 0;
-		for (;;) {
-			const page = store.page({ afterSequence: after, limit: 10_000 });
-			if (page.events.length === 0) break;
-			events.push(...page.events);
-			after = page.nextAfterSequence;
-		}
-		if (piTrajectoryAttachmentsV0(events, session).length === 0)
-			throw new TypeError(`no Pi attachment recorded ${session} in ${root}`);
-		return projectPiTrajectoryV0(events, { store: root, session });
-	} finally {
-		store.close();
-	}
+	return trajectoryFromStoreV0(root, session, { attachment: "pi.default" });
 }

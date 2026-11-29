@@ -169,7 +169,8 @@ export function projectDshTrajectoryV0(
 				);
 	for (const event of lifecycleEvents) {
 		const payload = isRecord(event.payload) ? event.payload : {};
-		lifecycle.push({ kind: event.kind, recognized: true, facts: payload as { [key: string]: JsonValueV0 } });
+		const { legacyImportBinding: _binding, ...facts } = payload;
+		lifecycle.push({ kind: event.kind, recognized: true, facts: facts as { [key: string]: JsonValueV0 } });
 		switch (event.kind) {
 			case "lifecycle.session-started":
 				if (

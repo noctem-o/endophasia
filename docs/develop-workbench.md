@@ -70,7 +70,7 @@ Threats and how the contract answers each:
 | The read capability is not authority | The page URL capability only **reads**. Commands need a separate **operator grant** that is never in a URL. |
 | Pairing / session fixation | The grant is obtained by typing a one-time pairing code shown **only on the attached process's controlling terminal**; the code is single use, expires in 5 minutes, is rate-limited, and is bound to the Origin and to this launch. A grant is held **in page memory only** (CSP forbids storage), expires with the session, and is revoked on disconnect. |
 | Browser compromise / script confirming its own request | **The browser can request but cannot authorise.** Each command is a *proposal* whose exact digest the operator confirms by typing a phrase on the **controlling terminal** of the attached process (the model of the terminal-governed A/A operator). A page script cannot type there. A later, explicitly weaker "browser-confirmed" mode is out of scope and must be separately designed. |
-| Stale attachment, substitution | Authorisation is bound to the exact payload digest, the session alias, the attachment and the broker's launch id; the existing gate refuses another session, another attachment, a tampered proposal and an expired authorisation (15 minutes maximum; single use). |
+| Stale attachment, substitution | Authorisation binds the exact payload digest, session, attachment, and the live runner's connection instance and verified fingerprint observation. The broker also binds pairing and bounded control grants to that runner; re-identification or replacement requires a fresh terminal pairing. STEER, QUEUE and STOP also bind the observed run, checked at transport. |
 | Replay | Proposal ids are derived from the digest; an authorisation is consumed once; `apply` is idempotent (the existing desk returns the recorded request and sends nothing). |
 | Concurrent or duplicate actions | One command in flight per kind; duplicates return the recorded outcome; a second prompt while a run is open is refused (not queued silently). |
 | Operator disconnect during an action | The action's record chain continues in the attached process regardless of the browser; reconnect shows the recorded state, never "failed" by inference. |
@@ -574,4 +574,3 @@ Measured in headless Chromium on the synthetic fixtures (`tests/endo-studio-dens
 | 1440×900, after | 112 px | 136 px | 765×575; 1112×605 with Context hidden |
 | 1366×768, before | 137 px | 153 px | 722×401 |
 | 1366×768, after | 112 px | 136 px | 722×443; 1051×443 with Context hidden |
-

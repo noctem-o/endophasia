@@ -215,11 +215,11 @@ export function sourceRefusalsV0(findings: readonly VerifyFindingV0[]): string[]
  */
 export async function finishReplayLogV0(
 	server: { close(): Promise<void> },
-	log: { flush(): Promise<void>; close(): void; readonly writeFailures: number },
+	log: { flush(): Promise<void>; close(): void | Promise<void>; readonly writeFailures: number },
 ): Promise<number> {
 	await server.close();
 	await log.flush();
-	log.close();
+	await log.close();
 	return log.writeFailures;
 }
 

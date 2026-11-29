@@ -38,10 +38,12 @@ import { DevelopAutomationStoreV0 } from "../storage/develop-automation.ts";
 import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
 import { DevelopCoordinationReviewsStoreV0 } from "../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { attachEndoEventStoreWriterV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { Browser, findBrowser } from "./cockpit-browser.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { buildCoordinatorStoreV0, cleanCoordinatorFixturesV0 } from "./coordinator-status-fixture.ts";
 import { git, haveGit } from "./git-fixtures.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 
 const executable = findBrowser();
 const requireBrowser = process.env.ENDO_REQUIRE_BROWSER === "1";
@@ -176,6 +178,21 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
 					"ended before confirming exit",
 				);
 				if (!aRevoked.ok) throw new Error(aRevoked.code);
+
+				migrateEndoEventStoreV0(root, true);
+				const writer = attachEndoEventStoreWriterV0(root, "codex.demo");
+				try {
+					writer.store.ingest({
+						...concurrentEvent("codex.demo"),
+						at: new Date(nowMs - 1000).toISOString(),
+						producer: "codex-app-server:codex.demo",
+						coordinates: { sessionId: "endo.session.codex.ended-demo" },
+						payload: { instance: "inst-1" },
+					});
+				} finally {
+					writer.close();
+				}
+				writeFileSync(join(root, "events", "attachments", "codex.rejected"), "");
 
 				const prep = new DevelopAttemptsServiceV0(tasks, new DevelopAttemptsStoreV0(root)).prepare(
 					projectId,
@@ -462,6 +479,19 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
 				await page.click("[data-testid=coordinator-auto-refresh]");
 				expect(await page.text("[data-testid=coordinator-auto-refresh]")).toContain("Auto-refresh: Off");
 				await snap(page, "01-desktop-board-list");
+
+				await page.click("[data-testid=coordinator-view-lanes]");
+				const localActivity = "[data-testid=coordinator-local-activity]";
+				await page.waitFor(`document.querySelector('${localActivity}')`);
+				const activity = await page.text(localActivity);
+				expect(activity).toContain("Stream-local activity in attachment:codex.demo");
+				expect(activity).toContain("store-wide evidence unavailable");
+				const assignment = await page.text(
+					"[data-testid=coordinator-assignment-card][data-assignment-state=revoked]",
+				);
+				expect(assignment).not.toContain("last recorded");
+				expect(assignment).not.toContain("instance superseded");
+				await snap(page, "local-activity");
 
 				// Switch to Attention view
 				await page.click("[data-testid=coordinator-view-attention]");

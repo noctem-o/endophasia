@@ -27,16 +27,18 @@ import { piVersionStandingV0 } from "../adapters/pi/version.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../protocol/develop-tasks.ts";
 import type { EndoHarnessNotificationV0 } from "../protocol/harness.ts";
+import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { endoObserveProtectionV0, endoProtectionAtLeastV0 } from "../runtime/contracts/execution-protection.ts";
 import { ENDO_WORKBENCH_MODES_V0, type EndoWorkbenchModeV0 } from "../runtime/contracts/session-control.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { type EndoControlServerV0, startEndoControlServerV0 } from "./control.ts";
 import { prepareEverydayPiV0 } from "./everyday-pi.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
-import { endoInterventionCaptureSourceV0 } from "./intervention-capture.ts";
 import { attachSummaryV0, ENDO_PROMPT_COST_NOTICE_V0 } from "./loop-hints.ts";
 import { describeProcessCleanupV0, liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
@@ -154,19 +156,73 @@ export async function harnessStatusCommand(argv: readonly string[]): Promise<voi
  */
 export async function harnessOverviewCommand(argv: readonly string[]): Promise<void> {
 	const parsed = parse(argv, "usage: endo harness overview [<root> | --root dir] [--attachment a]");
-	const producer = `pi-lifecycle:${parsed.flags.get("--attachment") ?? "pi.default"}`;
-	const store = createEndoDurableEventStoreV0(parsed.root, { readOnly: true });
-	const events = [];
-	let after = 0;
-	for (;;) {
-		const page = store.page({ afterSequence: after, limit: 10_000 });
-		if (page.events.length === 0) break;
-		events.push(...page.events.filter((event) => event.producer === producer));
-		after = page.nextAfterSequence;
+	const attachment = parsed.flags.get("--attachment") ?? "pi.default";
+	if (!isWellFormedKindV0(attachment)) throw new TypeError("attachment must be a well-formed dotted kind");
+	const producer = `pi-lifecycle:${attachment}`;
+	const format = inspectEndoStoreBarrierV0(parsed.root);
+	if (format.state === "legacy-only" || format.state === "absent" || format.state === "legacy-uninitialised") {
+		const store = createEndoDurableEventStoreV0(parsed.root, { readOnly: true });
+		const events = [];
+		let after = 0;
+		for (;;) {
+			const page = store.page({ afterSequence: after, limit: 10_000 });
+			if (page.events.length === 0) break;
+			events.push(...page.events.filter((event) => event.producer === producer));
+			after = page.nextAfterSequence;
+		}
+		const recovery = store.recovery();
+		store.close();
+		print({ overview: reduceEndoSessionOverviewV0(events), recovery });
+		return;
 	}
-	const recovery = store.recovery();
-	store.close();
-	print({ overview: reduceEndoSessionOverviewV0(events), recovery });
+	const key = `attachment:${attachment}` as const;
+	const read = readEndoEventStoreV0(parsed.root, { priority: ["legacy", key], maxBytes: 16 * 1024 * 1024 });
+	if (!read.evidence) {
+		print({
+			overview: null,
+			unavailable: { reason: read.reason, barrierFinding: read.barrierFinding },
+			coverage: read.coverage,
+		});
+		return;
+	}
+	const route = endoRouteAttemptEvidenceV0(read, attachment);
+	const streams = read.streams.filter(({ standing }) => standing.key === "legacy" || standing.key === key);
+	const proven =
+		route.ok &&
+		read.coverage.verification === "global" &&
+		read.legacySealVerified === true &&
+		route.streams.every(({ standing }) => standing.completeness === "complete");
+	print({
+		...(proven
+			? {
+					overview: reduceEndoSessionOverviewV0(
+						route.streams.flatMap(({ events, evidenceLength }) =>
+							events.slice(0, evidenceLength).filter((event) => event.producer === producer),
+						),
+					),
+				}
+			: {
+					overview: null,
+					unavailable: { reason: "insufficient-verified-lifecycle" },
+					localObservation: {
+						verification: "local",
+						streams: streams.map(({ standing, events, localLength }) => {
+							const observed = events
+								.slice(0, localLength)
+								.filter((event) => event.producer === producer && event.kind.startsWith("lifecycle."));
+							const last = observed.at(-1);
+							return {
+								key: standing.key,
+								observedLifecycleRecords: observed.length,
+								lastObserved: last === undefined ? null : { eventId: last.id, kind: last.kind, at: last.at },
+							};
+						}),
+					},
+				}),
+		recovery: streams.find((stream) => stream.standing.key === "legacy")?.standing.recovery ?? null,
+		eventStreams: streams.map((stream) => stream.standing),
+		coverage: read.coverage,
+	});
 }
 
 /** `harness identify [<root> | --root dir] [selection]` — fingerprint the selected Pi and compare. */
@@ -303,13 +359,16 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 				? {}
 				: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),
 		});
-		const identified = await pi.identify();
-		printNotificationV0(identified.notification);
-		const checked = await pi.checkLocal();
-		if (parsed.flags.has("--prompt")) process.stderr.write(`note: ${ENDO_PROMPT_COST_NOTICE_V0}\n`);
+		let identified!: Awaited<ReturnType<PiAttachmentV0["identify"]>>;
+		let checked!: Awaited<ReturnType<PiAttachmentV0["checkLocal"]>>;
 		let session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>;
 		try {
-			session = await pi.openSession();
+			session = await pi.openSession(undefined, async () => {
+				identified = await pi.identify();
+				printNotificationV0(identified.notification);
+				checked = await pi.checkLocal();
+				if (parsed.flags.has("--prompt")) process.stderr.write(`note: ${ENDO_PROMPT_COST_NOTICE_V0}\n`);
+			});
 		} catch (error) {
 			// A start that failed after launching Pi still reports what it left (Codex, #133), then fails as before.
 			const failed = pi.failedStartCleanup();
@@ -367,12 +426,12 @@ async function attachWithControl(
 	},
 ): Promise<void> {
 	const key = session.owner.digestKey();
-	const desk = new PiInterventionDeskV0(session, key, endoInterventionCaptureSourceV0(parsed.root, key));
+	const desk = new PiInterventionDeskV0(session, key);
 	let server: EndoControlServerV0 | null = null;
 	let workbench: WorkbenchHandleV0 | null = null;
 	let disposition: string | null = null;
 	try {
-		server = await startEndoControlServerV0(parsed.root, desk);
+		server = await startEndoControlServerV0(parsed.root, desk, session.owner.attachment);
 		if (parsed.switches.has("--workbench"))
 			workbench = await (await import("./workbench.ts")).startWorkbenchV0(session, desk, {
 				// The directory Pi was actually started in: one source, the attachment's own.

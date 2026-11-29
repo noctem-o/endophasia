@@ -17,13 +17,13 @@ import {
 	reportEndoExperimentV0,
 	runEndoExperimentV0,
 } from "../cli/experiment.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import { validateEndoExperimentBundleV0 } from "../protocol/evaluation.ts";
 import type { EndoExperimentTrialResultAnyV0 } from "../protocol/experiment-artifacts.ts";
 import { type EndoExperimentSpecV0, endoExperimentSpecProblemV0 } from "../protocol/experiment-spec.ts";
 import { EndoSchemaVersionErrorV0 } from "../protocol/versioned.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { pairwiseRateWithTrialBootstrapV0, spreadV0, wilson95V0 } from "../runtime/contracts/statistics.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { type FakePiInstall, installFakePi } from "./fixtures/fake-pi/install.ts";
 
@@ -305,9 +305,9 @@ describe("endo experiment run / report (fake Pi, fake upstream)", () => {
 		const byCondition = (condition: string) => results(dir).filter((result) => result.condition === condition);
 		expect(byCondition("steer").map((result) => result.status)).toEqual(["completed", "completed"]);
 		const kinds = (result: EndoExperimentTrialResultAnyV0) => {
-			const store = createEndoDurableEventStoreV0(join(dir, result.store), { readOnly: true });
-			const out = store.page({ limit: 10_000 }).events.map((event) => event.kind);
-			store.close();
+			const out = readEndoStoreEventsForAttachmentV0(join(dir, result.store), "pi.default").map(
+				(event) => event.kind,
+			);
 			return out.filter((kind) => kind.startsWith("intervention."));
 		};
 		for (const result of byCondition("steer"))

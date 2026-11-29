@@ -31,6 +31,7 @@ import {
 	type EndoInterventionRefusalReasonV0,
 } from "../../protocol/intervention.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
+import { endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import {
 	ENDO_INTERVENTION_AUTHORIZATION_MAX_AGE_MS_V0,
@@ -49,7 +50,7 @@ import {
 } from "../../runtime/contracts/intervention.ts";
 import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0, type EndoBlobStoreV0 } from "../../storage/blob-store.ts";
-import type { PiSessionAttachmentV0 } from "./attachment.ts";
+import { PiControlTargetChangedErrorV0, type PiSessionAttachmentV0 } from "./attachment.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
 import { PiRpcRefusalV0 } from "./rpc.ts";
 
@@ -231,6 +232,8 @@ export class PiInterventionDeskV0 {
 			message,
 			session: this.currentSession,
 			attachment: this.session.owner.attachment,
+			runner: this.session.controlRunner,
+			runStartId: this.session.runStartId,
 			basis: input.basis ?? { observationId: null, interpretationId: null },
 			nonce: input.nonce ?? sha256HexV0(`${Date.now()}-${Math.random()}`).slice(0, 16),
 		});
@@ -270,6 +273,16 @@ export class PiInterventionDeskV0 {
 	authorize(proposalId: string, provider: EndoInterventionAuthorityProviderV0): EndoInterventionAuthorizationV0 {
 		const found = this.#proposals.get(proposalId);
 		if (found === undefined) throw new TypeError(`no proposal ${proposalId} is recorded in this session`);
+		const reason = !endoSameRunnerAuthorityV0(found.proposal.runner, this.session.controlRunner)
+			? "runner-changed"
+			: found.proposal.runStartId !== this.session.runStartId
+				? "run-changed"
+				: null;
+		if (reason !== null) {
+			const error = new PiControlTargetChangedErrorV0(reason);
+			this.refuse(proposalId, reason, error.message);
+			throw error;
+		}
 		const authorization = endoInterventionAuthorizationV0(
 			found.proposal,
 			provider,
@@ -343,6 +356,8 @@ export class PiInterventionDeskV0 {
 			messageVerified: message.verified,
 			currentSession,
 			currentAttachment: this.session.owner.attachment,
+			currentRunner: this.session.controlRunner,
+			currentRunStartId: this.session.runStartId,
 			capability: this.session.admission(capability),
 			sessionLive: this.session.live,
 			runActive: this.session.runActive,
@@ -373,12 +388,13 @@ export class PiInterventionDeskV0 {
 		};
 		const requestEvent = this.#record("intervention.request", request, [authorization!.eventId]);
 		try {
+			const target = { runner: proposal.runner!, runStartId: proposal.runStartId! };
 			const reply =
 				proposal.operation === "steer"
-					? await this.session.steer(message.text!)
+					? await this.session.steer(message.text!, target)
 					: proposal.operation === "queue"
-						? await this.session.followUp(message.text!)
-						: await this.session.stop();
+						? await this.session.followUp(message.text!, target)
+						: await this.session.stop(target);
 			const disposition = typeof reply === "string" ? reply : null;
 			this.#record(
 				"intervention.accepted",
@@ -387,7 +403,12 @@ export class PiInterventionDeskV0 {
 			);
 			return { status: "accepted", requestId: request.requestId, disposition };
 		} catch (error) {
-			const reason = error instanceof PiRpcRefusalV0 ? "runtime-refused" : "runtime-failed";
+			const reason =
+				error instanceof PiControlTargetChangedErrorV0
+					? error.reason
+					: error instanceof PiRpcRefusalV0
+						? "runtime-refused"
+						: "runtime-failed";
 			const detail = String((error as Error).message ?? error).slice(0, 500);
 			this.#record(
 				"intervention.refused",

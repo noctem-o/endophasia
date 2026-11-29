@@ -14,7 +14,7 @@ import { endoInterventionCaptureSourceV0 } from "../cli/intervention-capture.ts"
 import type { EndoEventV0 } from "../protocol/event.ts";
 import type { JsonValueV0 } from "../protocol/primitives.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { Approval, settle } from "./workbench-fixtures.ts";
 
@@ -126,7 +126,7 @@ async function untilStreaming(session: PiSessionAttachmentV0): Promise<void> {
 }
 
 function events(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 	const all: EndoEventV0[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });
@@ -139,6 +139,28 @@ function events(root: string): EndoEventV0[] {
 }
 
 describe("the broker on the real desk (fake Pi)", () => {
+	it("refuses an approval left open across runtime re-identification", async () => {
+		const t = await ready({ stepMs: 200 });
+		await t.session.prompt("count to forty");
+		await untilStreaming(t.session);
+		const before = t.commands().length;
+		const proposed = await t.call("POST", "intervention/propose", { operation: "stop" }, t.grant);
+		expect(proposed.status).toBe(202);
+		const { proposalId } = proposed.body as { proposalId: string };
+		await t.approval.waitForRequest();
+		const reidentified = await t.session.owner.reidentify();
+		expect(reidentified.fingerprint?.id).not.toBe(t.session.fingerprint.id);
+		expect(t.session.runActive).toBe(true);
+		t.approval.answer("allow");
+		await t.until(
+			"decided",
+			async () => !["awaiting-approval", "dispatching"].includes((await t.view(proposalId)).state),
+		);
+		expect(await t.view(proposalId)).toMatchObject({ state: "refused" });
+		expect(t.commands().slice(before)).not.toContain("abort");
+		expect(events(t.root).filter((event) => event.kind === "intervention.request")).toEqual([]);
+	});
+
 	it("steers an open run: the whole existing chain, bound to the terminal approval, with the text outside the evidence", async () => {
 		const t = await ready();
 		const settled = t.session.waitForSettled(20_000);
@@ -312,8 +334,9 @@ describe("the broker on the real desk (fake Pi)", () => {
 		Object.defineProperty(t.session, "piSessionId", { get: () => "another-session", configurable: true });
 		t.approval.answer("allow");
 		await t.until("refused", async () => (await t.view(id)).state === "refused");
-		expect(await t.view(id)).toMatchObject({ reason: "authorization-for-another-session", approved: true });
+		expect(await t.view(id)).toMatchObject({ reason: "not-authorized", approved: true });
 		expect(t.commands().slice(before)).not.toContain("steer");
+		expect((await t.call("GET", "transcript", null, t.grant)).status).toBe(401);
 	}, 60_000);
 
 	it("keeps working after a mid-session finish: controls stay offered and a waiting request stays waiting", async () => {

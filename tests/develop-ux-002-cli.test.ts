@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { endoHelpV0 } from "../cli/help.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -75,7 +75,7 @@ function everything(dir: string): string {
 	return all;
 }
 function recorded(root: string): string {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 	const events: unknown[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });

@@ -1,20 +1,27 @@
 /** Explicit cold imports only. No DSH home discovery, runtime control or mapping logic lives here. */
 import { accessSync, constants, lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { DshImportStoreV0 } from "../adapters/dsh-native/import.ts";
 import {
 	type DshImportReportV0,
 	findDshSessionFileV0,
 	importDshSessionDirectoryV0,
 } from "../adapters/dsh-native/import.ts";
 import { DSH_NATIVE_LOSS_ACCOUNTING_V0 } from "../adapters/dsh-native/loss.ts";
+import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { endoDigestKeyPathV0, loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../storage/event-store.ts";
-import { assertEndoLegacyStoreWritableV0 } from "../storage/store-format.ts";
-import { acquireEndoLegacyStoreWriterV0 } from "../storage/store-format-write.ts";
+import { endoDshLegacyLineageSignerV0 } from "../storage/dsh-import-lineage.ts";
+import { acquireEndoDshImportLockV0, readEndoDshImportOwnershipV0 } from "../storage/dsh-import-ownership.ts";
+import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { endoEventStreamKeyV0, endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
+import { attachEndoEventStoreWriterV0, prepareEndoEventStoreFormatV0 } from "../storage/store-format-write.ts";
+import { EndoStoreLockedErrorV0 } from "../storage/writer-lock.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
 
-const USAGE = "usage: endo dsh import [<root> | --root dir] <session-directory> (one root only)";
+const USAGE = "usage: endo dsh import [<root> | --root dir] [--attachment id] <session-directory> (one root only)";
 
 /** Resolve existing aliases and extend the nearest existing ancestor for a not-yet-created destination.
  * Use this canonical result for writes too, rather than traversing the original spelling during mkdir. */
@@ -70,15 +77,26 @@ function printable(report: DshImportReportV0): DshImportReportV0 {
 export function dshImportCommand(argv: readonly string[]): void {
 	let taken: ReturnType<typeof takeEndoRootV0>;
 	try {
-		taken = takeEndoRootV0(argv, 1);
-		if (taken.root.startsWith("-") || taken.rest.length !== 1 || !taken.rest[0] || taken.rest[0].startsWith("-"))
-			throw new TypeError(USAGE);
+		taken = takeEndoRootV0(argv, 1, new Set(["--attachment"]));
 	} catch {
 		throw new TypeError(USAGE);
 	}
+	let sourceArgument: string | undefined;
+	let attachment = "dsh.import";
+	for (let index = 0; index < taken.rest.length; index += 1) {
+		const arg = taken.rest[index]!;
+		if (arg === "--attachment") {
+			attachment = taken.rest[++index] ?? "";
+			if (attachment.length === 0 || attachment.startsWith("--")) throw new TypeError("--attachment needs a value");
+		} else if (arg.startsWith("--") || sourceArgument !== undefined) {
+			throw new TypeError(USAGE);
+		} else sourceArgument = arg;
+	}
+	if (taken.root.startsWith("-") || sourceArgument === undefined || sourceArgument.length === 0)
+		throw new TypeError(USAGE);
 	let source: string, root: string, keyPath: string;
 	try {
-		source = realpathSync(taken.rest[0]!);
+		source = realpathSync(sourceArgument);
 		if (!statSync(source).isDirectory()) throw new Error("not a directory");
 		const file = findDshSessionFileV0(source);
 		if (!lstatSync(file.path).isFile()) throw new Error("not a regular log");
@@ -90,12 +108,18 @@ export function dshImportCommand(argv: readonly string[]): void {
 	}
 	try {
 		root = place(taken.root);
-		keyPath = place(endoDigestKeyPathV0());
+		const configuredKey = resolve(endoDigestKeyPathV0());
+		keyPath = place(configuredKey);
 		const events = place(join(root, "events"));
 		const log = place(join(root, "events", "events.log"));
 		for (const target of [root, events, log, keyPath])
 			if (inside(target, source) || inside(source, target)) throw new Error("source overlap");
-		if ([root, events, log].some((target) => inside(keyPath, target))) throw new Error("key in store");
+		if (
+			inside(configuredKey, root) ||
+			inside(configuredKey, resolve(taken.root)) ||
+			[root, events, log].some((target) => inside(keyPath, target))
+		)
+			throw new Error("key in store");
 		try {
 			if (statSync(log).nlink > 1) throw new Error("multiply linked destination");
 		} catch (error) {
@@ -107,27 +131,56 @@ export function dshImportCommand(argv: readonly string[]): void {
 		);
 	}
 
-	assertEndoLegacyStoreWritableV0(root);
-	const legacyPath = join(root, "events", "events.log");
-	const logIdentity = () => {
-		const found = lstatSync(legacyPath, { bigint: true, throwIfNoEntry: false });
-		if (found === undefined) return null;
-		if (!found.isFile() || found.nlink !== 1n)
-			throw new TypeError("DSH destination needs a singly linked regular event log");
-		return [found.dev, found.ino, found.size, found.ctimeNs, found.mtimeNs].join(":");
-	};
-	const before = logIdentity();
-	let reader: EndoDurableEventStoreV0;
+	endoEventStreamKeyV0({ kind: "attachment", attachmentId: attachment });
+	prepareEndoEventStoreFormatV0(root, { onAbsent: "refuse" });
+	const lock = acquireEndoDshImportLockV0(root, attachment);
 	try {
-		reader = createEndoDurableEventStoreV0(root, { readOnly: true });
-	} catch {
-		throw new TypeError("DSH destination could not be opened read-only");
+		announceEndoRootV0(taken);
+		const report = importToRoot(root, source, keyPath, attachment, lock.assertHeld);
+		process.stdout.write(canonicalEndoJsonV0(printable(report)));
+		if (report.status === "refused") process.exitCode = 1;
+	} finally {
+		lock.release();
 	}
-	let writer: EndoDurableEventStoreV0 | undefined;
-	let lock: ReturnType<typeof acquireEndoLegacyStoreWriterV0> | undefined;
+}
+
+function importToRoot(
+	root: string,
+	source: string,
+	keyPath: string,
+	attachment: string,
+	assertImportLock: () => void,
+): DshImportReportV0 {
+	const format = prepareEndoEventStoreFormatV0(root, { onAbsent: "refuse" });
+	const routed = hasEndoStoreSentinelV0(format);
+	const own = { kind: "attachment", attachmentId: attachment } as const;
+	const legacy = { kind: "legacy" } as const;
+	const identity = () =>
+		(routed ? ([legacy, own] as const) : ([legacy] as const))
+			.map((id) => {
+				const found = lstatSync(endoEventStreamPathV0(root, id), { bigint: true, throwIfNoEntry: false });
+				if (found === undefined) return "";
+				if (!found.isFile() || found.nlink !== 1n)
+					throw new TypeError("DSH destination needs singly linked regular event logs");
+				return [found.dev, found.ino, found.size, found.ctimeNs, found.mtimeNs].join(":");
+			})
+			.join("|");
+	const before = identity();
+	const reader = routed ? undefined : createEndoDurableEventStoreV0(root, { readOnly: true });
 	try {
-		if (reader.recovery().truncated || reader.recovery().sealed)
+		if (reader?.recovery().truncated || reader?.recovery().sealed)
 			throw new TypeError("DSH import requires a clean destination event log; no recovery was performed");
+		const combined = createEndoEventStoreV0();
+		const ownership = routed ? readEndoDshImportOwnershipV0(root, attachment) : undefined;
+		for (const event of ownership?.resume ?? []) combined.ingest(event);
+		const pending: { event: EndoEventV0; recording?: EndoEventV0 }[] = [];
+		const store: DshImportStoreV0 = {
+			page: (query) => (reader ?? combined).page(query),
+			ingest: (event, recording) => {
+				pending.push({ event, recording });
+				return event;
+			},
+		};
 		let key: ReturnType<typeof loadOrCreateEndoDigestKeyV0>;
 		try {
 			key = loadOrCreateEndoDigestKeyV0(keyPath, () =>
@@ -136,41 +189,53 @@ export function dshImportCommand(argv: readonly string[]): void {
 		} catch {
 			throw new TypeError("DSH import could not load the private installation digest key");
 		}
-		announceEndoRootV0(taken);
 		let report: DshImportReportV0;
 		try {
-			report = importDshSessionDirectoryV0(
-				source,
-				{
-					page: (query) => (writer ?? reader).page(query),
-					ingest: (value) => {
-						if (writer === undefined) {
-							lock = acquireEndoLegacyStoreWriterV0(root, "dsh.import");
-							if (logIdentity() !== before) throw new TypeError("DSH destination changed since preflight");
-							writer = createEndoDurableEventStoreV0(root, { writerLock: lock });
-						}
-						return writer.ingest(value);
-					},
-				},
-				{ digestKey: key, now: () => new Date().toISOString() },
-			);
+			report = importDshSessionDirectoryV0(source, store, { digestKey: key, now: () => new Date().toISOString() });
 		} catch {
+			throw new TypeError("DSH import could not prepare evidence from the source");
+		}
+		if (report.session !== null && ownership !== undefined) {
+			const owners = [...(ownership.owners.get(report.session) ?? [])].sort();
+			if (owners.length > 1 || owners.some((owner) => owner !== ownership.target))
+				throw new TypeError(`DSH session already belongs to ${owners.join(", ")}; nothing was written`);
+		}
+		if (pending.length === 0) return report;
+		const sign = routed ? endoDshLegacyLineageSignerV0(root, keyPath, key, format.raw, attachment) : undefined;
+		const batch = pending.map(({ event, recording }) => {
+			if (ownership?.ids.has(event.id))
+				throw new TypeError(
+					"DSH import event identity conflicts with existing destination evidence; nothing was written",
+				);
+			const parent = recording === undefined ? undefined : ownership?.legacy.get(recording.id);
+			return parent === undefined || recording === undefined ? event : sign!(event, parent, recording);
+		});
+		const writer = attachEndoEventStoreWriterV0(root, attachment, {
+			onAbsent: "refuse",
+			beforeOpen(mode) {
+				assertImportLock();
+				const current = inspectEndoStoreBarrierV0(root);
+				if (
+					(mode === "attachment") !== routed ||
+					identity() !== before ||
+					(routed && (!hasEndoStoreSentinelV0(current) || current.raw !== format.raw))
+				)
+					throw new TypeError("DSH destination changed since preflight");
+			},
+		});
+		try {
+			for (const event of batch) writer.store.ingest(event);
+		} catch (error) {
+			if (error instanceof EndoStoreLockedErrorV0) throw error;
 			throw new TypeError(
 				"DSH import failed; any partially appended evidence can be retried with the same source and key",
 			);
-		}
-		process.stdout.write(canonicalEndoJsonV0(printable(report)));
-		if (report.status === "refused") process.exitCode = 1;
-	} finally {
-		try {
-			writer?.close();
 		} finally {
-			try {
-				reader.close();
-			} finally {
-				lock?.release();
-			}
+			writer.close();
 		}
+		return report;
+	} finally {
+		reader?.close();
 	}
 }
 

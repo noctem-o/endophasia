@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readEndoCoordinatorStatusV0 } from "../adapters/develop/coordinator-status.ts";
 import { EndoCockpitCoordinatorV0 } from "../cockpit-http/coordinator.ts";
 import { EndoWorkspaceHostV0 } from "../cockpit-http/workspace-host.ts";
-import { validateEndoCoordinatorStatusV0 } from "../protocol/coordinator-status.ts";
+import { validateEndoCoordinatorStatusV0, validateEndoCoordinatorStatusV1 } from "../protocol/coordinator-status.ts";
 import { DevelopAttemptsServiceV0 } from "../runtime/contracts/develop-attempts.ts";
 import { DevelopWorkspaceServiceV0 } from "../runtime/contracts/develop-workspace.ts";
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
@@ -63,6 +63,40 @@ describe.skipIf(!haveGit)("paired Coordinator read", () => {
 		expect(status.sessions).toEqual([]);
 		expect(status.unlistedSessions.unknownRelationship).toBe(1);
 		expect((await get("workspace")).body).toBe(before.body);
+	});
+
+	it("exposes validated v1 coordinator data without revealing command arguments", async () => {
+		const { root, repo, projectId } = await open();
+		const coordinator = new EndoCockpitCoordinatorV0();
+		const result = await coordinator.readV1(root, { id: projectId, path: repo, observedGitRoot: repo }, async () => ({
+			commit: "c".repeat(40),
+			worktree: repo,
+			commonDir: join(repo, ".git"),
+			clean: true,
+		}));
+		expect(result.status).toBe(200);
+		const status = validateEndoCoordinatorStatusV1(result.body);
+		expect(status.scope.requested).toEqual([projectId]);
+		expect(status.eventStreams).toMatchObject([{ key: "legacy", verification: "global" }]);
+		expect(JSON.stringify(status)).not.toContain("fixture-private-arg");
+	});
+
+	it("requires the paired project grant on the v1 route and keeps the original route on v0", async () => {
+		const { get, host, server, base, projectId } = await open();
+		const route = "workspace/coordinator/v1";
+		expect((await send(server, `${base}/${route}`)).status).toBe(401);
+		expect((await get(`${route}?project=other`)).status).toBe(400);
+		const reply = await get(route);
+		expect(reply.status).toBe(200);
+		const status = validateEndoCoordinatorStatusV1(JSON.parse(reply.body));
+		expect(status.scope.requested).toEqual([projectId]);
+		expect(status.eventStreams.map(({ key }) => key)).toEqual(["legacy"]);
+		expect(readCoordinatorStatus(status)?.schemaVersion).toBe("endo.coordinator-status.v1");
+		expect(validateEndoCoordinatorStatusV0(JSON.parse((await get("workspace/coordinator")).body)).schemaVersion).toBe(
+			"endo.coordinator-status.v0",
+		);
+		host.revoke();
+		expect((await get(route)).status).toBe(401);
 	});
 
 	it("refuses data when the grant is lost between the read and the response", async () => {

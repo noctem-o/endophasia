@@ -11,28 +11,89 @@
 
 import { piTrajectoryAttachmentsV0, piTrajectorySessionV0, projectPiTrajectoryV0 } from "../adapters/pi/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
+import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import type { EndoTrajectoryV0 } from "../protocol/trajectory.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { compareEndoTrajectoriesV0 } from "../runtime/contracts/trajectory.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import {
+	type EndoEventStoreReadV0,
+	endoRouteAttemptEvidenceV0,
+	readEndoEventStoreV0,
+} from "../storage/event-store-read.ts";
+import { completeEndoEventStreamsV0, incompleteEndoEventEvidenceV0 } from "./event-evidence.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
 
-/** Every event of the store at `root`, in store order, read through a read-only open. */
-export function readEndoStoreEventsV0(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	try {
-		const events: EndoEventV0[] = [];
-		let after = 0;
-		for (;;) {
-			const page = store.page({ afterSequence: after, limit: 10_000 });
-			if (page.events.length === 0) break;
-			events.push(...page.events);
-			after = page.nextAfterSequence;
-		}
-		return events;
-	} finally {
-		store.close();
+function attachmentProducer(event: EndoEventV0): string | null {
+	const match =
+		/^(?:pi-rpc-adapter|pi-lifecycle|codex-app-server|codex-lifecycle|acp-adapter|acp-lifecycle):(.+)$/.exec(
+			event.producer,
+		);
+	return match?.[1] ?? null;
+}
+
+function eventsForAttachment(
+	root: string,
+	read: EndoEventStoreReadV0,
+	attachment: string,
+	coordinate?: string,
+): EndoEventV0[] {
+	const routed = endoRouteAttemptEvidenceV0(read, attachment);
+	if (!routed.ok) {
+		if (routed.reason === "attachment-not-a-kind") throw new TypeError(`invalid attachment ${attachment}`);
+		throw incompleteEndoEventEvidenceV0(root, read);
 	}
+	if (
+		routed.coverage.verification !== "global" ||
+		routed.streams.some(({ standing }) => standing.completeness !== "complete")
+	)
+		throw incompleteEndoEventEvidenceV0(root, read, routed.streams);
+	const events = routed.streams.flatMap(({ standing, events, evidenceLength }) =>
+		events.slice(0, evidenceLength).filter((event) => {
+			if (coordinate !== undefined && event.coordinates.sessionId !== coordinate) return false;
+			if (standing.key !== "legacy" || (read.evidence && read.format === "legacy-only")) return true;
+			const owner = attachmentProducer(event);
+			return owner === null || owner === attachment;
+		}),
+	);
+	if (new Set(events.map(({ id }) => id)).size !== events.length)
+		throw new TypeError(`duplicate event ids across the legacy and ${attachment} streams in ${root}`);
+	return events;
+}
+
+/** Ordered evidence for one per-run attachment, with the legacy segment before its own stream. */
+export function readEndoStoreEventsForAttachmentV0(
+	root: string,
+	attachment: string,
+	options: { requireExclusiveRun?: boolean } = {},
+): EndoEventV0[] {
+	const read = readEndoEventStoreV0(root);
+	if (options.requireExclusiveRun === true) {
+		const streams = completeEndoEventStreamsV0(root, read);
+		if (streams.some(({ standing }) => standing.key !== "legacy" && standing.key !== `attachment:${attachment}`))
+			throw new TypeError(`unexpected attachment stream in ${root}`);
+		if (
+			read.evidence &&
+			read.format !== "legacy-only" &&
+			streams.some(
+				({ standing, events }) =>
+					standing.key === "legacy" &&
+					events.some((event) => {
+						const owner = attachmentProducer(event);
+						return owner !== null && owner !== attachment;
+					}),
+			)
+		)
+			throw new TypeError(`unexpected attachment in the legacy segment of ${root}`);
+	}
+	return eventsForAttachment(root, read, attachment);
+}
+
+/** Legacy-compatible ordered evidence; ambiguous multi-attachment stores are refused. */
+export function readEndoStoreEventsV0(root: string): EndoEventV0[] {
+	const streams = completeEndoEventStreamsV0(root);
+	if (streams.length !== 1) throw new TypeError(`no single event stream history in ${root}; name an attachment`);
+	const { events, evidenceLength } = streams[0]!;
+	return events.slice(0, evidenceLength);
 }
 
 /** The trajectory of one session of the store at `root`. `label` is what `source.store` records (default: root). */
@@ -41,10 +102,38 @@ export function trajectoryFromStoreV0(
 	session: string,
 	options: { attachment?: string; label?: string } = {},
 ): EndoTrajectoryV0 {
-	const events = readEndoStoreEventsV0(root);
 	const coordinate = piTrajectorySessionV0(session);
-	if (piTrajectoryAttachmentsV0(events, coordinate).length === 0) {
-		const known = [...new Set(events.flatMap((event) => event.coordinates.sessionId ?? []))].sort();
+	let attachment = options.attachment;
+	if (attachment !== undefined && !isWellFormedKindV0(attachment))
+		throw new TypeError(`invalid attachment ${attachment}`);
+	const read = readEndoEventStoreV0(root, attachment === undefined ? {} : { priority: [`attachment:${attachment}`] });
+	if (!read.evidence) throw incompleteEndoEventEvidenceV0(root, read);
+	const discovered = attachment === undefined ? completeEndoEventStreamsV0(root, read) : null;
+	const candidates =
+		discovered === null
+			? []
+			: [
+					...new Set(
+						discovered.flatMap(({ events, evidenceLength }) =>
+							piTrajectoryAttachmentsV0(events.slice(0, evidenceLength), coordinate),
+						),
+					),
+				].sort();
+	if (candidates.length > 1)
+		throw new TypeError(`several attachments recorded ${coordinate} (${candidates.join(", ")}); name one`);
+	attachment ??= candidates[0];
+	const events = attachment === undefined ? [] : eventsForAttachment(root, read, attachment, coordinate);
+	if (
+		attachment === undefined ||
+		(discovered !== null && piTrajectoryAttachmentsV0(events, coordinate).length === 0)
+	) {
+		const known = [
+			...new Set(
+				(discovered ?? []).flatMap(({ events, evidenceLength }) =>
+					events.slice(0, evidenceLength).flatMap((event) => event.coordinates.sessionId ?? []),
+				),
+			),
+		].sort();
 		throw new TypeError(
 			`no Pi attachment recorded ${coordinate} in ${root}; recorded sessions: ${known.length === 0 ? "none" : known.join(", ")}`,
 		);
@@ -52,7 +141,7 @@ export function trajectoryFromStoreV0(
 	return projectPiTrajectoryV0(events, {
 		store: options.label ?? root,
 		session,
-		...(options.attachment === undefined ? {} : { attachment: options.attachment }),
+		attachment,
 	});
 }
 

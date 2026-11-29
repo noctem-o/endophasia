@@ -192,6 +192,7 @@ export const EXECUTION_REFUSALS = [
 	"approval-timed-out",
 	"authorization-expired",
 	"session-ended",
+	"runner-changed",
 	"run-active",
 	"capability-unavailable",
 	"duplicate",

@@ -495,32 +495,78 @@ describe("the receipts store", () => {
 		expect(existsSync(leftover)).toBe(false);
 	});
 
-	it("concurrent writers from several processes each record their own receipt; none is lost or merged", async () => {
-		const root = fresh("store");
-		const go = join(base, `go-${made}`);
-		const receipts = Array.from({ length: 6 }, (_, i) => ({
-			...receiptOf({ execution: { kind: "exited", code: i % 2 } }, A),
-			id: `endo.receipt.${String(i).repeat(32)}`,
-		}));
-		const children = receipts.map((r, i) => {
-			const file = join(base, `receipt-${made}-${i}.json`);
-			writeFileSync(file, JSON.stringify(r));
-			const child = spawn(process.execPath, [WRITER, root, file, go], { stdio: ["ignore", "pipe", "pipe"] });
-			let out = "";
-			child.stdout.on("data", (chunk: Buffer) => {
-				out += chunk.toString();
+	it.each([6, 24, 32, 24, 32, 24, 32])(
+		"records every receipt from %i concurrent writer processes",
+		async (count) => {
+			const root = fresh("store");
+			const go = join(base, `go-${made}`);
+			const receipts = Array.from({ length: count }, (_, i) => ({
+				...receiptOf({ execution: { kind: "exited", code: i % 2 } }, A),
+				id: `endo.receipt.${i.toString(16).padStart(32, "0")}`,
+			}));
+			const children = receipts.map(({ id, ...receipt }, i) => {
+				const file = join(base, `receipt-${made}-${i}.json`);
+				writeFileSync(file, JSON.stringify({ ...receipt, id }));
+				const child = spawn(process.execPath, [WRITER, root, file, go], { stdio: ["ignore", "pipe", "pipe"] });
+				let out = "";
+				let err = "";
+				let ready: (value: boolean) => void = () => {};
+				const started = new Promise<boolean>((resolve) => {
+					ready = resolve;
+				});
+				child.stdout.on("data", (chunk: Buffer) => {
+					out += chunk.toString();
+					if (out.includes("ready\n")) ready(true);
+				});
+				child.stderr.on("data", (chunk: Buffer) => {
+					err += chunk.toString();
+				});
+				child.once("error", (error) => {
+					err += error.message;
+				});
+				const finished = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+					child.once("close", (code, signal) => {
+						ready(false);
+						resolve({ code, signal });
+					});
+				});
+				return { id, child, started, finished, output: () => out.trim().split("\n"), errors: () => err.trim() };
 			});
-			return { child, output: () => out };
-		});
-		while (!children.every((c) => c.output().includes("ready"))) await new Promise((r) => setTimeout(r, 20));
-		writeFileSync(go, "");
-		await Promise.all(children.map((c) => new Promise((r) => c.child.on("close", r))));
-		expect(children.map((c) => c.output().trim().split("\n").at(-1))).toEqual(receipts.map(() => "created"));
-		const read = new DevelopReceiptsStoreV0(root).read(A);
-		if (!read.ok) throw new Error(read.reason);
-		expect(read.problems).toEqual([]);
-		expect(read.receipts.map((r) => r.id).sort()).toEqual(receipts.map((r) => r.id).sort());
-	}, 60_000);
+			try {
+				expect(await Promise.all(children.map(({ started }) => started))).toEqual(receipts.map(() => true));
+				writeFileSync(go, "");
+				const exits = await Promise.all(children.map(({ finished }) => finished));
+				const read = new DevelopReceiptsStoreV0(root).read(A);
+				if (!read.ok) throw new Error(read.reason);
+				expect(read.problems).toEqual([]);
+				const persisted = new Set(read.receipts.map(({ id }) => id));
+				const contended: string[] = [];
+				for (const [index, { id, output, errors }] of children.entries()) {
+					const stderr = errors();
+					expect(stderr).not.toContain("format-barrier-broken");
+					expect(exits[index]?.signal).toBeNull();
+					if (exits[index]?.code === 75) {
+						expect(stderr).toMatch(/^EndoStoreLockedErrorV0: another Endophasia session attachment/);
+						expect(output()).toEqual(["ready"]);
+						expect(persisted.has(id)).toBe(false);
+						contended.push(id);
+					} else {
+						expect(exits[index]?.code, stderr || output().join("\n")).toBe(0);
+						expect(stderr).toBe("");
+						expect(output()).toEqual(["ready", "created"]);
+						expect(persisted.has(id), id).toBe(true);
+					}
+				}
+				expect(contended).toEqual([]);
+				expect(read.receipts).toHaveLength(count);
+				expect([...persisted].sort()).toEqual(receipts.map(({ id }) => id).sort());
+			} finally {
+				for (const { child } of children) if (child.exitCode === null && child.signalCode === null) child.kill();
+				await Promise.all(children.map(({ finished }) => finished));
+			}
+		},
+		60_000,
+	);
 });
 
 // ---- the Git observer, against real repositories ------------------------------------------------------------------------------------

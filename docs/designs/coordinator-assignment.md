@@ -374,6 +374,10 @@ sequenceDiagram
 
 ### 6.4 Concurrent heterogeneous sessions (`EVENT-STORE-CONCURRENT-001`)
 
+**Correction (28 November 2026, E4-A1 / Captain decision D3).** `unattributedWorkbenchSends` cannot "stay exact" while any stream is sealed, torn or otherwise incomplete. The unread suffix of a damaged stream may contain a `workbench.prompt-dispatched` event. Excluding it would rest on a trust claim about the contents of a damaged file (for example "a Codex stream never carries workbench sends"), and a damaged file is exactly the evidence that cannot support such a claim. The count is therefore reported as `exact` or `atLeast` together with the uncertain stream keys. See [the E4 ADR](event-store-concurrent.md).
+
+When discovery or coverage cannot support global verification, the count is unavailable, with no number. The descriptor-pinned reader may mount the small, exact allowlist of format and commitment metadata needed to verify the logs; this is not permission to mount attachment directories, locks, temporary files or discarded data.
+
 **2026-11-28 amendment:** The [accepted storage ADR](event-store-concurrent.md#amendments-to-coordinator-assignment-64) supersedes this section where they differ: the #182-version floor is conditional, the storage layer owns the barrier, a whole-store count over incomplete inputs is only a lower bound, and stream cursors never imply a global order. The design and acceptance criteria below describe the original proposal, not a claim that B–D alone satisfies them.
 
 In baseline `241eadfc4`, `<root>/events/events.log` is protected by `<root>/events/session-attachment.lock` (`adapters/pi/attachment.ts:517-565`): a second live attachment process either fails immediately (`PiStoreLockedErrorV0`) or—if it bypassed the lock—would corrupt a frame and permanently seal `events/events.log` read-only (`storage/event-store.ts:115-119`).

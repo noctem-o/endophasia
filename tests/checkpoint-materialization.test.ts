@@ -32,6 +32,7 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { type EndoKeyedDigestV0, endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import { endoFixtureDigestKeyPathV0, loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import {
 	archiveEndoWorkspaceV0,
 	pinEndoWorkspaceTimesV0,
@@ -243,11 +244,15 @@ describe("verified initial scratch materialization", () => {
 		expect(materializeVerifiedInitialCheckpointV0(changed, out, key, parent).status).toBe("refused");
 		const damaged = next("damaged-source");
 		cpSync(source, damaged, { recursive: true });
-		appendFileSync(join(damaged, "capture", "events", "events.log"), Buffer.from([0x01]));
+		const captureLog = endoEventStreamPathV0(endoCaptureRootV0(damaged), { kind: "legacy" });
+		expect(statSync(captureLog).size).toBeGreaterThan(0);
+		appendFileSync(captureLog, Buffer.from([0x01]));
 		expect(materializeVerifiedInitialCheckpointV0(damaged, out, key, parent).status).toBe("refused");
 		const damagedReplay = next("damaged-replay");
 		cpSync(out, damagedReplay, { recursive: true });
-		appendFileSync(join(damagedReplay, "events", "events.log"), Buffer.from([0x01]));
+		const replayLog = endoEventStreamPathV0(damagedReplay, { kind: "attachment", attachmentId: "pi.default" });
+		expect(statSync(replayLog).size).toBeGreaterThan(0);
+		appendFileSync(replayLog, Buffer.from([0x01]));
 		expect(materializeVerifiedInitialCheckpointV0(source, damagedReplay, key, parent).status).toBe("refused");
 		expect(statSync(parent).mtimeMs).toBe(before);
 		expect(existsSync(join(out, "replay-artifacts", "checkpoint-candidate.json"))).toBe(true);

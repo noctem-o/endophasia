@@ -40,13 +40,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PiAttachmentV0, type PiSessionAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { PI_ADAPTER_VERSION, PI_MAPPING_VERSION, PI_SUITE_VERSION } from "../adapters/pi/version.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { endoHarnessIdentityBasisNameV0 } from "../protocol/harness.ts";
 import type { JsonValueV0 } from "../protocol/primitives.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
 import { loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 
 export const PI_LIFECYCLE_RECORDER_VERSION = "pi-lifecycle-recorder.2";
 
@@ -244,10 +244,9 @@ async function untilStreaming(session: PiSessionAttachmentV0, count: number, tim
 }
 
 function readEvents(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	const events = store.page({ limit: 10_000 }).events.map((event) => JSON.parse(canonicalEndoJsonV0(event)));
-	store.close();
-	return events;
+	return readEndoStoreEventsForAttachmentV0(root, "pi.default")
+		.slice(0, 10_000)
+		.map((event) => JSON.parse(canonicalEndoJsonV0(event)));
 }
 
 function pidAlive(pid: number): boolean {

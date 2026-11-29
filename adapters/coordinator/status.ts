@@ -12,8 +12,10 @@ import {
 	validateEndoCoordinatorCoordinationV0,
 } from "../../protocol/coordinator-coordination.ts";
 import { validateEndoCoordinatorStatusV0 } from "../../protocol/coordinator-status.ts";
+import { isWellFormedKindV0 } from "../../protocol/identity.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
+import { endoDshLegacyLineagePublicKeyV0 } from "../../storage/dsh-import-lineage.ts";
 import { GitRevisionObserverV0 } from "../git/revision-observer.ts";
 import { coordinatorStatusWorkerPathV0 } from "./project-status-worker.ts";
 import { CoordinatorStoreMountErrorV0, pinCoordinatorStoreV0 } from "./status-mounts.ts";
@@ -121,6 +123,24 @@ export async function projectStatusCommandV0(root: string, id: string) {
 		const head = observed.ok && !observed.observation.linked ? observed.observation : null;
 		const snapshot = pinCoordinatorStoreV0(store, id);
 		const mounts = ["--ro-bind", codeRoot, codeRoot, ...snapshot.mounts];
+		const eventFlags = new Set(
+			snapshot.eventFindings.map((finding) => {
+				switch (finding.code) {
+					case "attachments-unavailable":
+						return "unsafe-events";
+					case "attachments-truncated":
+						return "events-truncated";
+					case "legacy-log-unavailable":
+						return "unsafe-legacy";
+					case "attachment-directory-rejected":
+						return isWellFormedKindV0(finding.name) ? `events-rejected:${finding.name}` : "events-rejected";
+					case "discarded-bytes-beside-stream":
+						return `events-discarded:${finding.stream}`;
+					default:
+						throw new TypeError("invalid event pin finding");
+				}
+			}),
+		);
 		let args: string[];
 		try {
 			args = coordinatorBwrapV0(mounts, [
@@ -132,8 +152,11 @@ export async function projectStatusCommandV0(root: string, id: string) {
 				head?.worktree ?? "",
 				head?.commonDir ?? "",
 				head === null ? "" : head.dirty.length === 0 ? "yes" : "no",
+				endoDshLegacyLineagePublicKeyV0(store) ?? "",
 				...(snapshot.coordinationUnsafe ? ["unsafe-coordination"] : []),
 				...(snapshot.reviewsUnsafe ? ["unsafe-reviews"] : []),
+				...(snapshot.eventBarrierUnavailable ? ["unsafe-event-barrier"] : []),
+				...eventFlags,
 			]);
 		} catch (error) {
 			snapshot.close();

@@ -597,10 +597,15 @@ cache, worker or timer.
 | :--- | :--- | :--- |
 | `GET /<cap>/api/v0/snapshot` | `EndoCockpitSnapshotV0` (`readEndoCockpitSnapshotV0`, every attachment found) | `afterSequence`, `limit` |
 | `GET /<cap>/api/v0/timeline` | `EndoCockpitSessionTimelineV0` (`readEndoCockpitTimelineV0`) | `afterSequence`, `limit` |
+| `GET /<cap>/api/v0/streams/<stream>/snapshot` (or `timeline`) | Stream standing, a stream-local window and its next cursor | `limit`; optionally `cursor`, or `session` and optional `firstStorageSequence`, never both cursor and session |
 | `GET /<cap>/api/v0/compare/candidates` | `EndoCockpitCompareCandidatesV0` | optional authenticated `cursor` |
 | `GET /<cap>/api/v0/compare/selected/<source-a>/<selector-a>/<source-b>/<selector-b>` | `EndoCockpitTrajectoryComparisonV0` | none |
 | `GET /<cap>/api/v0/compare/<source-a>/<coordinate-a>/<source-b>/<coordinate-b>` | `EndoCockpitTrajectoryComparisonV0` | none |
 | `GET /<cap>/api/v0/runtime/<attachment>` | `{ identity, capabilities }`, the shape of a snapshot's `runtimes[]` element | none |
+
+A stream handoff accepts a presented session alias. It starts the window at that session's first event in the
+stream's verified prefix, and refuses the read if it cannot locate the session or confirm the requested first
+position. A position alone is not accepted. Continuations remain authenticated and stream-local.
 
 Comparison example (use the capability shown at launch):
 
@@ -620,7 +625,8 @@ fixed sanitized error, without a source message or cause. These refusals carry n
 including validation and canonical serialization, is charged to the existing read budget. Existing routes retain their
 source-condition responses below.
 
-Pagination is the timeline's storage-order cursor: pass `window.nextAfterSequence` as `afterSequence` while `window.hasMore`.
+Legacy pagination uses `window.nextAfterSequence` as `afterSequence` while `window.hasMore`. A named stream uses its
+authenticated `nextCursor` instead.
 Absent, empty, degraded and unopenable sources are `200` observation data (an attachment with no registry is `200` with condition
 `absent`, never `404`). Any other `/api/vN` is `404`: there is no negotiation and no downgrade.
 
@@ -635,7 +641,9 @@ no `%`, no encoded separator, no dot-segment trick and no non-ASCII reaches a ro
 route matching and the reader's attachment predicate refuse the same targets, so no test can tell the layers apart); the first segment must equal the capability
 (constant-time comparison). A wrong capability and an unknown path give the same `404`. The attachment must satisfy the reader's
 own predicate (well-formed kind, presentable, no reserved segment). (6) **Query**: exact names, at most once each, canonical
-non-negative integers (`^(0|[1-9][0-9]{0,15})$`, safe-integer, `limit` 1 to `ENDO_COCKPIT_PAGE_MAX_LIMIT_V0`), at most 96 characters.
+non-negative integers (`^(0|[1-9][0-9]{0,15})$`, safe-integer, `limit` 1 to `ENDO_COCKPIT_PAGE_MAX_LIMIT_V0`) or the route's
+cursor grammar, at most 96 characters. A stream handoff query also allows a validated public session alias and
+allows up to 384 characters in total.
 (7) **Read budget**: a budget of read milliseconds that accrues at a duty cycle (default 0.25, with a 1,000 ms burst) from the
 monotonic clock, lazily (no timer), and is **charged the time each authenticated read actually took**, so it can go negative; while
 it is not positive the next read is `429` with `Retry-After` (the seconds until it recovers, at most 3,600: a budget with a tiny duty can owe far longer, and the answer is then "ask again in an hour", so every client can read the figure as a plain number and hold it in a timer). It is charged by time and not by

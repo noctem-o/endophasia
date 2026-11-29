@@ -81,7 +81,7 @@ import {
 	type EndoDevelopAutomationStoreOptionsV0,
 } from "../../storage/develop-automation.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { readEndoLegacySessionLogV0 } from "../../storage/event-store-read.ts";
+import { endoCountStreamEventsV0, readEndoEventStoreV0 } from "../../storage/event-store-read.ts";
 import { probeLocalEndpointV0 } from "../coordinator/model-pool-probe.ts";
 
 export interface EndoHardwareObserverInputV0 {
@@ -120,7 +120,7 @@ export interface EndoSchedulerProbesV0 {
 	readonly observeLocalTurnLedger?: (args: {
 		readonly root: string;
 		readonly nowMs: number;
-	}) => ReadonlyMap<string, number>;
+	}) => ReadonlyMap<string, number> | null;
 }
 
 /** Deterministic lifecycle hooks for multi-process & crash-boundary tests only. Never set in production. */
@@ -293,25 +293,48 @@ export function passiveHostOsHardwareObserverV0(input: EndoHardwareObserverInput
 /**
  * Default read-only local event-log turn counter (strictly lower bound; NEVER acquires `session-attachment.lock`).
  */
-function defaultObserveLocalTurnLedger(args: {
+export function readEndoLocalTurnLedgerV0(args: {
 	readonly root: string;
 	readonly nowMs: number;
-}): ReadonlyMap<string, number> {
+}): ReadonlyMap<string, number> | null {
 	const counts = new Map<string, number>();
-	const log = readEndoLegacySessionLogV0(args.root, 4 * 1024 * 1024);
-	if (log.state === "unavailable") return counts;
-	for (const ev of log.events) {
-		if (ev.kind === "codex.turn-started") {
-			counts.set("codex-subscription", (counts.get("codex-subscription") ?? 0) + 1);
-		} else if (ev.kind === "agent.turn-started") {
-			const sid = ev.coordinates.sessionId ?? "";
-			const provider = sid.includes(".codex.")
-				? "codex-subscription"
-				: sid.includes(".pi.") || ev.producer.startsWith("pi")
-					? "pi-harness"
-					: "local-session";
-			counts.set(provider, (counts.get(provider) ?? 0) + 1);
-		}
+	let read: ReturnType<typeof readEndoEventStoreV0>;
+	try {
+		read = readEndoEventStoreV0(args.root, { maxBytes: 4 * 1024 * 1024, now: () => args.nowMs });
+	} catch {
+		return null;
+	}
+	if (!read.evidence || read.coverage.verification !== "global") return null;
+	const duplicates = new Set(
+		read.findings.flatMap((finding) =>
+			finding.code === "duplicate-event-id-across-streams" ? [finding.eventId] : [],
+		),
+	);
+	if (
+		read.streams.some(({ events }) =>
+			events.some(
+				(event) =>
+					duplicates.has(event.id) && (event.kind === "codex.turn-started" || event.kind === "agent.turn-started"),
+			),
+		)
+	)
+		return null;
+	for (const provider of ["codex-subscription", "pi-harness", "local-session"]) {
+		const { total } = endoCountStreamEventsV0(read, (event) => {
+			if (event.kind === "codex.turn-started") return provider === "codex-subscription";
+			if (event.kind !== "agent.turn-started") return false;
+			const session = event.coordinates.sessionId ?? "";
+			return (
+				provider ===
+				(session.includes(".codex.")
+					? "codex-subscription"
+					: session.includes(".pi.") || event.producer.startsWith("pi")
+						? "pi-harness"
+						: "local-session")
+			);
+		});
+		if (total.kind === "unavailable") return null;
+		if (total.count > 0) counts.set(provider, total.count);
 	}
 	return counts;
 }
@@ -562,7 +585,7 @@ function buildProviderObservations(args: {
 	readonly staleAfterMs: number;
 	readonly localEndpoints: readonly EndoObservedLocalEndpointV0[];
 	readonly declarations: EndoDevelopResourceDeclarationsFileV0 | null;
-	readonly turnLedger: ReadonlyMap<string, number>;
+	readonly turnLedger: ReadonlyMap<string, number> | null;
 }): { readonly providers: EndoProviderAllowanceObservationV0[]; readonly truncated: boolean } {
 	const byProvider = new Map<string, EndoProviderAllowanceObservationV0>();
 	let truncated = false;
@@ -610,7 +633,7 @@ function buildProviderObservations(args: {
 				: anyFutureApproaching
 					? "approaching-limit"
 					: "unknown";
-			const turns = args.turnLedger.get(providerId);
+			const turns = args.turnLedger?.get(providerId);
 			byProvider.set(providerId, {
 				providerId,
 				surfaceKind: first.surfaceKind,
@@ -634,7 +657,7 @@ function buildProviderObservations(args: {
 	}
 
 	// 2. Local turn-ledger lower bounds for providers without operator declarations (e.g., Codex/Pi turns in local store).
-	for (const [providerId, turns] of [...args.turnLedger.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+	for (const [providerId, turns] of [...(args.turnLedger ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
 		if (byProvider.has(providerId)) continue;
 		if (byProvider.size >= maxNonLocalProviders) {
 			truncated = true;
@@ -1219,7 +1242,7 @@ export async function runEndoSchedulerTickV0(
 		// 3. Operator declarations + local turn ledger lower bounds + provider allowances.
 		const declRead = store.readDeclarations();
 		const declarations = declRead.ok && declRead.exists ? declRead.value : null;
-		const turnLedger = (options.probes?.observeLocalTurnLedger ?? defaultObserveLocalTurnLedger)({
+		const turnLedger = (options.probes?.observeLocalTurnLedger ?? readEndoLocalTurnLedgerV0)({
 			root: options.root,
 			nowMs: observeNowMs,
 		});

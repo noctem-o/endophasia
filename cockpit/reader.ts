@@ -49,7 +49,7 @@ import {
 	openEndoHarnessRegistryV0,
 } from "../storage/harness-registry.ts";
 import { EndoLogUnreadableErrorV0 } from "../storage/log.ts";
-import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
+import { inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import {
 	cockpitAliasesV0,
 	cockpitTokenV0,
@@ -149,7 +149,7 @@ function conditionFor(kind: EndoCockpitSourceErrorKindV0): EndoCockpitSourceCond
 }
 
 const unopenable = (error: unknown): EndoCockpitSourceConditionV0 => conditionFor(categoryOf(error));
-const unreadable = conditionFor;
+export const unreadable = conditionFor;
 
 /**
  * The key a read is made under: a usage error (not a source condition) when it is absent or not a digest key, or not one a
@@ -172,7 +172,7 @@ function requireKey(key: unknown): EndoDigestKeyV0 {
 	return candidate as EndoDigestKeyV0;
 }
 
-function conditionOf(
+export function conditionOf(
 	key: EndoDigestKeyV0,
 	recovery: {
 		truncated: boolean;
@@ -203,7 +203,7 @@ function conditionOf(
 	return { state: records === 0 ? "empty" : "readable", ...NO_DAMAGE };
 }
 
-function checkWindow(options: EndoCockpitEventLogReadOptionsV0): { afterSequence: number; limit: number } {
+export function checkWindow(options: EndoCockpitEventLogReadOptionsV0): { afterSequence: number; limit: number } {
 	const afterSequence = options.afterSequence ?? 0;
 	const limit = options.limit ?? ENDO_COCKPIT_PAGE_DEFAULT_LIMIT_V0;
 	if (!Number.isSafeInteger(afterSequence) || afterSequence < 0)
@@ -221,13 +221,15 @@ function withEventStore<T>(
 	| { source: "absent" }
 	| { source: "unopenable"; condition: EndoCockpitSourceConditionV0 }
 	| { source: "open"; value: T } {
+	const unavailable = { source: "unopenable", condition: unreadable("invalid-store") } as const;
+	const legacy = () => {
+		const { state } = inspectEndoStoreBarrierV0(root);
+		return state === "legacy-only" || state === "legacy-uninitialised" || state === "absent";
+	};
+	if (!legacy()) return unavailable;
 	const found = probe(`${root}/events/events.log`);
-	if (found.kind === "absent") {
-		const format = inspectEndoStoreBarrierV0(root);
-		if (format.state === "format-barrier-broken" || format.state === "initialising" || hasEndoStoreSentinelV0(format))
-			return { source: "unopenable", condition: conditionFor("invalid-store") };
-		return { source: "absent" };
-	}
+	if (!legacy()) return unavailable;
+	if (found.kind === "absent") return { source: "absent" };
 	if (found.kind === "unreadable") return { source: "unopenable", condition: unreadable(found.error) };
 	let store: EndoDurableEventStoreV0;
 	try {
@@ -236,7 +238,8 @@ function withEventStore<T>(
 		return { source: "unopenable", condition: unopenable(error) };
 	}
 	try {
-		return { source: "open", value: use(store) };
+		const value = use(store);
+		return legacy() ? { source: "open", value } : unavailable;
 	} finally {
 		store.close();
 	}

@@ -2,8 +2,8 @@
 
 `adapters/dsh-native/` imports a persisted DeepSeek Harness (DSH) Session, **format 4**, into the Endophasia event store, and projects
 the stored events into the existing `endo.trajectory.v1`. It is the implementation of option B of the
-[conformance study](dsh-native-attachment.md) (§5 to §8). It reads a file; it never drives DSH. Nothing in `protocol/`, `runtime/`,
-`storage/`, `cockpit/`, Studio or the Pi and ACP adapters changed, and no trajectory or event schema is new.
+[conformance study](dsh-native-attachment.md) (§5 to §8). It reads a file; it never drives DSH. The event envelope and trajectory
+schema are unchanged; the storage layer verifies lineage when a migrated import continues in a named stream.
 
 ```ts
 import { importDshSessionDirectoryV0, projectDshTrajectoryV0 } from "./adapters/dsh-native/index.ts";
@@ -28,6 +28,7 @@ The installed `endo` uses this same importer; DSH does not need to be installed:
 endo dsh import /path/to/session-directory
 endo dsh import --root ./recordings /path/to/session-directory
 endo dsh import ./recordings /path/to/session-directory
+endo dsh import --root ./recordings --attachment dsh.research /path/to/session-directory
 endo dsh loss-accounting
 ```
 
@@ -54,14 +55,30 @@ Arguments and source/destination locations are validated before acquiring resour
 the source or destination, unresolved aliases and multiply linked destination logs are refused. Existing destination tails are
 inspected read-only; a torn, sealed or unopenable destination is left untouched, with no automatic recovery. Only the first
 actual append opens a writer. A valid preflight followed by a malformed/unsupported-source refusal can still create the
-installation key, but creates no destination store. A later I/O failure can leave a resumable partial import; retry with the same
+installation key, but creates no event log. A later I/O failure can leave a resumable partial import; retry with the same
 source and key. There is no rollback or new transaction mechanism. Acquired stores are closed on every path.
+
+An E4 store must already be initialised or migrated. The default target is `attachment:dsh.import`; `--attachment` selects
+another stream. Imports into the same store are serialised under one destination lock. Committed event evidence establishes
+which attachment owns each DSH session, even if only the header of a first import committed. An import aimed elsewhere
+names the owning stream and appends nothing. The importer must verify the full destination inventory before admitting
+an import; it refuses if a potentially owning stream cannot be verified. A migrated legacy prefix does not choose an
+attachment until an extension first writes to one. The frozen log is never appended to after migration.
+
+If a continued import derives an interpretation from a row in the sealed legacy prefix, it first checks that the
+recorded parent exactly matches the row mapped from this source (apart from the original import time). The interpretation
+then carries a versioned-signature binding to the exact parent, child, migration sentinel and target attachment. Host
+readers derive the trusted Ed25519 public key from the existing private installation key without creating or modifying
+that key. The descriptor-pinned Coordinator worker receives only the host-derived public verification key, not the
+installation key. Store bytes cannot supply the verifier. Missing or mismatched keys or bindings leave the affected
+lineage unverified; they do not change the standing of healthy siblings. To verify the migrated continuation on another
+host, use the same private installation key as for the import. Non-migrated imports do not need lineage signatures.
 
 DSH bytes, names, permissions and modification/change times are not changed. Filesystem reads may update access times; the CLI
 does not restore them through a metadata write. Import timestamps are separate from source timestamps. Incremental imports
 retain their additional checkpoints and individual import clocks: source evidence and derived layers agree with a one-shot
-import, while the two complete stores need not be byte-identical. Run one writer per store and do not replace source/destination
-aliases concurrently; preflight is not an isolation boundary against hostile concurrent filesystem changes.
+import, while the two complete stores need not be byte-identical. Do not replace source/destination aliases concurrently;
+preflight is not an isolation boundary against out-of-band filesystem changes or pre-E4 binaries that bypass locks.
 
 `loss-accounting` prints `DSH_NATIVE_LOSS_ACCOUNTING_V0` exactly as one canonical-JSON document and exits **0**. It takes no source,
 root or options, needs no key or DSH installation, and creates nothing. It is the **static mapping/fidelity contract**, not a

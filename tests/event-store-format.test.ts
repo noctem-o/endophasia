@@ -1,6 +1,15 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,6 +35,7 @@ import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 const FORMAT = "per-attachment-v1";
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const WORKER = fileURLToPath(new URL("./fixtures/concurrent-event-writer.ts", import.meta.url));
+const FIRST_WRITER = fileURLToPath(new URL("./fixtures/event-store-legacy-first-writer.ts", import.meta.url));
 const roots: string[] = [];
 const workers: {
 	child: ChildProcessWithoutNullStreams;
@@ -48,8 +58,8 @@ function env(root: string) {
 	};
 }
 
-function worker(root: string, mode: string, attachment = "pi.one") {
-	const child = spawn(process.execPath, [WORKER, root, mode, attachment], { env: env(root) });
+function worker(root: string, mode: string, attachment = "pi.one", script = WORKER) {
+	const child = spawn(process.execPath, [script, root, mode, attachment], { env: env(root) });
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
 		child.once("error", reject);
@@ -109,6 +119,109 @@ it("observes two distinct processes on an absent root, waits for one initialiser
 		expect((await item.done).code).toBe(0);
 	}
 	expect(readFileSync(paths.lock)).toEqual(bytes);
+});
+
+it.each(["tasks", "coordination", "write-once", "registry", "capture", "fixture", "legacy-attach"])(
+	"does not let a stale absence authorise the %s first write during initialization",
+	async (operation) => {
+		const root = scratch();
+		const source = scratch();
+		const writer = worker(root, operation, source, FIRST_WRITER);
+		expect(await writer.next()).toBe("observed:absent");
+		const init = worker(root, "init-pause");
+		expect(await init.next()).toBe("held:init");
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		writer.proceed();
+		expect(await writer.next()).toMatch(
+			operation === "legacy-attach"
+				? /^refused:the legacy events\.log is not writable under the per-attachment-v1 format barrier/
+				: /^refused:store initialisation has not completed/,
+		);
+		expect((await writer.done).code).toBe(1);
+		expect(readdirSync(root)).toEqual(["events"]);
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		init.proceed();
+		expect(await init.next()).toBe(`endo: created store ${root} (format: ${FORMAT})`);
+		expect(await init.next()).toBe("held:attachment");
+		init.proceed();
+		expect((await init.done).code).toBe(0);
+		expect(existsSync(endoStoreFormatPathsV0(root).legacy)).toBe(false);
+	},
+);
+
+it.each(["tasks", "coordination", "write-once", "registry", "capture", "fixture"])(
+	"preserves a legitimate legacy pre-session root when the %s bootstrap wins the lock",
+	async (operation) => {
+		const root = scratch();
+		const source = scratch();
+		mkdirSync(join(source, "blobs"));
+		writeFileSync(join(source, "session.events.jsonl"), `${JSON.stringify(concurrentEvent("pi.fixture"))}\n`);
+		for (const file of ["capture.events.jsonl", "evidence.jsonl"]) {
+			writeFileSync(join(source, file), "");
+		}
+		const writer = worker(root, `hold-${operation}`, source, FIRST_WRITER);
+		expect(await writer.next()).toBe("held:bootstrap");
+		expect(detectEndoStoreFormatV0(root).state).toBe("initialising");
+		const init = worker(root, "wait");
+		expect(await init.next()).toBe("waiting:init");
+		writer.proceed();
+		expect(await writer.next()).toBe("written");
+		expect((await writer.done).code).toBe(0);
+		expect(detectEndoStoreFormatV0(root).state).toBe(
+			operation === "fixture" ? "legacy-only" : "legacy-uninitialised",
+		);
+		init.proceed();
+		expect(await init.next()).toBe("held:legacy");
+		init.proceed();
+		expect((await init.done).code).toBe(0);
+		expect(detectEndoStoreFormatV0(root).state).toBe("legacy-only");
+	},
+);
+
+it("waits for another legacy first write instead of refusing when it wins directory admission", async () => {
+	const root = scratch();
+	const first = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await first.next()).toBe("held:bootstrap");
+	const second = worker(root, "follow-tasks", scratch(), FIRST_WRITER);
+	expect(await second.next()).toBe("waiting:bootstrap");
+	first.proceed();
+	expect(await first.next()).toBe("written");
+	expect(await second.next()).toBe("written");
+	expect(await first.done).toMatchObject({ code: 0 });
+	expect(await second.done).toMatchObject({ code: 0 });
+	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
+});
+
+it("refuses a held legacy bootstrap as contention if the admission deadline expires", async () => {
+	const root = scratch();
+	const first = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await first.next()).toBe("held:bootstrap");
+	const second = worker(root, "follow-tasks", scratch(), FIRST_WRITER);
+	expect(await second.next()).toBe("waiting:bootstrap");
+	expect(await second.next()).toMatch(/^refused:another Endophasia session attachment \(legacy bootstrap by pid /);
+	expect(await second.done).toMatchObject({ code: 1 });
+	expect(readdirSync(root)).toEqual(["events"]);
+	first.proceed();
+	expect(await first.next()).toBe("written");
+	expect(await first.done).toMatchObject({ code: 0 });
+});
+
+it("does not report a broken store when a legacy bootstrap appears and cleans up during one scan", async () => {
+	const root = scratch();
+	const reader = worker(root, "overlap-tasks", scratch(), FIRST_WRITER);
+	expect(await reader.next()).toBe("sampled:absent");
+	const writer = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await writer.next()).toBe("held:bootstrap");
+	reader.proceed();
+	expect(await reader.next()).toBe("opening:bootstrap");
+	writer.proceed();
+	expect(await writer.next()).toBe("written");
+	expect(await writer.done).toMatchObject({ code: 0 });
+	expect(readdirSync(root)).toEqual(["develop"]);
+	reader.proceed();
+	expect(await reader.next()).toBe("written");
+	expect(await reader.done).toMatchObject({ code: 0 });
+	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
 });
 
 it("uses the public CLI to inspect, initialise and refuse reinitialisation without touching an ambient default", () => {
@@ -270,7 +383,7 @@ it("seals a present empty legacy log with two hex digests, distinct from a missi
 	expect(readFileSync(paths.witness)).toEqual(readFileSync(paths.lock));
 });
 
-it("does not create an E4 registry before a matching attachment lock is held", () => {
+it("creates an E4 registry only under its numbered records lock", () => {
 	const root = scratch();
 	initEndoEventStoreV0(root);
 	const attachment = "fx.attachment";
@@ -283,22 +396,33 @@ it("does not create an E4 registry before a matching attachment lock is held", (
 	const directory = join(root, "harness", attachment);
 	const unlocked = openEndoHarnessRegistryV0(root, attachment);
 	expect(existsSync(directory)).toBe(false);
-	expect(() => unlocked.append("fingerprint", record)).toThrow(/live attachment lock/);
-	expect(existsSync(directory)).toBe(false);
+	unlocked.append("fingerprint", record);
+	expect(existsSync(join(directory, "records.log"))).toBe(true);
+	expect(readdirSync(directory).some((name) => /^records\.lock\.[1-9]/.test(name))).toBe(true);
 	const writer = attachEndoEventStoreWriterV0(root, attachment);
 	try {
 		expect(writer.mode).toBe("attachment");
 		if (writer.mode !== "attachment") throw new Error("expected attachment writer");
 		const registry = openEndoHarnessRegistryV0(root, attachment, { lock: writer.lock });
-		expect(existsSync(directory)).toBe(false);
-		registry.append("fingerprint", record);
-		expect(registry.last("fingerprint")).toEqual(record);
+		registry.appendIfMissing("fingerprint", record);
+		expect(registry.list("fingerprint")).toEqual([record]);
+		expect(() => unlocked.append("fingerprint", record)).toThrow(/duplicate record id/);
 		expect(existsSync(join(directory, "records.log"))).toBe(true);
 		writer.close();
-		expect(() => registry.append("fingerprint", record)).toThrow(/live attachment lock/);
+		expect(() => registry.appendIfMissing("fingerprint", record)).toThrow(/live attachment lock/);
 	} finally {
 		writer.close();
 	}
+});
+
+it("does not take an earlier lock from inside the synchronous registry mutation", () => {
+	const source = readFileSync(new URL("../storage/harness-registry.ts", import.meta.url), "utf8");
+	const lockedCode = source.slice(source.indexOf("function rewriteRegistry("));
+	expect(lockedCode).toContain(`acquireEndoNumberedLockV0(directory, "records.lock"`);
+	expect(
+		lockedCode.match(/\b(?:acquire\w+Lock\w*|attachEndoEventStoreWriterV0|prepareEndoEventStoreFormatV0)\(/g),
+	).toEqual(["acquireEndoNumberedLockV0("]);
+	expect(lockedCode).not.toMatch(/\b(?:async|await|spawn|execFile|onAcquired)\b/);
 });
 
 it.each(["broken-sentinel", "future-format", "invalid-witness", "streams-alone"])(
@@ -462,39 +586,84 @@ it("refuses an incomplete PID lock with specific manual recovery instructions (R
 	expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
 });
 
-it.each([
-	["mixed", "status"],
-	["mixed", "events"],
-	["broken", "status"],
-	["broken", "events"],
-])("refuses normal legacy output on a %s store for %s (R3 F7)", (state, command) => {
+it("pages only the verified sealed legacy prefix by default on a mixed store", () => {
+	const root = scratch();
+	const sealed = openTestLegacyStoreV0(root);
+	sealed.ingest(concurrentEvent("pi.one"));
+	const last = concurrentEvent("pi.one", 2);
+	sealed.ingest(last);
+	sealed.close();
+	migrateEndoEventStoreV0(root, true);
+	const writer = attachEndoEventStoreWriterV0(root, "pi.two");
+	try {
+		writer.store.ingest(concurrentEvent("pi.two"));
+	} finally {
+		writer.close();
+	}
+	const result = spawnSync(process.execPath, [CLI, "events", "--root", root, "--after", "1"], {
+		env: env(root),
+		encoding: "utf8",
+	});
+	expect(result.status, result.stderr).toBe(0);
+	expect(JSON.parse(result.stdout)).toMatchObject({
+		schemaVersion: "endo.record-page.v0",
+		order: "ascending",
+		events: [{ id: last.id }],
+		nextAfterSequence: 2,
+		standing: { key: "legacy" },
+		coverage: { scope: "selected", verification: "local" },
+	});
+});
+
+it.each(["status", "events"])("refuses normal legacy output on a broken store for %s (R3 F7)", (command) => {
 	const root = scratch();
 	legacy(root);
 	migrateEndoEventStoreV0(root, true);
-	if (state === "broken") rmSync(endoStoreFormatPathsV0(root).lock);
+	rmSync(endoStoreFormatPathsV0(root).lock);
 	const result = spawnSync(process.execPath, [CLI, command, "--root", root], { env: env(root), encoding: "utf8" });
-	expect(result.status, result.stderr).not.toBe(0);
-	expect(result.stdout).toBe("");
-	expect(result.stderr).toMatch(state === "broken" ? /format-barrier-broken/ : /unavailable|per-attachment/);
+	if (command === "status") {
+		expect(result.status, result.stderr).toBe(2);
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			format: "format-barrier-broken",
+			aggregate: "unavailable",
+			events: { length: null, recovery: null },
+			unavailable: { reason: "format-barrier-broken" },
+		});
+	} else {
+		expect(result.status, result.stderr).not.toBe(0);
+		expect(result.stdout).toBe("");
+		expect(result.stderr).toMatch(/format-barrier-broken/);
+	}
 });
 
-it("never mounts a legacy event log from an E4 or broken store as ordinary Coordinator history (R3 F7)", () => {
+it("never mounts sealed legacy history without its format proof or mounts it across a broken barrier (R3 F7)", () => {
 	const root = scratch();
 	legacy(root);
 	mkdirSync(join(root, "develop"));
 	writeFileSync(join(root, "develop", "tasks.json"), "{}");
 	const paths = endoStoreFormatPathsV0(root);
-	const pinnedLog = () => {
+	const pin = () => {
 		const pinned = pinCoordinatorStoreV0(root);
 		try {
-			return pinned.mounts.includes(paths.legacy);
+			return { mounts: pinned.mounts, findings: pinned.eventFindings };
 		} finally {
 			pinned.close();
 		}
 	};
-	expect(pinnedLog()).toBe(true);
+	expect(pin().mounts).toContain(paths.legacy);
 	migrateEndoEventStoreV0(root, true);
-	expect(pinnedLog()).toBe(false);
+	const mixed = pin();
+	expect(mixed.mounts).toEqual(
+		expect.arrayContaining([
+			paths.legacy,
+			paths.lock,
+			paths.witness,
+			join(root, "events", "attachment-commitments", "FORMAT"),
+		]),
+	);
+	expect(mixed.findings).toEqual([]);
 	rmSync(paths.lock);
-	expect(pinnedLog()).toBe(false);
+	const broken = pin();
+	expect(broken.mounts).not.toContain(paths.legacy);
+	expect(broken.findings).toContainEqual({ code: "attachments-unavailable" });
 });

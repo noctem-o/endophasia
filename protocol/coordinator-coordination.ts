@@ -43,6 +43,7 @@ import {
 	type EndoOfflineSessionLivenessStateV0,
 } from "./develop-session-liveness.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0, ENDO_TASK_ID_PATTERN_V0 } from "./develop-tasks.ts";
+import { isWellFormedKindV0 } from "./identity.ts";
 import { EndoInvalidRecordV0, endoFirstUnknownKeyV0 } from "./versioned.ts";
 
 export const ENDO_COORDINATOR_COORDINATION_SCHEMA_V0 = "endo.coordinator-coordination.v0";
@@ -183,6 +184,11 @@ export type EndoSessionInstanceStatusV0 = (typeof ENDO_SESSION_INSTANCE_STATUSES
 export const ENDO_REVIEW_DISCLOSURES_V0 = ["advisory-only-not-host-check", "not-operator-acceptance"] as const;
 export type EndoReviewDisclosureV0 = (typeof ENDO_REVIEW_DISCLOSURES_V0)[number];
 
+export interface EndoCoordinationLocalActivityV0 {
+	stream: `attachment:${string}`;
+	lastObservedAtMs: number;
+}
+
 export interface EndoCoordinationAssignmentViewV0 {
 	assignmentId: string;
 	taskId: string;
@@ -202,6 +208,7 @@ export interface EndoCoordinationAssignmentViewV0 {
 		terminationConfirmed?: false;
 		lastRecordedAtMs?: number | null;
 		instanceStatus?: EndoSessionInstanceStatusV0;
+		localActivity?: EndoCoordinationLocalActivityV0;
 	};
 	workspace: {
 		worktreePath: string;
@@ -444,6 +451,7 @@ export function validateEndoCoordinatorCoordinationV0(value: unknown): EndoCoord
 						"terminationConfirmed",
 						"lastRecordedAtMs",
 						"instanceStatus",
+						"localActivity",
 					]) {
 						if (Object.hasOwn(v.session, opt)) sKeys.push(opt);
 					}
@@ -462,6 +470,25 @@ export function validateEndoCoordinatorCoordinationV0(value: unknown): EndoCoord
 					count(ss.lastRecordedAtMs, "session.lastRecordedAtMs");
 				if (Object.hasOwn(ss, "instanceStatus"))
 					oneOf(ss.instanceStatus, ENDO_SESSION_INSTANCE_STATUSES_V0, "session.instanceStatus");
+				if (Object.hasOwn(ss, "localActivity")) {
+					const activity = closed(ss.localActivity, ["stream", "lastObservedAtMs"], "session.localActivity");
+					const prefix = "attachment:";
+					if (
+						typeof activity.stream !== "string" ||
+						!activity.stream.startsWith(prefix) ||
+						!isWellFormedKindV0(activity.stream.slice(prefix.length))
+					)
+						bad("session.localActivity.stream");
+					count(activity.lastObservedAtMs, "session.localActivity.lastObservedAtMs");
+					if (
+						ss.lastRecordedAtMs !== null ||
+						ss.livenessState !== "unsupported-observation" ||
+						ss.observationMode !== "offline-projection" ||
+						ss.terminationConfirmed !== false ||
+						(ss.instanceStatus !== "undeclared" && ss.instanceStatus !== "unverified")
+					)
+						bad("session.localActivity cannot support a global session claim");
+				}
 			}
 			const w = closed(
 				v.workspace,

@@ -64,6 +64,7 @@ import {
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { writeExactSyncV0 } from "./log.ts";
 import { acquireEndoNumberedLockV0 } from "./numbered-lock.ts";
+import { assertEndoStoreWriteAdmissionV0, withEndoStoreDirectoryAdmissionV0 } from "./store-format-write.ts";
 
 export const ENDO_DEVELOP_DIRECTORY_V0 = "develop";
 const FILE = "tasks.json";
@@ -206,18 +207,15 @@ export class DevelopTasksStoreV0 {
 
 	/** Make the directory (owner-only) and prove it is a plain directory, not a link someone put there. */
 	#ensureDirectory(): boolean {
-		try {
-			const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
-			if (existing === undefined) {
-				// A fresh store root may not exist yet. Its missing parents are made the ordinary way; only `develop/` is held to 0700, and a
-				// link in the way of `develop/` itself is still refused by the lstat above and the check below.
-				mkdirSync(dirname(this.#dir), { recursive: true });
-				mkdirSync(this.#dir, { mode: 0o700 });
+		return withEndoStoreDirectoryAdmissionV0(dirname(this.#dir), () => {
+			try {
+				const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
+				if (existing === undefined) mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+				return lstatSync(this.#dir).isDirectory();
+			} catch {
+				return false;
 			}
-			return lstatSync(this.#dir).isDirectory();
-		} catch {
-			return false;
-		}
+		});
 	}
 
 	#replace(file: EndoDevelopTasksFileV0 | EndoDevelopTasksFileV1): boolean {
@@ -288,6 +286,7 @@ export class DevelopTasksStoreV0 {
 		if (release === "busy") return fail("busy");
 		if (release === "failed") return fail("storage-failed");
 		try {
+			assertEndoStoreWriteAdmissionV0(dirname(this.#dir));
 			this.#sweep();
 			const read = this.read();
 			if (!read.ok) return { ok: false, code: "unreadable", reason: read.reason };

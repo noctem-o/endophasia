@@ -2,7 +2,17 @@
 // command functions directly (no subprocess), captures the single canonical-JSON stdout
 // line, and pins it exactly. Misuse is a TypeError with an operator-readable message;
 // sealed stores, missing files, and invalid records are refused, never repaired.
-import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +22,13 @@ import type { EndoArtifactV0, EndoExperimentRecordV0 } from "../protocol/evoluti
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
+import {
+	attachEndoEventStoreWriterV0,
+	initEndoEventStoreV0,
+	migrateEndoEventStoreV0,
+} from "../storage/store-format-write.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
@@ -48,7 +65,7 @@ function event(id: string, sequence: number): EndoEventV0 {
 		sequence,
 		at: "2026-10-03T09:00:00Z",
 		coordinates: { sessionId: "endo.session.s1", runId: "endo.run.r1" },
-		producer: "endo.tool.observatory",
+		producer: "endo.ingest",
 		derivedFrom: [],
 		payload: { lane: "main" },
 	};
@@ -171,6 +188,7 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 
 	it("ingest appends one event file and prints the stored event canonically", () => {
 		const root = tempDir("endo-cli-ingest-");
+		mkdirSync(join(root, "events"));
 		const dir = tempDir("endo-cli-ingest-files-");
 		const file = writeJson(dir, "one.json", event("endo.event.c1", 1));
 		const out = run(ingestCommand, root, file);
@@ -181,6 +199,7 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 
 	it("ingest refuses a missing file, a non-JSON file, and a duplicate id", () => {
 		const root = tempDir("endo-cli-ingest-bad-");
+		mkdirSync(join(root, "events"));
 		const dir = tempDir("endo-cli-ingest-bad-files-");
 		expect(() => run(ingestCommand, root, join(dir, "absent.json"))).toThrow(/cannot read/);
 		const notJson = join(dir, "not-json.json");
@@ -198,6 +217,127 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 		const dir = tempDir("endo-cli-ingest-sealed-files-");
 		const file = writeJson(dir, "three.json", event("endo.event.c3", 3));
 		expect(() => run(ingestCommand, root, file)).toThrow(/sealed/);
+	});
+
+	it("labels a selected attachment page as local and leaves the legacy cursor independent", () => {
+		const root = tempDir("endo-cli-streams-");
+		seedEvents(root, 1);
+		migrateEndoEventStoreV0(root, true);
+		const dir = tempDir("endo-cli-streams-files-");
+		for (const n of [2, 3]) {
+			const file = writeJson(dir, `${n}.json`, event(`endo.event.c${n}`, n));
+			run(ingestCommand, root, file, "--attachment", "endo.selected");
+		}
+		const page = JSON.parse(run(eventsCommand, root, "--stream", "attachment:endo.selected", "--after", "1"));
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c3"]);
+		expect(page.coverage).toMatchObject({ scope: "selected", verification: "local" });
+		expect(page.next).toMatchObject({ stream: "attachment:endo.selected", afterSequence: 2 });
+		const legacy = JSON.parse(run(eventsCommand, root, "--stream", "legacy"));
+		expect(legacy.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c1"]);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			format: "mixed",
+			eventStreams: [{ key: "legacy" }, { key: "attachment:endo.selected" }],
+		});
+	});
+
+	it("continues default event paging on the sealed legacy stream after migration", () => {
+		const root = tempDir("endo-cli-migrated-events-");
+		seedEvents(root, 2);
+		migrateEndoEventStoreV0(root, true);
+		const dir = tempDir("endo-cli-migrated-event-file-");
+		const file = writeJson(dir, "event.json", { ...event("endo.event.new", 3), producer: "endo.ingest" });
+		run(ingestCommand, root, file);
+		const before = readEventLogBytesV0(root);
+		const page = JSON.parse(run(eventsCommand, root, "--after", "1", "--limit", "1"));
+		const explicit = JSON.parse(run(eventsCommand, root, "--stream", "legacy", "--after", "1", "--limit", "1"));
+		expect(page).toMatchObject({
+			schemaVersion: "endo.record-page.v0",
+			order: "ascending",
+			events: explicit.events,
+			nextAfterSequence: explicit.next.afterSequence,
+			standing: { key: "legacy" },
+		});
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c2"]);
+		expect(page.coverage.verification).toBe("local");
+		expect(JSON.parse(run(eventsCommand, root, "--after", "100"))).toMatchObject({
+			events: [],
+			nextAfterSequence: 100,
+			standing: { key: "legacy" },
+		});
+		expect(readEventLogBytesV0(root)).toEqual(before);
+	});
+
+	it("pages a resumed attachment using sealed legacy lineage as context, without pasting legacy events into the page", () => {
+		const root = tempDir("endo-cli-events-resumed-");
+		const parent = concurrentEvent("pi.default");
+		const legacy = openTestLegacyStoreV0(root);
+		legacy.ingest(parent);
+		legacy.close();
+		migrateEndoEventStoreV0(root, true);
+		const child = { ...concurrentEvent("pi.default", 2), derivedFrom: [parent.id] };
+		const writer = attachEndoEventStoreWriterV0(root, "pi.default");
+		writer.store.ingest(child);
+		writer.close();
+		const page = JSON.parse(run(eventsCommand, root, "--stream", "attachment:pi.default"));
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual([child.id]);
+		expect(page.coverage).toMatchObject({
+			scope: "selected",
+			includedStreams: ["legacy", "attachment:pi.default"],
+			verification: "local",
+		});
+	});
+
+	it.each([
+		"pi-rpc-adapter:pi.other",
+		"pi-lifecycle:pi.other",
+		"codex-app-server:codex.other",
+		"codex-lifecycle:codex.other",
+		"acp-adapter:acp.other",
+		"acp-lifecycle:acp.other",
+		"dsh-native-import.1",
+		"endo.tool.observatory",
+	])("refuses to ingest a record claiming foreign producer %s without poisoning its stream", (producer) => {
+		const root = tempDir("endo-cli-ingest-owner-");
+		const dir = tempDir("endo-cli-ingest-owner-file-");
+		initEndoEventStoreV0(root);
+		const own = writeJson(dir, "own.json", { ...event("endo.event.own", 1), producer: "endo.ingest" });
+		run(ingestCommand, root, own);
+		const before = readEventLogBytesV0(root);
+		const foreign = writeJson(dir, "foreign.json", { ...event("endo.event.foreign", 2), producer });
+		expect(() => run(ingestCommand, root, foreign)).toThrow(/requires producer endo.ingest/);
+		expect(readEventLogBytesV0(root)).toEqual(before);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			eventStreams: [{ key: "attachment:endo.ingest", completeness: "complete", evidenceLength: 1 }],
+		});
+	});
+
+	it.each(["dsh-native", "dsh-checkpoint", "dsh-lifecycle"])(
+		"does not let generic ingest mint ids in the reserved %s namespace",
+		(namespace) => {
+			const root = tempDir("endo-cli-ingest-dsh-id-");
+			const dir = tempDir("endo-cli-ingest-dsh-id-file-");
+			initEndoEventStoreV0(root);
+			const own = writeJson(dir, "own.json", event("endo.event.own", 1));
+			run(ingestCommand, root, own);
+			const before = readEventLogBytesV0(root);
+			const reserved = writeJson(dir, "reserved.json", event(`endo.event.${namespace}.${"1".repeat(48)}`, 2));
+			expect(() => run(ingestCommand, root, reserved)).toThrow(/reserved DSH event id/);
+			expect(readEventLogBytesV0(root)).toEqual(before);
+		},
+	);
+
+	it("refuses absent ingest and defaults an initialized destination to endo.ingest", () => {
+		const root = tempDir("endo-cli-ingest-init-");
+		const dir = tempDir("endo-cli-ingest-init-files-");
+		const file = writeJson(dir, "one.json", event("endo.event.c1", 1));
+		expect(() => run(ingestCommand, root, file)).toThrow(/endo store init/);
+		expect(readdirSync(root)).toEqual([]);
+		initEndoEventStoreV0(root);
+		run(ingestCommand, root, file);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			format: "e4-sentinel-only",
+			eventStreams: [{ key: "attachment:endo.ingest", evidenceLength: 1 }],
+		});
 	});
 
 	it("ledger refuses a root with no ledger and reports the seeded one exactly", () => {

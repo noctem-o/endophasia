@@ -21,10 +21,10 @@ import {
 } from "../cli/initial-child-execution.ts";
 import { readEndoStoreEventsV0 } from "../cli/trajectory.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { archiveEndoWorkspaceV0 } from "../storage/workspace-snapshot.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { verifiedInitialCheckpointFixtureV0 } from "./fixtures/verified-initial-checkpoint.ts";
-import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { isProcessRunningV0 } from "./helpers/process-lifecycle.ts";
 
 let fixture: Awaited<ReturnType<typeof verifiedInitialCheckpointFixtureV0>>;
@@ -38,6 +38,15 @@ afterAll(async () => {
 	fixture?.pi.remove();
 	if (fixture) rmSync(fixture.base, { recursive: true, force: true });
 });
+function expectCreatedStoreWithoutWriter(area: string): void {
+	const events = join(area, "evidence", "events");
+	const sentinel = JSON.parse(readFileSync(join(events, "session-attachment.lock"), "utf8"));
+	expect(sentinel).toMatchObject({ schemaVersion: "endo.store-format.v0", origin: "created" });
+	expect(sentinel).not.toHaveProperty("pid");
+	expect(existsSync(join(events, "attachments", "pi.initial-child", "attachment.lock"))).toBe(false);
+	expect(existsSync(join(area, "evidence", "capture", "capture.lock"))).toBe(false);
+}
+
 const conditions = [
 	{ id: "baseline", description: "off", settings: { thinkingLevel: "off" } },
 	{ id: "alternative", description: "high", settings: { thinkingLevel: "high" } },
@@ -150,8 +159,7 @@ describe("governed initial child execution", () => {
 			const pid = Number(readFileSync(pidFile, "utf8"));
 			expect(isProcessRunningV0(pid)).toBe(false);
 			expect(upstream.requests.length).toBe(count);
-			if ("area" in result)
-				expect(existsSync(join(result.area, "evidence", "events", "session-attachment.lock"))).toBe(false);
+			if ("area" in result) expectCreatedStoreWithoutWriter(result.area);
 		} finally {
 			fixture.pi.setScenario("model-endpoint");
 		}
@@ -180,8 +188,7 @@ describe("governed initial child execution", () => {
 				expect(result.status).toBe("cancelled");
 				const pid = Number(readFileSync(join(dirname(fixture.pi.packageJson), "rpc-pid"), "utf8"));
 				expect(isProcessRunningV0(pid)).toBe(false);
-				if ("area" in result)
-					expect(existsSync(join(result.area, "evidence", "events", "session-attachment.lock"))).toBe(false);
+				if ("area" in result) expectCreatedStoreWithoutWriter(result.area);
 				expect(upstream.requests.length).toBe(count);
 			} finally {
 				abort.abort();
@@ -236,7 +243,7 @@ describe("governed initial child execution", () => {
 				const pid = Number(readFileSync(join(dirname(fixture.pi.packageJson), "rpc-pid"), "utf8"));
 				expect(isProcessRunningV0(pid)).toBe(false);
 				if ("area" in result) {
-					expect(existsSync(join(result.area, "evidence", "events", "session-attachment.lock"))).toBe(false);
+					expectCreatedStoreWithoutWriter(result.area);
 					expect(
 						verifyInitialChildExecutionEvidenceV0(
 							fixture.source,
@@ -462,8 +469,7 @@ describe("governed initial child execution", () => {
 				expect(result.status).toBe("failed");
 				pid = Number(readFileSync(join(dirname(fixture.pi.packageJson), "rpc-pid"), "utf8"));
 				expect(isProcessRunningV0(pid)).toBe(false);
-				if ("area" in result)
-					expect(existsSync(join(result.area, "evidence", "events", "session-attachment.lock"))).toBe(false);
+				if ("area" in result) expectCreatedStoreWithoutWriter(result.area);
 				expect(upstream.requests.length).toBe(count);
 			} finally {
 				if (pid !== undefined) {
@@ -567,7 +573,8 @@ describe("governed initial child execution", () => {
 		const root = join(result.area, "evidence");
 		const events = readEndoStoreEventsV0(root);
 		const last = events.at(-1)!;
-		const store = openTestLegacyStoreV0(root);
+		const writer = attachEndoEventStoreWriterV0(root, "pi.initial-child");
+		const store = writer.store;
 		try {
 			store.ingest({
 				...last,
@@ -577,7 +584,7 @@ describe("governed initial child execution", () => {
 				payload: { bytes: 3 * 1024 * 1024 },
 			});
 		} finally {
-			store.close();
+			writer.close();
 		}
 		expect(
 			verifyInitialChildExecutionEvidenceV0(

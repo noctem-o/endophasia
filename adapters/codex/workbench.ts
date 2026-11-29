@@ -277,6 +277,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly #approvalWindowMs: number;
 	readonly #now: () => number;
 	readonly #pairing: EndoPairingV0;
+	#codeTarget: string | null = null;
+	#pairedTarget: string | null = null;
 	readonly #tasks: EndoWorkspaceRoutesV0 | null;
 	readonly transcript: CodexLiveTranscriptV0;
 	readonly controller: CodexLiveControllerV0;
@@ -453,6 +455,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 	/** Issue a single-use pairing code on the controlling terminal (never carries session control: Codex is Strict-only). */
 	issuePairingCode(): { code: string; expiresAtMs: number } {
+		this.#codeTarget = this.#target();
 		return this.#pairing.issue();
 	}
 
@@ -503,14 +506,25 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return reply(200, this.#status(this.#granted(request.grant)));
 		}
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
+			const current = this.#target();
+			if (this.#codeTarget !== current) return refuse(401, "pairing-refused");
 			const answer = this.#pairing.pair(isRecord(request.body) ? request.body.code : undefined);
 			if (answer.status === 200) {
+				this.#pairedTarget = current;
 				// Re-pairing invalidates the prior grant; cancel any pending approvals from the old grant.
 				this.#abortPageRequests("grant-revoked");
 			}
 			return answer;
 		}
 		// Everything below requires a live pairing grant.
+		if (
+			this.#pairing.granted(request.grant) &&
+			request.method === "POST" &&
+			(a === "prompt" || a === "attempt" || a === "intervention") &&
+			"target" in request &&
+			request.target !== this.#target()
+		)
+			return refuse(409, "stale-target");
 		if (!this.#granted(request.grant)) return refuse(401, "grant-required");
 		const grant = request.grant as string;
 
@@ -986,7 +1000,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	}
 
 	#granted(grant: string | null): boolean {
-		return !this.#disposed && !this.#ended && this.#pairing.granted(grant);
+		if (this.#pairedTarget !== null && this.#pairedTarget !== this.#target()) this.#pairedTarget = null;
+		return !this.#disposed && !this.#ended && this.#pairedTarget !== null && this.#pairing.granted(grant);
 	}
 
 	#sessionId(): string | null {
@@ -1071,6 +1086,19 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		};
 	}
 
+	#target(): string {
+		return createHash("sha256")
+			.update(
+				JSON.stringify([
+					this.launchId,
+					this.#adapter.describe().attachment.attachmentId,
+					this.#adapter.threadId,
+					this.#adapter.instanceId,
+				]),
+			)
+			.digest("hex");
+	}
+
 	#status(paired: boolean): Record<string, unknown> {
 		const cs = this.controller.status();
 		const connected = cs.connection === "connected" && !this.#ended;
@@ -1090,6 +1118,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			run,
 			session: this.#sessionAlias(),
 			attachment: this.#adapter.describe().attachment.attachmentId,
+			target: connected ? this.#target() : null,
 			offers: {
 				prompt: this.#promptOffer(),
 				attempt: {

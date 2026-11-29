@@ -8,7 +8,6 @@
 // each other, which the projection states (`basis.consistency: per-file-snapshot`). Storage reaches no adapter: Git and
 // protected-run re-verification are injected.
 
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type {
 	EndoCandidateIdentityReadingV0,
@@ -17,7 +16,7 @@ import type {
 } from "../protocol/coordinator-coordination.ts";
 import type { EndoCandidateRefV0, EndoRegisteredWorktreeV0 } from "../protocol/develop-coordination.ts";
 import type { EndoReceiptCurrentV0 } from "../protocol/develop-receipts.ts";
-import type { EndoEventV0 } from "../protocol/event.ts";
+import { endoCoordinatorEventProducerAttachmentV0 } from "../runtime/contracts/coordinator-status.ts";
 import {
 	type EndoCoordinationProjectionInputV0,
 	type EndoCoordinationProjectReviewsInputV0,
@@ -34,8 +33,7 @@ import { DevelopCoordinationStoreV0, type EndoCoordinationReadV0 } from "./devel
 import { DevelopCoordinationReviewsStoreV0 } from "./develop-coordination-reviews.ts";
 import { DevelopReceiptsStoreV0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "./event-store.ts";
-import { checkDirectoriesSyncV0 } from "./write-once.ts";
+import { type EndoEventPinFindingV0, endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "./event-store-read.ts";
 
 export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 	root: string;
@@ -54,6 +52,10 @@ export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 	reviews?: "read" | "unreadable";
 	/** An already-read coordination file (a sandbox reads its descriptor-pinned copy through the normal path; tests inject). */
 	coordination?: EndoCoordinationReadV0;
+	/** The descriptor-pinned tree could not represent the store's event discovery. */
+	pinFindings?: readonly EndoEventPinFindingV0[];
+	pinBarrierUnavailable?: boolean;
+	readonly dshLineagePublicKey?: string;
 	budget?: {
 		attemptEntries: number;
 		attemptBytes: number;
@@ -69,95 +71,120 @@ export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 
 function readOfflineSessionActivity(
 	root: string,
-	sessionKeys: ReadonlySet<string>,
-	maxEventsBytes?: number,
+	sessionAttachments: ReadonlyMap<string, ReadonlySet<string>>,
+	options: Parameters<typeof readEndoEventStoreV0>[1],
 ): Map<string, EndoCoordinationSessionActivityInputV0> {
 	const result = new Map<string, EndoCoordinationSessionActivityInputV0>();
-	if (sessionKeys.size === 0) return result;
-	const logPath = join(root, "events", "events.log");
-	if (maxEventsBytes !== undefined && checkDirectoriesSyncV0([join(root, "events")]) !== "ok") {
-		for (const key of sessionKeys) {
-			result.set(key, { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false });
-		}
-		return result;
-	}
-	if (!existsSync(logPath)) {
-		for (const key of sessionKeys) {
-			result.set(key, { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false });
-		}
-		return result;
-	}
-	let store: ReturnType<typeof createEndoDurableEventStoreV0> | undefined;
+	const unavailable = { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false } as const;
+	for (const key of sessionAttachments.keys()) result.set(key, unavailable);
+	if (result.size === 0) return result;
+	let read: ReturnType<typeof readEndoEventStoreV0>;
 	try {
-		store = createEndoDurableEventStoreV0(root, {
-			readOnly: true,
-			...(maxEventsBytes === undefined ? {} : { maxReadBytes: maxEventsBytes }),
-		});
-		// If the durable event log is sealed or truncated, offline session activity is incomplete and MUST NOT
-		// claim `recorded-match` from a prefix (Adversarial Finding #7B).
-		const recovery = store.recovery();
-		if (recovery.sealed || recovery.truncated) {
-			for (const key of sessionKeys) {
-				result.set(key, { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false });
-			}
-			return result;
-		}
-		const events: EndoEventV0[] = [];
-		while (events.length < store.length) {
-			const page = store.page({ afterSequence: events.length, limit: 10_000 });
-			if (page.events.length === 0) break;
-			events.push(...page.events);
-		}
-		const bySessionId = new Map<string, { lastRecordedAtMs: number | null; instanceIds: string[] }>();
-		for (const ev of events) {
-			const sid = ev.coordinates.sessionId;
-			if (sid === undefined) continue;
-			const at = Date.parse(ev.at);
-			const atMs = Number.isFinite(at) && at >= 0 ? Math.trunc(at) : null;
-			const cur = bySessionId.get(sid) ?? { lastRecordedAtMs: null, instanceIds: [] };
-			if (atMs !== null && (cur.lastRecordedAtMs === null || atMs > cur.lastRecordedAtMs)) {
-				cur.lastRecordedAtMs = atMs;
-			}
-			const payload = ev.payload as Record<string, unknown>;
-			// Codex records `payload.instanceId`; Pi lifecycle/attachment events record `payload.instance` (Codex P2 #3).
-			const inst =
-				typeof payload.instanceId === "string" && payload.instanceId.length > 0
-					? payload.instanceId
-					: typeof payload.instance === "string" && payload.instance.length > 0
-						? payload.instance
-						: null;
-			if (inst !== null && !cur.instanceIds.includes(inst)) {
-				cur.instanceIds.push(inst);
-			}
-			bySessionId.set(sid, cur);
-		}
-		for (const key of sessionKeys) {
-			// Session keys have format `<source>:<scope>:<id>` where `<id>` is `endo.session.*` or a native thread/session id.
-			const parts = key.split(":");
-			const nativeId = parts.length >= 3 ? parts.slice(2).join(":") : key;
-			const source = parts[0] ?? "";
-			const candidates = [
-				nativeId,
-				source === "codex-live" ? `endo.session.codex.${nativeId}` : "",
-				source === "pi-live" ? `endo.session.pi.${nativeId}` : "",
-			].filter((x) => x.length > 0);
-			let matched: { lastRecordedAtMs: number | null; instanceIds: string[] } | undefined;
-			for (const c of candidates) {
-				matched = bySessionId.get(c);
-				if (matched !== undefined) break;
-			}
-			result.set(key, {
-				lastRecordedAtMs: matched?.lastRecordedAtMs ?? null,
-				observedInstanceIds: matched?.instanceIds ?? [],
-				eventsAvailable: true,
-			});
-		}
+		read = readEndoEventStoreV0(root, options);
 	} catch {
-		for (const key of sessionKeys) {
-			result.set(key, { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false });
+		return result;
+	}
+	if (!read.evidence) return result;
+	const global = read.coverage.verification === "global";
+
+	type Activity = {
+		lastRecordedAtMs: number | null;
+		instanceIds: Set<string>;
+		legacyOwners: Set<string | undefined>;
+	};
+	const byStream = new Map<(typeof read.streams)[number]["standing"]["key"], Map<string, Activity>>();
+	for (const stream of read.streams) {
+		const { standing } = stream;
+		if (
+			global
+				? standing.completeness !== "complete"
+				: standing.stream.kind !== "attachment" || standing.localCompleteness !== "complete"
+		)
+			continue;
+		const bySession = new Map<string, Activity>();
+		const length = global ? stream.evidenceLength : (standing.watermark?.length ?? 0);
+		for (const event of stream.events.slice(0, length)) {
+			const sid = event.coordinates.sessionId;
+			if (sid === undefined) continue;
+			const at = Date.parse(event.at);
+			const current = bySession.get(sid) ?? {
+				lastRecordedAtMs: null,
+				instanceIds: new Set<string>(),
+				legacyOwners: new Set<string | undefined>(),
+			};
+			if (stream.standing.key === "legacy")
+				current.legacyOwners.add(endoCoordinatorEventProducerAttachmentV0(event.producer));
+			if (Number.isFinite(at) && at >= 0 && (current.lastRecordedAtMs === null || at > current.lastRecordedAtMs))
+				current.lastRecordedAtMs = at;
+			const { payload } = event;
+			if (global && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+				if (typeof payload.instanceId === "string" && payload.instanceId.length > 0)
+					current.instanceIds.add(payload.instanceId);
+				else if (typeof payload.instance === "string" && payload.instance.length > 0)
+					current.instanceIds.add(payload.instance);
+			}
+			bySession.set(sid, current);
 		}
-	} finally {
-		store?.close();
+		byStream.set(standing.key, bySession);
+	}
+	for (const [key, attachments] of sessionAttachments) {
+		if (attachments.size !== 1 && read.format !== "legacy-only") continue;
+		const [source, , ...parts] = key.split(":");
+		const nativeId = parts.length === 0 ? key : parts.join(":");
+		const normalized =
+			source === "codex-live"
+				? `endo.session.codex.${nativeId}`
+				: source === "pi-live"
+					? `endo.session.pi.${nativeId}`
+					: null;
+		const seenIn = (sessions: ReadonlyMap<string, Activity> | undefined) =>
+			sessions?.get(nativeId) ?? (normalized === null ? undefined : sessions?.get(normalized));
+		if (!global) {
+			const attachment = attachments.size === 1 ? attachments.values().next().value : undefined;
+			if (attachment !== undefined) {
+				const stream = `attachment:${attachment}` as const;
+				const lastObservedAtMs = seenIn(byStream.get(stream))?.lastRecordedAtMs;
+				if (lastObservedAtMs !== undefined && lastObservedAtMs !== null)
+					result.set(key, { ...unavailable, localActivity: { stream, lastObservedAtMs } });
+			}
+			continue;
+		}
+		const relevant = new Set<(typeof read.streams)[number]>();
+		let available = true;
+		for (const attachment of attachments) {
+			const route = endoRouteAttemptEvidenceV0(read, attachment);
+			if (
+				!route.ok ||
+				(read.format !== "legacy-only" &&
+					!route.streams.some(({ standing }) => standing.key === `attachment:${attachment}`)) ||
+				route.streams.some(({ standing }) => !byStream.has(standing.key))
+			) {
+				available = false;
+				break;
+			}
+			for (const stream of route.streams) relevant.add(stream);
+		}
+		if (!available || relevant.size === 0) continue;
+		let lastRecordedAtMs: number | null = null;
+		const instanceIds = new Set<string>();
+		for (const stream of relevant) {
+			const seen = seenIn(byStream.get(stream.standing.key));
+			if (seen === undefined) continue;
+			if (
+				read.format !== "legacy-only" &&
+				stream.standing.key === "legacy" &&
+				(read.legacySealVerified !== true ||
+					[...seen.legacyOwners].some((owner) => owner === undefined || !attachments.has(owner)))
+			) {
+				available = false;
+				break;
+			}
+			if (seen.lastRecordedAtMs !== null && (lastRecordedAtMs === null || seen.lastRecordedAtMs > lastRecordedAtMs))
+				lastRecordedAtMs = seen.lastRecordedAtMs;
+			for (const instance of seen.instanceIds) instanceIds.add(instance);
+		}
+		if (available)
+			result.set(key, { lastRecordedAtMs, observedInstanceIds: [...instanceIds], eventsAvailable: true });
 	}
 	return result;
 }
@@ -250,7 +277,7 @@ export async function readEndoCoordinatorCoordinationV0(
 			: { state: "absent" };
 	const identity = new Map<string, EndoCandidateIdentityReadingV0>();
 	const workspaces = new Map<string, EndoReceiptCurrentV0 | null>();
-	const sessionKeys = new Set<string>();
+	const sessionAttachments = new Map<string, Set<string>>();
 	if (coordination.state === "ready") {
 		for (const wt of coordination.file.registeredWorktrees ?? []) {
 			if (!scope.has(wt.projectId)) continue;
@@ -281,11 +308,20 @@ export async function readEndoCoordinatorCoordinationV0(
 		}
 		for (const a of coordination.file.assignments) {
 			if (!scope.has(a.projectId)) continue;
-			if (a.session !== null) sessionKeys.add(a.session.sessionKey);
+			if (a.session !== null) {
+				const attachments = sessionAttachments.get(a.session.sessionKey) ?? new Set<string>();
+				attachments.add(a.session.attachmentId);
+				sessionAttachments.set(a.session.sessionKey, attachments);
+			}
 		}
 	}
 
-	const sessionActivity = readOfflineSessionActivity(root, sessionKeys, budget?.eventsBytes);
+	const sessionActivity = readOfflineSessionActivity(root, sessionAttachments, {
+		maxBytes: budget?.eventsBytes,
+		pinFindings: options.pinFindings,
+		pinBarrierUnavailable: options.pinBarrierUnavailable,
+		dshLineagePublicKey: options.dshLineagePublicKey,
+	});
 	const routes = DevelopAttemptRoutesStoreV0.forRoot(root);
 	const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(root);
 	const developDir = join(root, ENDO_DEVELOP_DIRECTORY_V0);

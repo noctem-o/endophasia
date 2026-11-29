@@ -35,7 +35,7 @@ import { DevelopAttemptsStoreV0 } from "../../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { readEndoLegacySessionLogV0 } from "../../storage/event-store-read.ts";
+import { readEndoEventStoreV0 } from "../../storage/event-store-read.ts";
 import { GitRevisionObserverV0 } from "../git/revision-observer.ts";
 import { gitStateReaderV0 } from "../git/state-observer.ts";
 import { EndoProtectedRefusalV0, inspectProtectedExperimentV0 } from "../sandbox/protected-report.ts";
@@ -405,7 +405,7 @@ export async function readDevelopEvidenceBridgeV0(
 	const observationsStore = new DevelopObservationsStoreV0(options.root);
 
 	const attemptsService = new DevelopAttemptsServiceV0(tasksStore, attemptsStore, {
-		sessionLog: () => readEndoLegacySessionLogV0(options.root),
+		sessionLog: () => readEndoEventStoreV0(options.root),
 	});
 	const got = attemptsService.get(options.attemptId);
 	if (!got.ok) {

@@ -41,7 +41,6 @@ import type { JsonValueV0 } from "../protocol/primitives.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
 import { loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import {
 	PI_CONFORMANCE_DIRECTORY,
 	PI_LIFECYCLE_FIXTURE_DIGEST_KEY,
@@ -155,7 +154,7 @@ export async function recordPiCassetteFixturesV0(options: PiCassetteRecorderOpti
 		}
 		await proxy.flush();
 		proxy.log = null;
-		checksLog.close();
+		await checksLog.close();
 		const reports: JsonValueV0[] = [];
 		for (const scenario of scenarios) {
 			log(`recording ${scenario.name}`);
@@ -203,8 +202,6 @@ export async function recordPiCassetteFixturesV0(options: PiCassetteRecorderOpti
 				files,
 				notes: report.notes,
 			});
-			// The store's own event log is no longer needed once exported.
-			createEndoDurableEventStoreV0(store, { readOnly: true }).close();
 		}
 		const provenance: JsonValueV0 = {
 			schemaVersion: "endo.pi-cassette-fixture.v0",

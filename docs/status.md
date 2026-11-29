@@ -22,6 +22,8 @@ reconciliation from the November 2026 refresh is in [audits/documentation-reconc
 
 ## Current: evidence and limits, row by row
 
+**E4 draft, beyond the pinned tree below:** The per-attachment writer and stream-aware readers are exercised with deterministic tests and simultaneous fake Pi and Codex. Legacy roots remain single-writer until explicitly migrated. Studio Observe and Coordinator can show per-stream standing and disclose uncertain coverage without a merged event order. This does not establish installed-binary conformance, real-model behavior, or operational acceptance. See [E4 results](../research/event-store-concurrent/event-store-concurrent-001/RESULTS.md).
+
 <a id="develop"></a>
 <a id="coordinate"></a>
 

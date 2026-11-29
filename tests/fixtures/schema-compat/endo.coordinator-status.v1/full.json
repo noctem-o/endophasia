@@ -1,0 +1,190 @@
+{
+	"attention": [
+		{
+			"kind": "source-unavailable",
+			"subject": null,
+			"text": "The attempt directory is absent: attempt records, their checks and links are unknown, not assumed absent."
+		}
+	],
+	"authority": {
+		"decisionAuthority": "operator-only",
+		"grants": "none",
+		"kind": "read-only-projection",
+		"notes": [
+			"Reading this status writes nothing, moves no task, sends no prompt, launches no agent and changes no approval.",
+			"Task status is the operator's own record; an agent finishing or a run ending never moves a task.",
+			"DEVELOP records and the event log are unsigned local files writable by any same-uid process.",
+			"Attention items are advisory triage, not acceptance and not an authoritative verification PASS."
+		],
+		"writes": "none"
+	},
+	"eventStreams": [
+		{
+			"completeness": "complete",
+			"findings": [],
+			"freshness": {
+				"eventsDatedAfterRead": 0,
+				"newestEventAtMs": 1795827600000,
+				"readAtMs": 1795827660000
+			},
+			"key": "attachment:pi.one",
+			"localCompleteness": "complete",
+			"reason": null,
+			"recovery": {
+				"corruptAt": null,
+				"discarded": null,
+				"readOnly": true,
+				"recovered": false,
+				"sealed": false,
+				"tail": null,
+				"truncated": false
+			},
+			"stream": {
+				"attachmentId": "pi.one",
+				"kind": "attachment"
+			},
+			"verification": "global",
+			"watermark": {
+				"bytesObserved": 453,
+				"lastEventId": "endo.event.fixture.pi.one.n1",
+				"length": 1,
+				"prefixSha256": "189f573448f9ba1fe690ce105658b14d5ecb318fa0a8e719dfb90d6e8ecfae8c"
+			}
+		}
+	],
+	"findings": [
+		{
+			"code": "attempt-records-missing",
+			"severity": "unavailable",
+			"subject": null,
+			"text": "The attempt directory is absent: attempt records, their checks and links are unknown, not assumed absent."
+		}
+	],
+	"notEstablished": [
+		"That a session is alive now: there is no read-only liveness probe, so an attached session that has said nothing for longer than the staleness window reads as last-observed.",
+		"Which task an unlinked session worked on: relationships are taken only from explicit records, never from names, prompt text or timestamps.",
+		"That an agent's reported result is true, or that a passing check satisfies a task's acceptance criteria.",
+		"Who or what wrote any changed byte in a working tree.",
+		"Verification of completed tasks: their receipts are not re-read by this status.",
+		"Protection against a same-uid process editing the records this status reads."
+	],
+	"projects": [],
+	"readAtMs": 1795827660000,
+	"schemaVersion": "endo.coordinator-status.v1",
+	"scope": {
+		"projects": [],
+		"requested": null,
+		"unknown": []
+	},
+	"sessions": [
+		{
+			"activity": [
+				{
+					"atMs": 1795827600000,
+					"basis": "controller-observed",
+					"eventId": "endo.event.fixture.pi.one.n1",
+					"kind": "harness.attached"
+				}
+			],
+			"association": "unknown",
+			"counts": {
+				"agentReported": 0,
+				"anomalies": 0,
+				"controllerObserved": 1,
+				"events": 1,
+				"unclassified": 0
+			},
+			"eventStanding": {
+				"completeness": "complete",
+				"discoveryIncomplete": false,
+				"found": [
+					"attachment:pi.one"
+				],
+				"uncertain": []
+			},
+			"firstEventAtMs": 1795827600000,
+			"freshness": {
+				"ageMs": 60000,
+				"observedAtMs": 1795827600000,
+				"reason": null,
+				"state": "fresh"
+			},
+			"lastEventAtMs": 1795827600000,
+			"lastRun": null,
+			"links": [],
+			"moreActivity": 0,
+			"observation": "last-observed",
+			"openRun": null,
+			"recordedState": "not-observed",
+			"runtime": null,
+			"runtimeSessionId": null,
+			"sessionId": "endo.session.pi.one",
+			"stateBasis": "unclassified"
+		}
+	],
+	"sources": {
+		"attempts": {
+			"detail": "no attempt directory",
+			"freshness": {
+				"ageMs": null,
+				"observedAtMs": null,
+				"reason": "the attempt directory is absent",
+				"state": "unavailable"
+			},
+			"state": "missing"
+		},
+		"events": {
+			"completeness": "complete",
+			"count": {
+				"count": 1,
+				"kind": "exact",
+				"streams": [
+					"attachment:pi.one"
+				]
+			},
+			"coverage": {
+				"commitmentInventory": "verified",
+				"discoveryComplete": true,
+				"includedStreams": [
+					"attachment:pi.one"
+				],
+				"scope": "store",
+				"skippedAttachmentNames": [],
+				"truncated": {
+					"attachments": false,
+					"bytes": false
+				},
+				"verification": "global"
+			},
+			"detail": "1 event(s)",
+			"discoveryComplete": true,
+			"findings": [],
+			"freshness": {
+				"ageMs": 0,
+				"observedAtMs": 1795827660000,
+				"reason": null,
+				"state": "fresh"
+			},
+			"state": "ready",
+			"streams": [
+				"attachment:pi.one"
+			]
+		},
+		"tasks": {
+			"detail": "no task file: no project is registered",
+			"freshness": {
+				"ageMs": null,
+				"observedAtMs": null,
+				"reason": "the task file is absent",
+				"state": "unavailable"
+			},
+			"state": "missing"
+		}
+	},
+	"staleAfterMs": 600000,
+	"unlistedSessions": {
+		"outOfScope": 0,
+		"unknownActive": 0,
+		"unknownRelationship": 0
+	}
+}

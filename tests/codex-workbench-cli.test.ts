@@ -4,11 +4,12 @@
 // the process shuts down cleanly releasing the event-store writer lock.
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -76,6 +77,58 @@ afterEach(async () => {
 const sq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal workbench (PTY)", () => {
+	it.each(["session", "workbench"])("refuses %s on a busy legacy root before the offline check", async (mode) => {
+		const root = temp("endo-codex-pty-legacy-store-");
+		const cwd = temp("endo-codex-pty-legacy-cwd-");
+		const wireLog = join(cwd, "wire.json");
+		const records = join(root, "harness", "codex.default", "records.log");
+		mkdirSync(join(root, "events"));
+		const writer = attachEndoEventStoreWriterV0(root, "pi.test");
+		const common = ["--root", sq(root), "--cwd", sq(cwd), "--executable", sq(FAKE_CODEX)];
+		const cli = [sq(process.execPath), sq(CLI), "codex"];
+		const env = { ...process.env, FAKE_CODEX_SCENARIO: "default", FAKE_CODEX_LOG_FILE: wireLog };
+		try {
+			expect(writer.mode).toBe("legacy");
+			const args = ["session", ...(mode === "workbench" ? ["--workbench"] : []), ...common];
+			const term = new Pty([...cli, ...args].join(" "), env);
+			expect(await term.exit).toBe(1);
+			expect(term.output).toMatch(/Concurrent sessions need per-attachment-v1.*endo store migrate/);
+			expect(existsSync(records)).toBe(false);
+			expect(existsSync(wireLog)).toBe(false);
+
+			const standalone = new Pty([...cli, "check", ...common].join(" "), env);
+			expect(await standalone.exit).toBe(0);
+			expect(existsSync(records)).toBe(true);
+			expect(existsSync(wireLog)).toBe(true);
+		} finally {
+			writer.close();
+		}
+	});
+
+	it.each(["session", "workbench"])("releases the E4 %s writer if the offline policy check fails", async (mode) => {
+		const root = temp("endo-codex-pty-rejected-store-");
+		const cwd = temp("endo-codex-pty-rejected-cwd-");
+		const cmd = [
+			sq(process.execPath),
+			sq(CLI),
+			"codex",
+			"session",
+			...(mode === "workbench" ? ["--workbench"] : []),
+			"--root",
+			sq(root),
+			"--cwd",
+			sq(cwd),
+			"--executable",
+			sq(FAKE_CODEX),
+		].join(" ");
+		const term = new Pty(cmd, { ...process.env, FAKE_CODEX_SCENARIO: "permissive-approval-never" });
+		expect(await term.exit).toBe(1);
+		expect(term.output).toContain('Codex offline policy check failed: effective approvalPolicy is "never"');
+		expect(existsSync(join(root, "harness", "codex.default", "records.log"))).toBe(true);
+		expect(existsSync(join(root, "events", "session-attachment.lock"))).toBe(true);
+		expect(existsSync(join(root, "events", "attachments", "codex.default", "attachment.lock"))).toBe(false);
+	});
+
 	it("serves Codex workbench over loopback, enforces terminal phrase approval and terminal-only native approval, and exits cleanly", async () => {
 		const root = temp("endo-codex-pty-store-");
 		const cwd = temp("endo-codex-pty-cwd-");
@@ -175,6 +228,8 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		await term.waitFor(/Closed Codex workbench/);
 		const code = await term.exit;
 		expect(code).toBe(0);
+		expect(existsSync(join(root, "events", "session-attachment.lock"))).toBe(true);
+		expect(existsSync(join(root, "events", "attachments", "codex.default", "attachment.lock"))).toBe(false);
 	}, 60_000);
 
 	it("preempts a waiting native-approval> prompt when the paired page requests STOP on the active turn", async () => {

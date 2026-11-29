@@ -65,6 +65,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { ENDO_DEVELOP_WORKSPACE_ABSENT_V1 } from "../../protocol/develop-tasks.ts";
 import type { EndoEventV0 } from "../../protocol/event.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
+import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import {
 	ENDO_WORKBENCH_DISPOSITIONS_V0,
 	ENDO_WORKBENCH_MAX_PROMPT_BYTES_V0,
@@ -100,6 +101,7 @@ import {
 	endoProjectRouteV0,
 } from "../../runtime/contracts/workspace-routes.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
+import { PiControlTargetChangedErrorV0, type PiControlTargetV0 } from "./attachment.ts";
 import { PiDevelopAdapterV0 } from "./develop-adapter.ts";
 import { LIVE_TRANSCRIPT_SCHEMA_V3, LiveTranscriptV0 } from "./live-transcript.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
@@ -125,11 +127,13 @@ export interface WorkbenchSessionV0 {
 	readonly piSessionId: string | null;
 	readonly fingerprint?: import("../../protocol/harness.ts").EndoHarnessFingerprintRecordV0;
 	readonly capabilityState?: import("../../protocol/harness.ts").EndoCapabilityStateV0;
+	readonly controlRunner: EndoRunnerAuthorityV0 | null;
+	readonly runStartId: string | null;
 	/** The Pi process is running and can receive a command. */
 	readonly live: boolean;
 	/** A run is open, by the live lifecycle. */
 	readonly runActive: boolean;
-	prompt(message: string): Promise<string>;
+	prompt(message: string, target?: PiControlTargetV0): Promise<string>;
 	recordWorkbench(
 		kind: EndoWorkbenchKindV0,
 		payload: Record<string, JsonValueV0>,
@@ -302,8 +306,7 @@ interface Proposal {
 	/** Canonical session coordinate (`piEndoSessionIdV0(piId)`) bound at proposal open for adapter admission checks. */
 	canonicalSession: string;
 	attachment: string;
-	/** The adapter connection instance when this proposal was opened; a reconnect rotates it and invalidates the proposal. */
-	instanceId: string;
+	runner: EndoRunnerAuthorityV0;
 	/** The page grant it was requested under, or null when the operator requested it on the attached terminal itself. */
 	grant: string | null;
 	/** The work attempt whose brief this is, as checked when it was requested; null for a typed prompt. */
@@ -352,6 +355,9 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly #now: () => number;
 	/** The page's pairing (runtime/contracts/workbench-pairing.ts): one code at a time from the terminal, one grant at a time for the page. */
 	readonly #pairing: EndoPairingV0;
+	#codeTarget: string | null = null;
+	#pairedTarget: string | null = null;
+	readonly #interventionReceipts = new Map<string, string>();
 	/** Bounded session authority: the mode, the observed execution boundary and the one grant (runtime/contracts/session-control.ts). */
 	readonly #control: EndoSessionControlV0;
 	/** Requests by the page's replay nonce: a repeated one returns the request already made and does nothing else. */
@@ -413,6 +419,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					launchId: this.launchId,
 					session: id === null ? null : `endo.session.pi.${id}`,
 					attachment: options.attachment,
+					runner: this.#runner(),
 					workspaceRoot: control?.workspaceRoot ?? "",
 				};
 			},
@@ -454,7 +461,11 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 						now: this.#now,
 						approvalWindowMs: this.#o.approvalWindowMs,
 						granted: (grant) => this.#granted(grant),
-						sessionControl: this.#control,
+						sessionControl: {
+							covers: (grant, operation) => this.#granted(grant) && this.#control.covers(grant, operation),
+							authorize: (grant, operation) =>
+								this.#granted(grant) ? this.#control.authorize(grant, operation) : null,
+						},
 						closed: () => this.#disposed || this.#ended,
 						unsafe: (message) => UNSAFE_PROMPT_CHARS.test(message),
 						watermark: () => this.transcript.watermark,
@@ -527,6 +538,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		refused: string | null;
 	} {
 		const issued = this.#pairing.issue();
+		this.#codeTarget = this.#target();
 		if (options.control !== true) {
 			this.#control.disarm();
 			return { ...issued, control: null, refused: null };
@@ -557,6 +569,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				session: grant.session,
 				attachment: grant.attachment,
 				launchId: grant.launchId,
+				runner: grant.runner,
 				mode: grant.mode,
 				operations: [...grant.operations],
 				// A path is the operator's own; the record carries its keyed digest, as it does for every text.
@@ -574,10 +587,25 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	}
 
 	#granted(grant: string | null): boolean {
-		return this.#pairing.granted(grant);
+		if (this.#pairedTarget !== null && this.#pairedTarget !== this.#target()) {
+			this.#pairedTarget = null;
+			this.#control.current();
+		}
+		return this.#pairedTarget !== null && this.#pairing.granted(grant);
 	}
 
 	// --- status --------------------------------------------------------------------------------------------------------------
+
+	#runner(): EndoRunnerAuthorityV0 | null {
+		const runner = this.#o.session.controlRunner;
+		return runner?.instanceId === this.adapter.instanceId ? runner : null;
+	}
+
+	#target(): string {
+		return createHash("sha256")
+			.update(JSON.stringify([this.launchId, this.#o.attachment, this.#o.session.piSessionId, this.#runner()]))
+			.digest("hex");
+	}
 
 	/**
 	 * `paired`: the request carried the grant. Status needs no grant, so what it says of the prompt in flight is only its state: which work
@@ -600,6 +628,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			run: connected ? (session.runActive ? "active" : "idle") : "unknown",
 			session: sessionId === null ? null : (this.#o.aliasOf?.(sessionId) ?? sessionId),
 			attachment: this.#o.attachment,
+			target: connected ? this.#target() : null,
 			offers: {
 				prompt,
 				attempt: this.#attemptOffer(prompt),
@@ -613,7 +642,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					]),
 				),
 			},
-			paired: this.#pairing.paired(),
+			paired: this.#pairing.paired() && this.#pairedTarget === this.#target(),
 			mode: control.mode,
 			protection: control.protection,
 			// That a control-carrying code is waiting on the terminal is said only to a paired page: it is of no use to anyone else.
@@ -642,9 +671,15 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	/** Whether a new prompt can be proposed now, and if not, why (fixed sentences). */
 	#promptOffer(): { offered: boolean; reason: string | null } {
 		const session = this.#o.session;
-		if (this.#disposed || this.#ended || !session.live || session.piSessionId === null)
+		if (this.#disposed || this.#ended || !session.live || session.piSessionId === null || this.#runner() === null)
 			return { offered: false, reason: "The session has no admitted connection now." };
 		if (this.#closing) return { offered: false, reason: "The session is closing." };
+		if (this.#interventions?.awaitingApproval())
+			return {
+				offered: false,
+				reason:
+					"An intervention is waiting for approval in the terminal. Press Enter there to decline it, or withdraw it on this page.",
+			};
 		if (session.runActive)
 			return {
 				offered: false,
@@ -656,12 +691,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			(this.#command.view.state === "awaiting-approval" || this.#command.view.state === "dispatching")
 		)
 			return { offered: false, reason: "Another prompt is waiting for approval or being sent." };
-		if (this.#interventions?.awaitingApproval())
-			return {
-				offered: false,
-				reason:
-					"An intervention is waiting for approval in the terminal. Press Enter there to decline it, or withdraw it on this page.",
-			};
 		return { offered: true, reason: null };
 	}
 
@@ -677,6 +706,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.adapter.markDisconnected("The Pi workbench session ended.");
 		this.#control.runtimeLost();
 		this.#pairing.clear();
+		this.#interventionReceipts.clear();
 		this.#command?.abort.abort();
 		this.#interventions?.beginClose();
 		this.transcript.clear();
@@ -703,14 +733,45 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")
 			return reply(200, this.#status(this.#granted(request.grant), request.grant));
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
+			const current = this.#target();
+			if (this.#codeTarget !== current || this.#runner() === null) return refuse(401, "pairing-refused");
 			const answer = this.#pairing.pair(isRecord(request.body) ? request.body.code : undefined);
 			// A new pairing replaces the page: the grant the old one held ends, and a new one is issued only if THIS code was armed on the
 			// terminal. The answer is the same either way: what the page holds is told by the status, never by the pairing.
-			if (answer.status === 200) this.#control.paired((answer.body as { grant: string }).grant);
+			if (answer.status === 200) {
+				this.#pairedTarget = current;
+				this.#interventionReceipts.clear();
+				this.#control.paired((answer.body as { grant: string }).grant);
+			}
 			return answer;
 		}
 		// Everything below needs the grant.
-		if (!this.#granted(request.grant)) return refuse(401, "grant-required");
+		const paired = this.#granted(request.grant);
+		if (
+			this.#pairing.granted(request.grant) &&
+			request.method === "POST" &&
+			(a === "prompt" || a === "attempt" || a === "intervention") &&
+			"target" in request &&
+			request.target !== this.#target()
+		)
+			return refuse(409, "stale-target");
+		if (!paired) {
+			if (
+				request.method === "GET" &&
+				request.query === "" &&
+				more.length === 0 &&
+				b !== undefined &&
+				this.#pairing.granted(request.grant)
+			) {
+				if (a === "prompt" && this.#command?.view.proposalId === b && this.#command.grant === request.grant)
+					return reply(200, this.#command.view);
+				if (a === "intervention" && this.#interventionReceipts.get(b) === request.grant) {
+					const view = this.#interventions?.viewOf(b);
+					if (view != null) return reply(200, view);
+				}
+			}
+			return refuse(401, "grant-required");
+		}
 		if (a === "transcript" && b === undefined && request.method === "GET") {
 			const match = /^after=(0|[1-9][0-9]{0,15})$/.exec(request.query);
 			if (request.query !== "" && match === null) return refuse(400, "bad-request");
@@ -760,8 +821,17 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#interventions !== null && a === "intervention" && b !== undefined) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (request.query === "" && more.length === 0) {
-				if (request.method === "POST" && b === "propose")
-					return this.#interventions.propose(request.grant as string, body);
+				if (request.method === "POST" && b === "propose") {
+					const grant = request.grant as string;
+					const answer = this.#interventions.propose(grant, body);
+					const receipt = isRecord(answer.body) ? answer.body.proposalId : undefined;
+					if (typeof receipt === "string") {
+						this.#interventionReceipts.set(receipt, grant);
+						for (const id of this.#interventionReceipts.keys())
+							if (this.#interventions.viewOf(id) === null) this.#interventionReceipts.delete(id);
+					}
+					return answer;
+				}
 				if (request.method === "POST" && b === "discard") return this.#interventions.discard(body?.proposalId);
 				if (request.method === "POST" && b === "check") return this.#interventions.check(body?.proposalId);
 				if (request.method === "GET") {
@@ -867,6 +937,8 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		nonce: string | null = null,
 	): Proposal | null {
 		const session = this.#o.session;
+		const runner = this.#runner();
+		if (runner === null) return null;
 		const piId = session.piSessionId as string;
 		const sessionId = `endo.session.pi.${piId}`;
 		const proposedAt = new Date(this.#now()).toISOString();
@@ -878,6 +950,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		const content = {
 			session: sessionId,
 			attachment: this.#o.attachment,
+			runner,
 			message: ref,
 			origin: "operator-workbench",
 			proposedAt,
@@ -920,7 +993,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			session: sessionId,
 			canonicalSession: piEndoSessionIdV0(piId),
 			attachment: this.#o.attachment,
-			instanceId: this.adapter.instanceId,
+			runner,
 			grant,
 			attempt,
 			attemptRefusal: null,
@@ -1025,7 +1098,21 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			} catch {
 				answer = null;
 			}
-		if (this.#disposed || this.#ended || this.#closing) return settle("session-ended", p.proposedEventId);
+		const runnerRefusal = (): "session-ended" | "runner-changed" | null => {
+			if (
+				this.#disposed ||
+				this.#closing ||
+				this.#ended ||
+				!session.live ||
+				session.piSessionId === null ||
+				`endo.session.pi.${session.piSessionId}` !== p.session ||
+				this.adapter.instanceId !== p.runner.instanceId
+			)
+				return "session-ended";
+			return endoSameRunnerAuthorityV0(p.runner, this.#runner()) ? null : "runner-changed";
+		};
+		const lost = runnerRefusal();
+		if (lost !== null) return settle(lost, p.proposedEventId);
 		if (answer === null)
 			return settle(p.abort.signal.aborted ? "not-authorized" : "approval-timed-out", p.proposedEventId);
 		const decidedAt = new Date(this.#now()).toISOString();
@@ -1037,6 +1124,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
 					proposalId: p.view.proposalId,
 					proposalDigest: p.proposalDigest,
+					runner: { ...p.runner },
 					decision: answer === "deny" ? "deny" : "allow",
 					// Recorded as what it was. A grant-authorised send is never recorded as typed.
 					...(covered !== null
@@ -1054,12 +1142,11 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		// The gate is checked again at the moment of sending: what was true when it was proposed may not be.
 		const approvedAtMs = this.#now();
 		if (approvedAtMs >= p.view.expiresAtMs) return settle("authorization-expired", authorized.id);
-		const gate = (): "session-ended" | "not-authorized" | "run-active" | null => {
+		const gate = (): "session-ended" | "runner-changed" | "not-authorized" | "run-active" | null => {
 			// Withdrawn (by the page before approval, or by closing): never sent, whatever else holds.
 			if (p.abort.signal.aborted) return "not-authorized";
-			const piId = session.piSessionId;
-			if (this.#closing || this.#ended || !session.live || piId === null || `endo.session.pi.${piId}` !== p.session)
-				return "session-ended";
+			const lost = runnerRefusal();
+			if (lost !== null) return lost;
 			// A page's request needs its grant still held; a request the operator made on the terminal needs none.
 			if (p.grant !== null && !this.#granted(p.grant)) return "not-authorized";
 			if (session.runActive) return "run-active";
@@ -1079,7 +1166,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					sessionKey: `pi-live:persistent:${p.canonicalSession}`,
 					attachmentId: p.attachment,
 					launchId: this.launchId,
-					instanceId: p.instanceId,
+					instanceId: p.runner.instanceId,
 					controlPath: "pi-workbench-broker",
 					projectScope: this.#o.control?.workspaceRoot ?? null,
 					payloadDigest: endoDevelopOperationPayloadDigestV0(promptRequest),
@@ -1199,7 +1286,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (this.#afterRun?.binding.proposalId === p.view.proposalId && !this.#afterRun.started) this.#afterRun = null;
 		};
 		try {
-			const disposition = await session.prompt(text);
+			const disposition = await session.prompt(text, { runner: p.runner, runStartId: null });
 			if (!(ENDO_WORKBENCH_DISPOSITIONS_V0 as readonly string[]).includes(disposition)) {
 				// Pi answered, in a form this version does not know: not an acceptance, and not a refusal either.
 				p.view = { ...p.view, state: "unknown" };
@@ -1219,7 +1306,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		} catch (error) {
 			// Only Pi's own explicit refusal is a refusal. A timeout, a lost connection or a protocol fault rejected a request that was
 			// already written: the work may have started, so the outcome is unknown, never "not sent".
-			if (error instanceof PiRpcRefusalV0) {
+			if (error instanceof PiControlTargetChangedErrorV0) {
+				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
+				settle(error.reason === "run-changed" ? "run-active" : error.reason, dispatched.id);
+			} else if (error instanceof PiRpcRefusalV0) {
 				// Pi refused it: no run follows this send.
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
 				settle("runtime-refused", dispatched.id);
@@ -1295,6 +1385,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.#control.revoke("closing");
 		this.#disposed = true;
 		this.#pairing.clear();
+		this.#interventionReceipts.clear();
 		this.#ended = true;
 		this.adapter.markDisconnected("The Pi workbench broker was disposed.");
 		this.#command?.abort.abort();

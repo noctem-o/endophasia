@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
 import { buildCodexNativeApprovalDecisionV0 } from "../adapters/codex/controller.ts";
 import { CodexDevelopAdapterV0, type CodexNativeApprovalHandlerV0 } from "../adapters/codex/develop-adapter.ts";
@@ -137,6 +137,42 @@ async function waitUntil(pred: () => boolean | Promise<boolean>, timeoutMs = 4_0
 }
 
 describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and negative controls", () => {
+	it("cannot approve a browser prompt after the Codex instance changes", async () => {
+		let answer!: (decision: { approved: true; mechanism: "terminal-phrase" }) => void;
+		const { adapter, broker } = await createCodexBroker({
+			approver: () =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		});
+		const dispatch = vi.spyOn(broker.controller, "requestPrompt");
+		const call = (method: "GET" | "POST", route: string[], body: unknown, grant: string | null, target?: string) =>
+			broker.handle({ method, route, query: "", body, grant, ...(target === undefined ? {} : { target }) });
+		const paired = await call("POST", ["pair"], { code: broker.issuePairingCode().code }, null);
+		expect(paired.status).toBe(200);
+		const { grant } = paired.body as { grant: string };
+		const read = await call("GET", ["status"], null, grant);
+		const target = readWorkbenchStatus(read.body)!.target!;
+		expect(target).toMatch(/^[a-f0-9]{64}$/);
+		const proposal = await call("POST", ["prompt", "propose"], { message: "old instance" }, grant, target);
+		expect(proposal.status).toBe(202);
+		await waitUntil(() => answer !== undefined);
+		const thread = adapter.threadId;
+		adapter.rotateInstance();
+		expect(adapter.threadId).toBe(thread);
+		answer({ approved: true, mechanism: "terminal-phrase" });
+		expect(dispatch).toHaveBeenCalledTimes(1);
+		await expect(dispatch.mock.results[0]!.value).resolves.toMatchObject({ status: "refused" });
+		expect(readWorkbenchStatus((await call("GET", ["status"], null, grant)).body)).toMatchObject({
+			paired: false,
+			command: null,
+		});
+		expect(adapter.activeTurnId).toBeNull();
+		for (const body of [{ operation: "stop" }, { operation: "steer", message: "stale" }]) {
+			const refused = await call("POST", ["intervention", "propose"], body, grant, target);
+			expect(refused).toEqual({ status: 409, body: { error: "stale-target" } });
+		}
+	});
 	it("redacts private fields when unpaired, validates through Studio wire gates, and enforces Strict-only mode", async () => {
 		const { broker } = await createCodexBroker({ withGit: true });
 
@@ -671,6 +707,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 
 	it("enforces Pi/Codex shared writer-lock mutual exclusion and CLI Strict-only / TTY / flag rejections", async () => {
 		const root = makeTempDir("endo-codex-lock-");
+		mkdirSync(join(root, "events"));
 		const cwd = makeTempDir("endo-codex-lock-cwd-");
 		const check = await runCodexLocalProtocolCheckV0({
 			root,
@@ -690,6 +727,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			capabilityState: check.capabilityState,
 		});
 		await expect(adapter.open()).rejects.toThrow(/already attached|lock/i);
+		await expect(adapter.open()).rejects.toThrow(/endo store migrate/);
 
 		// CLI negative controls (no TTY, Everyday/Protected rejected for Codex, Pi-only flags rejected, unknown harness rejected).
 		await expect(developCommand(["--harness", "unknown"])).rejects.toThrow(/unknown --harness/);

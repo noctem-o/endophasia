@@ -121,6 +121,7 @@ import {
 	type EndoNumberedLockHooksV0,
 	endoNumberedLockPatternsV0,
 } from "./numbered-lock.ts";
+import { assertEndoStoreWriteAdmissionV0, withEndoStoreDirectoryAdmissionV0 } from "./store-format-write.ts";
 
 export const ENDO_DEVELOP_COORDINATION_FILE_V0 = "coordination.json";
 export const ENDO_DEVELOP_COORDINATION_LOCK_V0 = "coordination.lock";
@@ -349,22 +350,23 @@ export class DevelopCoordinationStoreV0 {
 	// ---- the one write path ----------------------------------------------------------------------------------------------------------
 
 	#ensureDirectory(): boolean {
-		try {
-			const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
-			if (existing === undefined) {
-				mkdirSync(dirname(this.#dir), { recursive: true });
-				mkdirSync(this.#dir, { mode: 0o700 });
-				const parent = openSync(dirname(this.#dir), constants.O_RDONLY | constants.O_DIRECTORY);
-				try {
-					fsyncSync(parent);
-				} finally {
-					closeSync(parent);
+		return withEndoStoreDirectoryAdmissionV0(this.#root, () => {
+			try {
+				const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
+				if (existing === undefined) {
+					mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+					const parent = openSync(dirname(this.#dir), constants.O_RDONLY | constants.O_DIRECTORY);
+					try {
+						fsyncSync(parent);
+					} finally {
+						closeSync(parent);
+					}
 				}
+				return lstatSync(this.#dir).isDirectory();
+			} catch {
+				return false;
 			}
-			return lstatSync(this.#dir).isDirectory();
-		} catch {
-			return false;
-		}
+		});
 	}
 
 	/** `committed`: renamed and the directory synced. `not-committed`: the old file stands. `uncertain`: renamed, durability not established. */
@@ -438,6 +440,7 @@ export class DevelopCoordinationStoreV0 {
 		if (release === "busy") return fail("busy");
 		if (release === "failed") return fail("storage-failed");
 		try {
+			assertEndoStoreWriteAdmissionV0(this.#root);
 			this.#sweep();
 			const read = this.read();
 			if (!read.ok) return { ok: false, code: "unreadable", reason: read.reason };
@@ -1363,6 +1366,7 @@ export class DevelopCoordinationStoreV0 {
 		if (release === "busy") return { ok: false, code: "busy", routeClaimed: false };
 		if (release === "failed") return { ok: false, code: "storage-failed", routeClaimed: false };
 		try {
+			assertEndoStoreWriteAdmissionV0(this.#root);
 			const coordRead = this.read();
 			if (!coordRead.ok) return { ok: false, code: "unreadable", routeClaimed: false };
 			if (coordRead.exists && coordRead.file.assignments.some((a) => a.attemptIds.includes(input.attemptId))) {
@@ -1457,6 +1461,7 @@ export class DevelopCoordinationStoreV0 {
 		if (release === "failed") return refuse("storage-failed");
 
 		try {
+			assertEndoStoreWriteAdmissionV0(this.#root);
 			this.#sweep();
 			const coordRead = this.read();
 			if (!coordRead.ok) return refuse("unreadable", `coordination store unreadable (${coordRead.reason})`);

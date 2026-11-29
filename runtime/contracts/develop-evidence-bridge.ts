@@ -29,7 +29,7 @@ import type {
 	EndoReceiptRelationV0,
 } from "../../protocol/develop-receipts.ts";
 import type { EndoDevelopStatusChangeV0, EndoDevelopTaskStatusV0 } from "../../protocol/develop-tasks.ts";
-import { endoAttemptEvidenceV0 } from "./develop-attempt-evidence.ts";
+import { endoAttemptEvidenceV0, endoUnattributedSendsLineV0 } from "./develop-attempt-evidence.ts";
 import { endoBriefSha256V0 } from "./develop-attempt-execution.ts";
 import type { DevelopAttemptReportV0 } from "./develop-attempts.ts";
 import { endoComparisonWordsV0 } from "./develop-observations.ts";
@@ -974,7 +974,7 @@ export function endoDevelopEvidenceBridgeV0(input: EndoDevelopEvidenceBridgeInpu
 	}
 
 	const runSource: EndoDevelopEvidenceBridgeV0["execution"]["piReport"]["runSource"] =
-		evidence.sent.authorizationRecord === "damaged"
+		evidence.sent.authorizationRecord === "damaged" || input.report.streamExecutionUnavailable
 			? "unknown"
 			: exec === null
 				? "none"
@@ -1034,10 +1034,13 @@ export function endoDevelopEvidenceBridgeV0(input: EndoDevelopEvidenceBridgeInpu
 				authorizationEventId: auth?.authorizationEventId ?? null,
 				briefDigestState: exec?.brief ?? null,
 				unattributedWorkbenchSends: evidence.sent.unattributedWorkbenchSends,
+				...(evidence.sent.unattributedWorkbenchSendsByStream === undefined
+					? {}
+					: { unattributedWorkbenchSendsByStream: evidence.sent.unattributedWorkbenchSendsByStream }),
 			},
 			dispatch: {
 				source:
-					evidence.sent.authorizationRecord === "damaged"
+					evidence.sent.authorizationRecord === "damaged" || input.report.streamExecutionUnavailable
 						? "unknown"
 						: exec === null
 							? "none"
@@ -1049,13 +1052,18 @@ export function endoDevelopEvidenceBridgeV0(input: EndoDevelopEvidenceBridgeInpu
 			},
 			piReport: {
 				source:
-					evidence.sent.authorizationRecord === "damaged" ? "unknown" : exec === null ? "none" : "pi-reported",
+					evidence.sent.authorizationRecord === "damaged" || input.report.streamExecutionUnavailable
+						? "unknown"
+						: exec === null
+							? "none"
+							: "pi-reported",
 				disposition: exec?.disposition ?? null,
 				run: exec?.run ?? null,
 				runSource,
 				runLabel: evidence.pi.runLabel,
-				attributionNote:
-					"Pi reports no native run ID; the run is attributed by log append order to the first lifecycle.run-started in the same session and Pi process after dispatch and before any later dispatch.",
+				attributionNote: input.report.streamExecutionUnavailable
+					? "Run attribution is unavailable: this read does not establish stream and process identity for the positional join."
+					: "Pi reports no native run ID; the run is attributed by log append order to the first lifecycle.run-started in the same session and Pi process after dispatch and before any later dispatch.",
 			},
 		},
 		candidate: {
@@ -1146,6 +1154,11 @@ export function renderEndoDevelopEvidenceBridgeV0(b: EndoDevelopEvidenceBridgeV0
 		),
 		"  execution:",
 		`    auth      [${b.execution.authorization.source}] record=${b.execution.authorization.recordState}${b.execution.authorization.proposalId === null ? "" : ` proposal=${b.execution.authorization.proposalId} brief=${b.execution.authorization.briefDigestState ?? "unknown"}`}`,
+		...(b.execution.authorization.unattributedWorkbenchSendsByStream === undefined
+			? []
+			: [
+					`    log       [observed] ${endoUnattributedSendsLineV0(b.execution.authorization.unattributedWorkbenchSendsByStream)}`,
+				]),
 		`    dispatch  [${b.execution.dispatch.source}] ${b.execution.dispatch.sendLabel}${b.execution.dispatch.logEvidence === null ? "" : ` (log: ${b.execution.dispatch.logEvidence})`}`,
 		`    run       [${b.execution.piReport.runSource}] ${b.execution.piReport.runLabel}`,
 		"  candidate:",

@@ -1,6 +1,6 @@
 # EVENT-STORE-CONCURRENT-001 — Per-attachment event streams
 
-**Decision accepted 2026-11-28.** This change is the storage and read substrate (tranches B–D). Adapter adoption (E), consumer adoption (F), and live acceptance are separate. Do not run the migration on an operator store with this substrate-only build: its normal writers and most existing readers do not use the new attachment API yet.
+**Decision accepted 2026-11-28.** B–D supply the storage and read substrate; E–F adopt it in writers and consumers. Do not migrate an operator store with a substrate-only build. Installed-provider and operational acceptance are separate from the implementation. See the [migration guide](../../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) and [E4 results](../../research/event-store-concurrent/event-store-concurrent-001/RESULTS.md).
 
 ## Decision
 
@@ -30,5 +30,7 @@ A multiprocessing service or a short lock on one shared log serialises writers a
 3. Never delete a valid sentinel. There is no in-place downgrade or re-seal. Rollback means opening the pre-migration backup at another path; post-migration events are only in the upgraded store. Do not send legacy binaries to the upgraded path.
 
 Changed legacy bytes do not establish their order relative to attachment streams, even if producer timestamps look plausible. Legacy drift exits 0 in `store status`; a broken barrier exits 2. A barrier failure provides diagnostics, not evidence of absence.
+
+`store status` also exits 2 with `barrier-contended` if the format metadata changes while being inspected. This is a temporary refusal, not evidence of damage. Retry once the other writer finishes; do not remove a lock or sentinel on that basis.
 
 See the [protocol](../../research/event-store-concurrent/event-store-concurrent-001/PROTOCOL.md), [migration notes](../../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) and [limitations](../../research/event-store-concurrent/event-store-concurrent-001/LIMITATIONS.md) for the implemented boundary.

@@ -64,6 +64,7 @@ export const initialDevelop = (): DevelopState => ({
 });
 
 export type DevelopAction =
+	| { type: "reset" }
 	| { type: "start"; id: number; read: DevelopRequest }
 	| { type: "finish"; id: number; reply: DevelopReply; now: number; at: Date }
 	| { type: "select"; selector: string }
@@ -79,10 +80,12 @@ export const rowOf = (state: DevelopState, selector: string | null): EndoCockpit
 export const paced = (state: DevelopState, now: number): boolean => now < state.holdUntil;
 
 /** What a read replaced or kept, in words; used only where a read changed what was held. */
-const GONE = "The previously selected session is not in the sessions now read. Select a session again.";
+const GONE = "The previously selected version is not in the sessions now read. Select a session again.";
 
 export function reduceDevelop(state: DevelopState, action: DevelopAction): DevelopState {
 	switch (action.type) {
+		case "reset":
+			return initialDevelop();
 		case "tick":
 			return { ...state };
 		case "stage":

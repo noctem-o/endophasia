@@ -26,6 +26,7 @@ import { CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0 } from "../adapters/codex/native-ap
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../protocol/develop-tasks.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
@@ -180,26 +181,33 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const ephemeral = booleans.has("--ephemeral");
 	announceEndoRootV0(taken);
 
+	const args: CodexSessionLaunchArgsV0 = {
+		root: taken.root,
+		projectScope,
+		attachmentId,
+		...(executable === undefined ? {} : { executable }),
+		...(model === undefined ? {} : { model }),
+		...(effort === undefined ? {} : { effort }),
+		...(sandboxMode === undefined ? {} : { sandboxMode }),
+		ephemeral,
+	};
 	if (workbench) {
 		return runCodexWorkbenchSession({
-			root: taken.root,
-			projectScope,
-			attachmentId,
-			...(executable === undefined ? {} : { executable }),
-			...(model === undefined ? {} : { model }),
-			...(effort === undefined ? {} : { effort }),
-			...(sandboxMode === undefined ? {} : { sandboxMode }),
-			ephemeral,
+			...args,
 			...(projectId === undefined ? {} : { projectId }),
 			confirm: (confirmFlag as "phrase" | "short" | undefined) ?? "phrase",
 		});
 	}
+	return withCodexWriter(args, (writer) => runCodexTerminalSession(args, writer));
+}
 
+async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
+	const { root, projectScope, attachmentId, executable, model, effort, sandboxMode, ephemeral } = args;
 	const live = await liveContainmentV0();
 	for (const note of live.notes) process.stderr.write(`${note}\n`);
 
 	const check = await runCodexLocalProtocolCheckV0({
-		root: taken.root,
+		root,
 		attachment: attachmentId,
 		...(executable === undefined ? {} : { executable }),
 		checkCwd: projectScope,
@@ -297,7 +305,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 		}, true);
 
 	const adapter = new CodexDevelopAdapterV0({
-		root: taken.root,
+		root,
 		attachmentId,
 		projectScope,
 		executable: resolvedExecutable,
@@ -333,7 +341,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 
 	const controller = new CodexLiveControllerV0({ adapter, approveOperation });
 	try {
-		const opened = await adapter.open();
+		const opened = await adapter.open(writer);
 		write(
 			`Codex live session ready (thread=${opened.threadId}, model=${opened.effectivePolicy.model ?? "default"}, ` +
 				`approvalPolicy=${JSON.stringify(opened.effectivePolicy.approvalPolicy)}, reviewer=${String(opened.effectivePolicy.approvalsReviewer)})\n` +
@@ -399,7 +407,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	}
 }
 
-export interface CodexWorkbenchLaunchArgsV0 {
+interface CodexSessionLaunchArgsV0 {
 	readonly root: string;
 	readonly projectScope: string;
 	readonly attachmentId: string;
@@ -408,8 +416,23 @@ export interface CodexWorkbenchLaunchArgsV0 {
 	readonly effort?: CodexReasoningEffortV0;
 	readonly sandboxMode?: "read-only" | "workspace-write";
 	readonly ephemeral: boolean;
+}
+
+export interface CodexWorkbenchLaunchArgsV0 extends CodexSessionLaunchArgsV0 {
 	readonly projectId?: string;
 	readonly confirm: "phrase" | "short";
+}
+
+async function withCodexWriter(
+	args: CodexSessionLaunchArgsV0,
+	run: (writer: EndoEventStoreWriterV0) => Promise<void>,
+): Promise<void> {
+	const writer = attachEndoEventStoreWriterV0(args.root, args.attachmentId);
+	try {
+		await run(writer);
+	} finally {
+		writer.close();
+	}
 }
 
 /**
@@ -417,9 +440,23 @@ export interface CodexWorkbenchLaunchArgsV0 {
  * Used by both `endo codex session --workbench` and `endo develop --harness codex`.
  */
 export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0): Promise<void> {
+	const { endoStudioUiDirectoryV0 } = await import("./studio.ts");
+	const uiDirectory = endoStudioUiDirectoryV0();
+	if (uiDirectory === null) {
+		throw new Error(
+			"the Studio page has not been built for this installation (run `npm run build:studio-ui` in a checkout)",
+		);
+	}
+	return withCodexWriter(args, (writer) => runCodexWorkbenchWithWriter(args, uiDirectory, writer));
+}
+
+async function runCodexWorkbenchWithWriter(
+	args: CodexWorkbenchLaunchArgsV0,
+	uiDirectory: string,
+	writer: EndoEventStoreWriterV0,
+): Promise<void> {
 	const write = (text: string) => process.stderr.write(text);
 	const [
-		{ endoStudioUiDirectoryV0 },
 		{ launchEndoCockpitV0 },
 		{ cockpitAliasesV0 },
 		{ loadOrCreateEndoDigestKeyV0 },
@@ -427,7 +464,6 @@ export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0)
 		{ endoDevelopServiceV0 },
 		{ CodexWorkbenchBrokerV0 },
 	] = await Promise.all([
-		import("./studio.ts"),
 		import("../cockpit-http/host.ts"),
 		import("../cockpit/index.ts"),
 		import("../storage/digest-key.ts"),
@@ -435,13 +471,6 @@ export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0)
 		import("./develop-service.ts"),
 		import("../adapters/codex/workbench.ts"),
 	]);
-
-	const uiDirectory = endoStudioUiDirectoryV0();
-	if (uiDirectory === null) {
-		throw new Error(
-			"the Studio page has not been built for this installation (run `npm run build:studio-ui` in a checkout)",
-		);
-	}
 
 	const live = await liveContainmentV0();
 	for (const note of live.notes) write(`${note}\n`);
@@ -647,7 +676,7 @@ export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0)
 			}
 		});
 
-		const opened = await adapter.open();
+		const opened = await adapter.open(writer);
 		launched = await launchEndoCockpitV0({
 			root: args.root,
 			uiDirectory,

@@ -27,6 +27,7 @@ import type {
 import type { EndoReceiptOutcomeV0, EndoReceiptRelationV0 } from "./develop-receipts.ts";
 import type { EndoDevelopStatusChangeV0, EndoDevelopTaskStatusV0 } from "./develop-tasks.ts";
 import type { EndoAcceptanceLedgerV0 } from "./develop-verification.ts";
+import type { EndoEventStreamKeyV0, EndoStreamCountV0 } from "./event-stream.ts";
 
 export const ENDO_DEVELOP_EVIDENCE_BRIDGE_SCHEMA_V0 = "endo.develop-evidence-bridge.v0";
 /**
@@ -310,6 +311,11 @@ export interface EndoBridgeProtectedExperimentV0 {
 	problem: string | null;
 }
 
+export interface EndoUnattributedWorkbenchSendsV1 {
+	readonly perStream: readonly { readonly stream: EndoEventStreamKeyV0; readonly count: EndoStreamCountV0 }[];
+	readonly total: EndoStreamCountV0;
+}
+
 export interface EndoDevelopEvidenceBridgeV0 {
 	schemaVersion: typeof ENDO_DEVELOP_EVIDENCE_BRIDGE_SCHEMA_V1;
 	readAtMs: number;
@@ -355,6 +361,7 @@ export interface EndoDevelopEvidenceBridgeV0 {
 			authorizationEventId: string | null;
 			briefDigestState: "matches" | "differs" | null;
 			unattributedWorkbenchSends: number | null;
+			unattributedWorkbenchSendsByStream?: EndoUnattributedWorkbenchSendsV1;
 		};
 		dispatch: {
 			source: "controller-observed" | "none" | "unknown";

@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const hasScript = spawnSync("script", ["--version"]).status === 0;
@@ -101,6 +102,7 @@ function gitProject(dir: string) {
 async function scenario(subject: { bin: string; env: NodeJS.ProcessEnv; provider?: string[] }) {
 	const root = temp("endo-wbac-root-");
 	const cwd = temp("endo-wbac-cwd-");
+	openTestLegacyStoreV0(root).close();
 	gitProject(cwd);
 	const env = subject.env;
 	const project = endo(env, "project", "add", "--root", root, "--name", "Demo", "--path", cwd).json().project

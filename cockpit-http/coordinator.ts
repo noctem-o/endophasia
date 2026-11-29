@@ -1,10 +1,10 @@
 import { realpathSync } from "node:fs";
 import { validateEndoCoordinatorCoordinationV0 } from "../protocol/coordinator-coordination.ts";
-import { validateEndoCoordinatorStatusV0 } from "../protocol/coordinator-status.ts";
+import { validateEndoCoordinatorStatusV0, validateEndoCoordinatorStatusV1 } from "../protocol/coordinator-status.ts";
 import { validateEndoCoordinatorStudioOperationsV0 } from "../protocol/coordinator-studio-operations.ts";
 import type { EndoReceiptCurrentV0 } from "../protocol/develop-receipts.ts";
 import { readEndoCoordinatorCoordinationV0 } from "../storage/coordinator-coordination.ts";
-import { readEndoCoordinatorStatusV0 } from "../storage/coordinator-status.ts";
+import { readEndoCoordinatorStatusV0, readEndoCoordinatorStatusV1 } from "../storage/coordinator-status.ts";
 import { readEndoCoordinatorStudioOperationsV0 } from "../storage/coordinator-studio-operations.ts";
 import {
 	primaryGitCommonDirSyncV0,
@@ -29,10 +29,27 @@ export class EndoCockpitCoordinatorV0 {
 		project: { id: string; path: string; observedGitRoot: string | null },
 		observe: EndoCoordinatorHeadV0,
 	) {
+		return this.readStatus(root, project, observe, false);
+	}
+
+	async readV1(
+		root: string,
+		project: { id: string; path: string; observedGitRoot: string | null },
+		observe: EndoCoordinatorHeadV0,
+	) {
+		return this.readStatus(root, project, observe, true);
+	}
+
+	private async readStatus(
+		root: string,
+		project: { id: string; path: string; observedGitRoot: string | null },
+		observe: EndoCoordinatorHeadV0,
+		v1: boolean,
+	) {
 		if (this.#busy) return { status: 429, body: { error: "too-many-requests" } };
 		this.#busy = true;
 		try {
-			const status = await readEndoCoordinatorStatusV0({
+			const status = await (v1 ? readEndoCoordinatorStatusV1 : readEndoCoordinatorStatusV0)({
 				root,
 				projects: [project.id],
 				projectPath: project.path,
@@ -52,7 +69,7 @@ export class EndoCockpitCoordinatorV0 {
 			for (const project of status.projects)
 				for (const task of project.tasks)
 					for (const result of task.verification.results) result.command = "Command arguments withheld";
-			const body = validateEndoCoordinatorStatusV0(status);
+			const body = v1 ? validateEndoCoordinatorStatusV1(status) : validateEndoCoordinatorStatusV0(status);
 			if (Buffer.byteLength(JSON.stringify(body)) > 2 * 1024 * 1024)
 				return { status: 503, body: { error: "unavailable" } };
 			return { status: 200, body };

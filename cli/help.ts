@@ -39,7 +39,8 @@ Usage: endo <command> [arguments]
 Read-only inspection (create no store, directory or key):
   doctor [--root dir] [--pi path] [--json]   first-run diagnosis: Node, Pi discovery, store/key locations, recorded evidence
   status <root>                      summarise a durable store
-  events <root> [--limit n] [--after sequence]
+  events <root> [--stream legacy|attachment:<id>] [--limit n] [--after sequence]
+                                     defaults to legacy; pages from a migrated root carry stream standing and coverage
   ledger <root>
   artifacts <root>
   harness status <root>              recorded runtime identity and capability state
@@ -63,15 +64,15 @@ Interactive, writes only DEVELOP task metadata, and only from a paired page (lon
                                      anything. "endo workspace open --help" for details (docs/designs/workspace-host.md).
 
 Commands that write to a store:
-  ingest <root> <file>               append records from a file
+  ingest <root> <file> [--attachment id]   append an event with producer endo.ingest to an existing store
   store status [--root dir]         inspect store format and legacy seal (read-only)
   store migrate --root dir --to per-attachment-v1 [--commit]
   store init --root dir --format per-attachment-v1
-  dsh import [<root> | --root dir] <session-directory>
+  dsh import [<root> | --root dir] <session-directory> [--attachment id]
                                      cold-import one explicit DSH session directory; never starts or controls DSH
                                      Prints a canonical-JSON import report: imported/unchanged exit 0; refused exit 1.
                                      Operational/argument failures exit 1 on stderr with no report. Creates the installation
-                                     key if absent; writes the destination only when appending. One writer per store.
+                                     key if absent; requires an existing store. One writer per stream (per root on legacy).
   harness identify|check <root> ...  observe a Pi executable (local protocol checks; no model call)
   project add [<root> | --root dir] --name <name> --path <directory>
                                      register a project (an explicit statement that this directory is this project) for DEVELOP;

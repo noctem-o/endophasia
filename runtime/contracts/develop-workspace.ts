@@ -60,7 +60,7 @@ import type {
 	EndoTasksResultV0,
 	EndoTasksUpgradeV1,
 } from "../../storage/develop-tasks.ts";
-import type { EndoSessionLogReadV0 } from "./develop-attempt-execution.ts";
+import type { EndoAttemptEvidenceReadV0 } from "./develop-attempt-execution.ts";
 import { DevelopAttemptsServiceV0 } from "./develop-attempts.ts";
 import { endoDevelopAttentionViewV0 } from "./develop-attention.ts";
 import {
@@ -145,7 +145,7 @@ export interface DevelopWorkspaceServiceOptionsV0 {
 	 * The store's event log, read-only, for the attempts that were authorised to be sent to Pi (docs/designs/develop-attempt-execution.md):
 	 * what their sessions recorded is shown under them. Not given, their execution reads as `evidence-unavailable`.
 	 */
-	sessionLog?: () => EndoSessionLogReadV0;
+	sessionLog?: () => EndoAttemptEvidenceReadV0;
 	/**
 	 * The attempt observations (runtime/contracts/develop-observations.ts), read-only here: each attempt's provenance in `attemptsView()`,
 	 * compared with the launch's own directory, observed once for the read. When given, that ONE observation is also what the receipts are
@@ -200,7 +200,7 @@ export class DevelopWorkspaceServiceV0 {
 	readonly #observeGitRoot: (directory: string) => Promise<string | null>;
 	readonly #attempts: DevelopAttemptsStoreV0 | null;
 	readonly #receipts: DevelopWorkspaceServiceOptionsV0["receipts"] | null;
-	readonly #sessionLog: (() => EndoSessionLogReadV0) | null;
+	readonly #sessionLog: (() => EndoAttemptEvidenceReadV0) | null;
 	readonly #observations: DevelopWorkspaceServiceOptionsV0["observations"] | null;
 
 	constructor(store: DevelopTasksStoreV0, options: DevelopWorkspaceServiceOptionsV0 = {}) {
@@ -378,7 +378,7 @@ export class DevelopLaunchWorkspaceV0 {
 		host: DevelopLaunchHostV0,
 		attempts: DevelopAttemptsStoreV0 | null = null,
 		receipts: DevelopWorkspaceServiceOptionsV0["receipts"] | null = null,
-		sessionLog: (() => EndoSessionLogReadV0) | null = null,
+		sessionLog: (() => EndoAttemptEvidenceReadV0) | null = null,
 		observations: DevelopWorkspaceServiceOptionsV0["observations"] | null = null,
 	) {
 		if (token !== OPEN) throw new TypeError("a launch scope is opened by DevelopWorkspaceServiceV0.forLaunch");

@@ -9,22 +9,21 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { EndoCoordinatorStatusV0 } from "../protocol/coordinator-status.ts";
+import type { EndoCoordinatorStatusV0, EndoCoordinatorStatusV1 } from "../protocol/coordinator-status.ts";
 import { ENDO_COORDINATOR_DEFAULT_STALE_AFTER_MS_V0 } from "../protocol/coordinator-status.ts";
 import { ENDO_ATTEMPT_ID_PATTERN_V0 } from "../protocol/develop-attempts.ts";
 import type { EndoReceiptCurrentV0 } from "../protocol/develop-receipts.ts";
 import {
 	type EndoCoordinatorAttentionReadV0,
 	endoCoordinatorAttentionReadV0,
-	endoCoordinatorStatusV0,
+	endoCoordinatorStatusOfStoreV0,
+	endoCoordinatorStatusV1,
 } from "../runtime/contracts/coordinator-status.ts";
-import type { EndoSessionLogReadV0 } from "../runtime/contracts/develop-attempt-execution.ts";
 import { endoDevelopAttentionViewV0 } from "../runtime/contracts/develop-attention.ts";
 import { DevelopAttemptsStoreV0 } from "./develop-attempts.ts";
 import { DevelopReceiptsStoreV0, ENDO_DEVELOP_RECEIPTS_DIRECTORY_V0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import { endoStoreSessionLogV0 } from "./event-store-read.ts";
-import { checkDirectoriesSyncV0 } from "./write-once.ts";
+import { type EndoEventPinFindingV0, readEndoEventStoreV0 } from "./event-store-read.ts";
 
 export interface ReadEndoCoordinatorStatusOptionsV0 {
 	root: string;
@@ -42,19 +41,16 @@ export interface ReadEndoCoordinatorStatusOptionsV0 {
 		receiptBytes: number;
 	};
 	projectPath?: string;
+	/** Findings from a descriptor-pinned enumeration that the mounted tree cannot represent. */
+	pinFindings?: readonly EndoEventPinFindingV0[];
+	pinBarrierUnavailable?: boolean;
+	readonly dshLineagePublicKey?: string;
 }
 
-/** The store's events through the stream-aware read (D-R2-09): a store whose format barrier is broken is unavailable. */
-function readEventLogReadOnly(root: string, maxReadBytes?: number): EndoSessionLogReadV0 {
-	if (maxReadBytes !== undefined && checkDirectoriesSyncV0([join(root, "events")]) !== "ok")
-		return { state: "unavailable" };
-	return endoStoreSessionLogV0(root, maxReadBytes);
-}
-
-/** One status reading of `root`, now. Read-only; see the header. */
-export async function readEndoCoordinatorStatusV0(
+async function readEndoCoordinatorStatus(
 	options: ReadEndoCoordinatorStatusOptionsV0,
-): Promise<EndoCoordinatorStatusV0> {
+	v1: boolean,
+): Promise<EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1> {
 	const now = options.now ?? Date.now;
 	const current = options.current ?? (async () => null);
 	const root = options.root;
@@ -84,7 +80,13 @@ export async function readEndoCoordinatorStatusV0(
 	const attempts = attemptsStore.read(
 		budget === undefined ? undefined : { entries: budget.attemptEntries, bytes: budget.attemptBytes },
 	);
-	const events = readEventLogReadOnly(root, budget?.eventsBytes);
+	const eventStore = readEndoEventStoreV0(root, {
+		maxBytes: budget?.eventsBytes,
+		now,
+		pinFindings: options.pinFindings,
+		pinBarrierUnavailable: options.pinBarrierUnavailable,
+		dshLineagePublicKey: options.dshLineagePublicKey,
+	});
 	const verificationAttempts = attempts.ok
 		? {
 				...attempts,
@@ -119,17 +121,32 @@ export async function readEndoCoordinatorStatusV0(
 			);
 			attention.set(project.id, endoCoordinatorAttentionReadV0(view, observedAtMs));
 		}
-	return endoCoordinatorStatusV0({
+	const projectionInputs = {
 		readAtMs: now(),
 		staleAfterMs: options.staleAfterMs ?? ENDO_COORDINATOR_DEFAULT_STALE_AFTER_MS_V0,
 		requested,
 		tasks,
 		attempts,
-		events,
+		eventStore,
 		attention,
 		presence: {
 			attempts: existsSync(attemptsStore.directory),
 			receipts: existsSync(join(root, ENDO_DEVELOP_DIRECTORY_V0, ENDO_DEVELOP_RECEIPTS_DIRECTORY_V0)),
 		},
-	});
+	};
+	return v1 ? endoCoordinatorStatusV1(projectionInputs) : endoCoordinatorStatusOfStoreV0(projectionInputs);
+}
+
+/** One legacy-compatible status reading of `root`, now. Read-only; see the header. */
+export async function readEndoCoordinatorStatusV0(
+	options: ReadEndoCoordinatorStatusOptionsV0,
+): Promise<EndoCoordinatorStatusV0> {
+	return readEndoCoordinatorStatus(options, false) as Promise<EndoCoordinatorStatusV0>;
+}
+
+/** One stream-aware status reading of `root`, now. Read-only; see the header. */
+export async function readEndoCoordinatorStatusV1(
+	options: ReadEndoCoordinatorStatusOptionsV0,
+): Promise<EndoCoordinatorStatusV1> {
+	return readEndoCoordinatorStatus(options, true) as Promise<EndoCoordinatorStatusV1>;
 }

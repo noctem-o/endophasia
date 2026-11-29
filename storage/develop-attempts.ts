@@ -98,6 +98,7 @@ export type EndoAttemptsReadV0 =
 			 * included). For accounting for sends only: an orphan is still a problem, never an attempt, and never joined to an execution.
 			 */
 			authorizedProposalIds: string[];
+			authorizations: EndoDevelopAttemptAuthorizationV0[];
 	  }
 	| { ok: false; reason: "unsafe-path" | "io" | "too-large" };
 
@@ -129,7 +130,8 @@ export class DevelopAttemptsStoreV0 {
 	read(budget: { entries: number; bytes: number } | undefined): EndoAttemptsReadV0;
 	read(budget?: { entries: number; bytes: number }): EndoAttemptsReadV0 {
 		const dirs = checkDirectoriesSyncV0([this.#develop, this.#dir]);
-		if (dirs === "missing") return { ok: true, entries: [], problems: [], authorizedProposalIds: [] };
+		if (dirs === "missing")
+			return { ok: true, entries: [], problems: [], authorizedProposalIds: [], authorizations: [] };
 		if (dirs !== "ok") return { ok: false, reason: dirs };
 		let names: string[];
 		try {
@@ -200,9 +202,10 @@ export class DevelopAttemptsStoreV0 {
 			}
 			found.set(id, { ...found.get(id), [kind]: record });
 		}
-		const authorizedProposalIds = [...found.values()].flatMap((r) =>
-			r.authorized === undefined ? [] : [(r.authorized as EndoDevelopAttemptAuthorizationV0).proposalId],
+		const authorizations = [...found.values()].flatMap((r) =>
+			r.authorized === undefined ? [] : [r.authorized as EndoDevelopAttemptAuthorizationV0],
 		);
+		const authorizedProposalIds = authorizations.map(({ proposalId }) => proposalId);
 		const entries: EndoAttemptEntryV0[] = [];
 		for (const [id, records] of found) {
 			if (records.prepared === undefined) {
@@ -219,7 +222,7 @@ export class DevelopAttemptsStoreV0 {
 			});
 		}
 		entries.sort((a, b) => a.attempt.preparedAtMs - b.attempt.preparedAtMs || (a.attempt.id < b.attempt.id ? -1 : 1));
-		return { ok: true, entries, problems, authorizedProposalIds };
+		return { ok: true, entries, problems, authorizedProposalIds, authorizations };
 	}
 
 	/**

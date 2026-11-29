@@ -26,6 +26,7 @@ import type {
 } from "../../protocol/harness.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import { openEndoHarnessRegistryV0 } from "../../storage/harness-registry.ts";
+import { prepareEndoEventStoreFormatV0 } from "../../storage/store-format-write.ts";
 import type { ProcessCleanupV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import { CodexAppServerClientV0, type CodexInitializeResultV0 } from "./app-server-client.ts";
 import {
@@ -270,6 +271,7 @@ export interface CodexLocalProtocolCheckResultV0 {
 export async function runCodexLocalProtocolCheckV0(
 	options: CodexLocalProtocolCheckOptionsV0,
 ): Promise<CodexLocalProtocolCheckResultV0> {
+	prepareEndoEventStoreFormatV0(options.root);
 	const sandboxMode = validateCodexSandboxModeV0(options.sandboxMode ?? "workspace-write");
 	const now = options.now ?? (() => new Date());
 	const fingerprint =
@@ -521,11 +523,9 @@ export async function runCodexLocalProtocolCheckV0(
 		current: fingerprint,
 		at,
 	});
-	if (!registry.has(fingerprint.id)) registry.append("fingerprint", fingerprint);
-	if (!registry.has(change.id)) registry.append("change", change);
-	for (const ev of evidence) {
-		if (!registry.has(ev.id)) registry.append("evidence", ev);
-	}
+	registry.appendIfMissing("fingerprint", fingerprint);
+	registry.appendIfMissing("change", change);
+	for (const ev of evidence) registry.appendIfMissing("evidence", ev);
 	const capabilityState = deriveCodexCapabilityStateV0({
 		attachment: options.attachment,
 		currentFingerprint: fingerprint,
@@ -533,7 +533,7 @@ export async function runCodexLocalProtocolCheckV0(
 		configurationDigest,
 		at,
 	});
-	registry.append("state", capabilityState);
+	registry.appendIfMissing("state", capabilityState);
 
 	return {
 		fingerprint,

@@ -8,8 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
-import type { EndoEventV0 } from "../protocol/event.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -172,15 +171,13 @@ describe.runIf(hasScript && process.platform === "linux")(
 			pty.child.stdin.write("\x03");
 			expect(await pty.exit).toBe(0);
 			await expect(fetch(`${api}status`)).rejects.toBeDefined();
-			const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-			const events: EndoEventV0[] = [];
-			for (let after = 0; ; ) {
-				const page = store.page({ afterSequence: after, limit: 10_000 });
-				if (page.events.length === 0) break;
-				events.push(...page.events);
-				after = page.nextAfterSequence;
-			}
-			store.close();
+			const read = readEndoEventStoreV0(root);
+			expect(read.evidence).toBe(true);
+			const stream = read.evidence
+				? read.streams.find(({ standing }) => standing.key === "attachment:pi.default")
+				: undefined;
+			expect(stream?.standing.completeness).toBe("complete");
+			const events = stream!.events.slice(0, stream!.evidenceLength);
 			const chain = events
 				.filter((e) => e.kind.startsWith("workbench."))
 				.map(
@@ -409,15 +406,13 @@ describe.runIf(hasScript && process.platform === "linux")(
 
 			pty.child.stdin.write("\x03");
 			expect(await pty.exit).toBe(0);
-			const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-			const all: EndoEventV0[] = [];
-			for (let after = 0; ; ) {
-				const page = store.page({ afterSequence: after, limit: 10_000 });
-				if (page.events.length === 0) break;
-				all.push(...page.events);
-				after = page.nextAfterSequence;
-			}
-			store.close();
+			const read = readEndoEventStoreV0(root);
+			expect(read.evidence).toBe(true);
+			const stream = read.evidence
+				? read.streams.find(({ standing }) => standing.key === "attachment:pi.default")
+				: undefined;
+			expect(stream?.standing.completeness).toBe("complete");
+			const all = stream!.events.slice(0, stream!.evidenceLength);
 			const chain = all
 				.filter((e) => e.kind.startsWith("intervention."))
 				.map(
@@ -556,15 +551,13 @@ describe.runIf(hasScript && process.platform === "linux")(
 
 			pty.child.stdin.write("\x03");
 			expect(await pty.exit).toBe(0);
-			const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-			const all: EndoEventV0[] = [];
-			for (let after = 0; ; ) {
-				const page = store.page({ afterSequence: after, limit: 10_000 });
-				if (page.events.length === 0) break;
-				all.push(...page.events);
-				after = page.nextAfterSequence;
-			}
-			store.close();
+			const read = readEndoEventStoreV0(root);
+			expect(read.evidence).toBe(true);
+			const stream = read.evidence
+				? read.streams.find(({ standing }) => standing.key === "attachment:pi.default")
+				: undefined;
+			expect(stream?.standing.completeness).toBe("complete");
+			const all = stream!.events.slice(0, stream!.evidenceLength);
 			const chain = all.filter((e) => e.kind.startsWith("intervention.")).map((e) => e.kind);
 			expect(chain).toEqual([
 				"intervention.proposal", // the steer

@@ -17,10 +17,11 @@ export class EndoAsyncDurableQueueV0 {
 	#lastError: Error | null = null;
 
 	/** Append one frame (payload: the canonical JSON bytes of a record) to the frame log at `path`, then fsync. */
-	appendFrame(path: string, payload: Uint8Array): void {
+	appendFrame(path: string, payload: Uint8Array, assertWritable?: () => void): void {
 		const frame = endoFrameBytesV0(payload);
 		this.#queue(async () => {
 			await this.beforeWrite();
+			assertWritable?.();
 			await mkdir(dirname(path), { recursive: true });
 			const handle = await open(path, "a");
 			try {
@@ -35,10 +36,11 @@ export class EndoAsyncDurableQueueV0 {
 	}
 
 	/** Write `bytes` to `file` (created; an existing file is left as it is), atomically and durably. */
-	writeFileOnce(file: string, bytes: Uint8Array): void {
+	writeFileOnce(file: string, bytes: Uint8Array, assertWritable?: () => void): void {
 		const copy = Buffer.from(bytes);
 		this.#queue(async () => {
 			await this.beforeWrite();
+			assertWritable?.();
 			await mkdir(dirname(file), { recursive: true });
 			try {
 				const existing = await open(file, "r");

@@ -8,14 +8,16 @@
 //
 // Nothing is normalized: the capture log and the blobs hold the scratch paths Pi saw, and a replay needs them exactly.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { endoCaptureRootV0 } from "../adapters/openai-proxy/capture-log.ts";
+import { acquireEndoCaptureLockV0, endoCaptureRootV0 } from "../adapters/openai-proxy/capture-log.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
-import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
+import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+
+import { readEndoStoreEventsForAttachmentV0 } from "./trajectory.ts";
 
 export const PI_CASSETTE_FIXTURE_FILES_V0 = ["session.events.jsonl", "capture.events.jsonl", "evidence.jsonl"] as const;
 
@@ -67,7 +69,7 @@ export function exportPiCassetteFixtureV0(
 	// The session events name the store's own location (Pi's --session-dir). It is not captured content and is not
 	// needed to replay (replay uses the capture log, the driver's steps and the snapshot); with a placeholder, every
 	// occurrence of the store root (as given and as its real path, as a whole path) is replaced and counted.
-	let sessionEvents = readAll(store) as unknown[];
+	let sessionEvents = readEndoStoreEventsForAttachmentV0(store, attachment) as unknown[];
 	if (options.storeRootPlaceholder !== undefined) {
 		const placeholder = options.storeRootPlaceholder;
 		const roots = [...new Set([resolve(store), realpathSync(store)])].sort((a, b) => b.length - a.length);
@@ -104,27 +106,32 @@ export function exportPiCassetteFixtureV0(
 }
 
 /** Build a store at `root` (new) from a fixture directory. */
-export function materializePiCassetteFixtureV0(dir: string, root: string, attachment = "pi.default"): string {
-	if (existsSync(root) && readdirSync(root).length > 0) throw new TypeError(`${root} is not empty`);
-	mkdirSync(root, { recursive: true });
-	for (const [target, file] of [
-		[root, "session.events.jsonl"],
-		[endoCaptureRootV0(root), "capture.events.jsonl"],
-	] as const) {
-		const lock = acquireEndoLegacyWriterLockV0(target, "endo.cassette-fixture");
-		try {
-			const store = createEndoDurableEventStoreV0(target, { writerLock: lock });
+export function materializePiCassetteFixtureV0(
+	dir: string,
+	root: string,
+	attachment = "pi.default",
+	format: "legacy" | "per-attachment-v1" = "legacy",
+): string {
+	if (format !== "legacy") initEndoEventStoreV0(root);
+	const captureLock = acquireEndoCaptureLockV0(root, "endo.cassette-fixture", { requireAbsent: format === "legacy" });
+	try {
+		for (const [target, name, absent] of [
+			[root, "session.events.jsonl", "refuse"],
+			[endoCaptureRootV0(root), "capture.events.jsonl", "refuse"],
+		] as const) {
+			const writer = attachEndoEventStoreWriterV0(target, attachment, { onAbsent: absent });
 			try {
-				for (const event of parseLines(join(dir, file))) store.ingest(event);
+				for (const event of parseLines(join(dir, name))) writer.store.ingest(event);
 			} finally {
-				store.close();
+				writer.close();
 			}
-		} finally {
-			lock.release();
 		}
+		const registry = openEndoHarnessRegistryV0(root, attachment);
+		for (const record of parseLines(join(dir, "evidence.jsonl")))
+			registry.appendIfMissing("evidence", record as never);
+		cpSync(join(dir, "blobs"), join(endoCaptureRootV0(root), "blobs"), { recursive: true });
+	} finally {
+		captureLock.release();
 	}
-	const registry = openEndoHarnessRegistryV0(root, attachment);
-	for (const record of parseLines(join(dir, "evidence.jsonl"))) registry.append("evidence", record as never);
-	cpSync(join(dir, "blobs"), join(endoCaptureRootV0(root), "blobs"), { recursive: true });
 	return root;
 }

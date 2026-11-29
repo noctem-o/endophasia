@@ -41,7 +41,7 @@ import { DSH_NATIVE_FORMAT_VERSION_V0, DSH_NATIVE_KNOWN_EVENT_TYPES_V0 } from ".
 
 /** The part of the durable event store the importer needs. */
 export interface DshImportStoreV0 {
-	ingest(value: unknown): EndoEventV0;
+	ingest(value: EndoEventV0, recording?: EndoEventV0): EndoEventV0;
 	page(query?: EndoEventRecordPageQueryV0): EndoEventRecordPageV0;
 }
 
@@ -312,12 +312,12 @@ export function importDshSessionBytesV0(
 	// Append what is missing: the header event, then each row's recorded event and the lifecycle events derived from it.
 	const appended = { header: 0, recorded: 0, lifecycle: 0, checkpoint: 0 };
 	let alreadyStored = 0;
-	const put = (event: EndoEventV0): void => {
+	const put = (event: EndoEventV0, recording?: EndoEventV0): void => {
 		if (ids.has(event.id)) {
 			alreadyStored += 1;
 			return;
 		}
-		store.ingest(event);
+		store.ingest(event, recording);
 		ids.add(event.id);
 	};
 	const at = options.now();
@@ -339,23 +339,23 @@ export function importDshSessionBytesV0(
 		appended.header += 1;
 	} else alreadyStored += 1;
 	let lifecycle = INITIAL_DSH_LIFECYCLE_STATE_V0;
+	let lastRecording: EndoEventV0 | undefined;
 	for (const [position, row] of rows.entries()) {
 		const recorded = freshRecords.get(row.seq)!;
 		const recordedId = dshRecordedEventIdV0(dshSessionId, row.seq);
 		const had = ids.has(recordedId);
-		put(
-			dshEvent({
-				id: recordedId,
-				kind: recorded.kind,
-				source: "runtime-fact",
-				sequence: row.seq + 1,
-				at,
-				session,
-				producer: DSH_NATIVE_RECORDING_PRODUCER_V0,
-				derivedFrom: [],
-				payload: recorded.payload,
-			}),
-		);
+		lastRecording = dshEvent({
+			id: recordedId,
+			kind: recorded.kind,
+			source: "runtime-fact",
+			sequence: row.seq + 1,
+			at,
+			session,
+			producer: DSH_NATIVE_RECORDING_PRODUCER_V0,
+			derivedFrom: [],
+			payload: recorded.payload,
+		});
+		put(lastRecording);
 		if (!had) appended.recorded += 1;
 		const folded = foldDshLifecycleV0(lifecycle, row, recorded, dshSessionId, rows[position + 1]);
 		const firstSequence = lifecycle.emitted + 1;
@@ -374,6 +374,7 @@ export function importDshSessionBytesV0(
 					derivedFrom: [recordedId],
 					payload: out.payload,
 				}),
+				lastRecording,
 			);
 			if (!lifecycleHad) appended.lifecycle += 1;
 		}
@@ -410,6 +411,7 @@ export function importDshSessionBytesV0(
 					formatVersion: header.version,
 				},
 			}),
+			lastRecording,
 		);
 		appended.checkpoint += 1;
 	} else alreadyStored += 1;

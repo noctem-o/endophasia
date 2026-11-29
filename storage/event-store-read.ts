@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDshImportProducerV0 } from "../protocol/dsh-import.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
+import type { EndoEventReadCoverageV0, EndoStreamCountV0 } from "../protocol/event-stream.ts";
 import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoSessionLogReadV0 } from "../runtime/contracts/develop-attempt-execution.ts";
@@ -17,6 +19,7 @@ import {
 	endoAttachmentReceiptPathV0,
 	readEndoCommitmentInventoryV0,
 } from "./commitment-inventory.ts";
+import { endoDshLegacyLineageVerifierV0 } from "./dsh-import-lineage.ts";
 import {
 	type EndoEventStreamIdV0,
 	type EndoEventStreamKeyV0,
@@ -41,6 +44,8 @@ import {
 	inspectEndoStoreBarrierV0,
 } from "./store-format.ts";
 import type { EndoEventStoreWriterV0 } from "./store-format-write.ts";
+
+export type { EndoEventReadCoverageV0, EndoStreamCountV0 } from "../protocol/event-stream.ts";
 
 export type EndoEventStreamCompletenessV0 =
 	| "absent"
@@ -91,12 +96,25 @@ export type EndoEventStreamIntegrityFindingV0 =
 	| { readonly code: "attachment-discovery-changed" }
 	| { readonly code: "commitment-inventory-unavailable" | "format-witness-unavailable" }
 	| { readonly code: "attachments-truncated"; readonly next: string }
+	| { readonly code: "legacy-log-unavailable"; readonly stream: "legacy" }
 	| { readonly code: "legacy-suffix-unreadable"; readonly stream: "legacy" }
 	| {
 			readonly code: "committed-log-loss" | "pre-watermark" | "uncommitted-suffix";
 			readonly stream: EndoEventStreamKeyV0;
 	  }
 	| { readonly code: "legacy-seal-drift"; readonly stream: "legacy"; readonly detail: LegacyDriftDetail };
+
+export type EndoEventPinFindingV0 = Extract<
+	EndoEventStreamIntegrityFindingV0,
+	{
+		code:
+			| "attachments-truncated"
+			| "attachments-unavailable"
+			| "attachment-directory-rejected"
+			| "discarded-bytes-beside-stream"
+			| "legacy-log-unavailable";
+	}
+>;
 
 export interface EndoEventStreamWatermarkV0 {
 	readonly length: number;
@@ -130,21 +148,11 @@ export interface EndoEventStreamReadV0 {
 	readonly whole: boolean;
 }
 
-export interface EndoEventReadCoverageV0 {
-	readonly scope: "store" | "selected";
-	readonly includedStreams: readonly EndoEventStreamKeyV0[];
-	readonly discoveryComplete: boolean;
-	readonly truncated: { readonly attachments: boolean; readonly bytes: boolean };
-	readonly skippedAttachmentNames: readonly string[];
-	readonly commitmentInventory: "verified" | "unavailable" | "not-required" | "not-read";
-	readonly verification: "global" | "local" | "unavailable";
-}
-
 /** A read whose barrier held from start to finish: per-stream evidence. */
 export interface EndoEventStoreEvidenceReadV0 {
 	readonly evidence: true;
 	readonly coverage: EndoEventReadCoverageV0;
-	readonly format: Exclude<EndoStoreFormatV0["state"], "format-barrier-broken" | "initialising">;
+	readonly format: Exclude<EndoStoreFormatV0["state"], "format-barrier-broken" | "initialising" | "barrier-contended">;
 	readonly legacySealVerified: boolean | null;
 	readonly streams: readonly EndoEventStreamReadV0[];
 	readonly discoveryComplete: boolean;
@@ -170,11 +178,14 @@ export interface EndoEventStoreBarrierReadV0 {
 export type EndoEventStoreReadV0 = EndoEventStoreEvidenceReadV0 | EndoEventStoreBarrierReadV0;
 
 export interface EndoEventStoreReadOptionsV0 {
+	readonly dshLineagePublicKey?: string;
 	readonly maxBytes?: number;
 	readonly maxAttachments?: number;
 	readonly only?: readonly EndoEventStreamIdV0[];
 	readonly priority?: readonly EndoEventStreamKeyV0[];
 	readonly now?: () => number;
+	readonly pinFindings?: readonly EndoEventPinFindingV0[];
+	readonly pinBarrierUnavailable?: boolean;
 }
 
 function prefixHash(events: readonly EndoEventV0[], count = events.length): string | null {
@@ -318,8 +329,16 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 	});
 	if (initial.state === "format-barrier-broken") return diagnostic(initial, "format-barrier-broken");
 	if (initial.state === "initialising") return diagnostic(initial, "initialising");
+	if (initial.state === "barrier-contended") return diagnostic(initial, "barrier-changed-during-read");
+	if (options.pinBarrierUnavailable) return diagnostic(initial, "barrier-changed-during-read");
 	const paths = endoStoreFormatPathsV0(root);
-	const findings: EndoEventStreamIntegrityFindingV0[] = [];
+	const findings: EndoEventStreamIntegrityFindingV0[] = [...(options.pinFindings ?? [])];
+	const legacyPin = options.pinFindings?.find(({ code }) => code === "legacy-log-unavailable");
+	const rejectedPins = new Set(
+		(options.pinFindings ?? []).flatMap((finding) =>
+			finding.code === "attachment-directory-rejected" && isWellFormedKindV0(finding.name) ? [finding.name] : [],
+		),
+	);
 	const discoveryGeneration = directoryGeneration(paths.streams);
 	let legacyPresent = false;
 	try {
@@ -328,6 +347,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		legacyPresent = true;
 	}
 	const includeLegacy =
+		legacyPin !== undefined ||
 		legacyPresent ||
 		initial.state === "legacy-only" ||
 		(hasEndoStoreSentinelV0(initial) &&
@@ -338,6 +358,11 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		...attachmentIds(root, cap, findings, options.priority ?? []),
 	])
 		ids.set(endoEventStreamKeyV0(id), id);
+	if (options.only === undefined)
+		for (const attachmentId of rejectedPins) {
+			if (ids.size - (ids.has("legacy") ? 1 : 0) >= cap) break;
+			ids.set(`attachment:${attachmentId}`, { kind: "attachment", attachmentId });
+		}
 	const inventoryPath = commitmentInventoryDirectoryV0(root);
 	const inventoryGeneration = directoryGeneration(inventoryPath);
 	let commitmentInventory: EndoEventReadCoverageV0["commitmentInventory"] = "not-required";
@@ -388,12 +413,19 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		let completeness: EndoEventStreamCompletenessV0 = "absent";
 		let reason: string | null = null;
 		let evidenceLength = 0;
-		const localFindings: EndoEventStreamIntegrityFindingV0[] = [];
+		const localFindings: EndoEventStreamIntegrityFindingV0[] = (options.pinFindings ?? []).filter(
+			(finding) => finding.code === "discarded-bytes-beside-stream" && finding.stream === key,
+		);
 		const seal =
 			key === "legacy" && hasEndoStoreSentinelV0(initial) ? endoLegacySealPresenceV0(initial.sentinel.legacy) : null;
 		let measured: Parameters<typeof classifyEndoLegacySnapshotV0>[2] = null;
 		let observedSize: number | null = null;
 		try {
+			if (
+				(id.kind === "legacy" && legacyPin !== undefined) ||
+				(id.kind === "attachment" && rejectedPins.has(id.attachmentId))
+			)
+				throw new EndoLogUnreadableErrorV0("EACCES");
 			const path = endoEventStreamPathV0(root, id);
 			const receipt = id.kind === "attachment" ? endoAttachmentReceiptPathV0(root, id.attachmentId) : null;
 			const sample = () =>
@@ -494,8 +526,9 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 					}
 					if (key !== "legacy") {
 						const files = discardedBeside(path);
-						if (files.length > 0) {
-							localFindings.push({ code: "discarded-bytes-beside-stream", stream: key, files });
+						if (files.length > 0 || localFindings.some(({ code }) => code === "discarded-bytes-beside-stream")) {
+							if (files.length > 0)
+								localFindings.push({ code: "discarded-bytes-beside-stream", stream: key, files });
 							completeness = endoWeakestStandingV0([completeness, "incomplete-uncertain"]);
 							reason = "an earlier recovery cut bytes from this log; what they held is not established";
 						}
@@ -555,6 +588,12 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 						: 0;
 			} else if (completeness !== "budget-exhausted") legacySealVerified = completeness !== "unopenable";
 		}
+		if (id.kind === "legacy" && legacyPin !== undefined) {
+			localFindings.push(legacyPin);
+			reason = "legacy log could not be pinned safely";
+		} else if (id.kind === "attachment" && rejectedPins.has(id.attachmentId)) {
+			reason = "attachment could not be pinned safely";
+		}
 		streams.push({
 			standing: {
 				stream: id,
@@ -581,6 +620,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 	const barrierChanged =
 		(hasEndoStoreSentinelV0(initial) ? initial.raw : null) !== (hasEndoStoreSentinelV0(final) ? final.raw : null) ||
 		final.state === "initialising" ||
+		final.state === "barrier-contended" ||
 		final.state === "format-barrier-broken" ||
 		(hasEndoStoreSentinelV0(initial) && hasEndoStoreSentinelV0(final) && initial.witness !== final.witness);
 	if (barrierChanged)
@@ -639,7 +679,14 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 		commitmentInventory,
 		verification: allRead ? "global" : "local",
 	};
-	const validated = checkIntegrity(streams, allRead).map((stream): EndoEventStreamReadV0 => {
+	const dshLineage =
+		hasEndoStoreSentinelV0(initial) &&
+		initial.witness === "present" &&
+		endoLegacySealPresenceV0(initial.sentinel.legacy) !== null &&
+		commitmentInventory !== "unavailable"
+			? endoDshLegacyLineageVerifierV0(root, initial.raw, options.dshLineagePublicKey)
+			: undefined;
+	const validated = checkIntegrity(streams, allRead, dshLineage).map((stream): EndoEventStreamReadV0 => {
 		const verified = stream.events.slice(0, stream.evidenceLength);
 		const observed = stream.standing.watermark;
 		let newestEventAtMs: number | null = null;
@@ -674,7 +721,8 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 			},
 		};
 	});
-	for (const stream of validated) findings.push(...stream.standing.findings);
+	for (const stream of validated)
+		for (const finding of stream.standing.findings) if (!findings.includes(finding)) findings.push(finding);
 	return {
 		evidence: true,
 		coverage,
@@ -726,7 +774,11 @@ function ownerOf(producer: string): string | null {
  * - A parent this read could not resolve as evidence (only in unverified bytes, or possibly in a stream the read did not
  *   cover) quarantines the child, so a narrower read can never admit what a wider one would refuse.
  */
-function checkIntegrity(streams: readonly EndoEventStreamReadV0[], allRead: boolean): EndoEventStreamReadV0[] {
+function checkIntegrity(
+	streams: readonly EndoEventStreamReadV0[],
+	allRead: boolean,
+	dshLineage: ReturnType<typeof endoDshLegacyLineageVerifierV0> | undefined,
+): EndoEventStreamReadV0[] {
 	type Copy = { stream: EndoEventStreamKeyV0; event: EndoEventV0; diagnostic: boolean };
 	const index = new Map<string, Copy[]>();
 	for (const stream of streams)
@@ -770,7 +822,9 @@ function checkIntegrity(streams: readonly EndoEventStreamReadV0[], allRead: bool
 					if (
 						parent.stream === "legacy" &&
 						standing.stream.kind === "attachment" &&
-						ownerOf(parent.event.producer) === standing.stream.attachmentId
+						(isDshImportProducerV0(event.producer)
+							? dshLineage?.(standing.stream.attachmentId, event, parent.event) === true
+							: ownerOf(parent.event.producer) === standing.stream.attachmentId)
 					)
 						continue;
 					findings.push({
@@ -813,6 +867,20 @@ export interface EndoEventStreamCursorV0 {
 	readonly stream: EndoEventStreamKeyV0;
 	readonly afterSequence: number;
 	readonly prefixSha256: string | null;
+}
+
+export function endoEventStreamCursorV0(stream: EndoEventStreamReadV0, afterSequence: number): EndoEventStreamCursorV0 {
+	if (
+		!Number.isSafeInteger(afterSequence) ||
+		afterSequence < 0 ||
+		afterSequence > (stream.standing.watermark?.length ?? 0)
+	)
+		throw new TypeError("stream cursor is outside the verified prefix");
+	return {
+		stream: stream.standing.key,
+		afterSequence,
+		prefixSha256: prefixHash(stream.events, afterSequence),
+	};
 }
 
 export function pageEndoEventStreamV0(stream: EndoEventStreamReadV0, cursor?: EndoEventStreamCursorV0, limit = 1_000) {
@@ -972,20 +1040,6 @@ export function endoSessionStreamsV0(read: EndoEventStoreReadV0, sessionId: stri
 }
 
 /** Counts physical records, not unique event identities or sends. */
-export type EndoStreamCountV0 =
-	| { readonly kind: "exact"; readonly count: number; readonly streams: readonly EndoEventStreamKeyV0[] }
-	| {
-			readonly kind: "atLeast";
-			readonly count: number;
-			readonly streams: readonly EndoEventStreamKeyV0[];
-			readonly uncertainStreams: readonly EndoEventStreamKeyV0[];
-	  }
-	| {
-			readonly kind: "unavailable";
-			readonly coverage: EndoEventReadCoverageV0;
-			readonly reason: "barrier" | "absent" | "insufficient-coverage";
-	  };
-
 export function endoCountStreamEventsV0(read: EndoEventStoreReadV0, matches: (event: EndoEventV0) => boolean) {
 	const perStream: { stream: EndoEventStreamKeyV0; count: EndoStreamCountV0 }[] = [];
 	if (!read.evidence || read.coverage.verification !== "global") {

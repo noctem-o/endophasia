@@ -24,6 +24,7 @@ import { endoUpstreamOriginV0, startEndoRecordingProxyV0 } from "../adapters/ope
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { piProjectConfigurationDigestV0, piUserConfigurationDigestV0 } from "../adapters/pi/configuration.ts";
 import { fingerprintPiRuntimeV0 } from "../adapters/pi/identity.ts";
+import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoInitialBranchSetV0 } from "../protocol/initial-branch-set.ts";
 import {
 	ENDO_INITIAL_CHILD_EXECUTION_MAX_BYTES_V0,
@@ -34,6 +35,7 @@ import {
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
+import { endoCountStreamEventsV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import {
 	archiveEndoWorkspaceV0,
 	readEndoWorkspaceArchiveV0,
@@ -46,9 +48,10 @@ import {
 	readVerifiedCheckpointCandidateV0,
 } from "./checkpoint-candidate.ts";
 import { checkpointOutputParent } from "./checkpoint-filesystem.ts";
+import { completeEndoEventStreamsV0 } from "./event-evidence.ts";
 import { readVerifiedInitialBranchSetV0 } from "./initial-branch-set.ts";
 import { supportedInitialRuntimeArchiveV0 as supportedArchive } from "./initial-runtime-archive.ts";
-import { readEndoStoreEventsV0, trajectoryFromStoreV0 } from "./trajectory.ts";
+import { readEndoStoreEventsForAttachmentV0, trajectoryFromStoreV0 } from "./trajectory.ts";
 
 export interface InitialChildExecutionOptionsV0 {
 	source: string;
@@ -442,8 +445,7 @@ async function startInitialRuntimeV0(
 	if (!Buffer.from(archiveEndoWorkspaceV0(runtime).bytes).equals(Buffer.from(sourceArchive)))
 		throw new Error("runtime source reconstruction mismatch");
 	const store = join(area, "evidence");
-	mkdirSync(store, { mode: 0o700 });
-	const log = new EndoCaptureLogV0(store, key, "record", { async: true });
+	const log = new EndoCaptureLogV0(store, key, "record", { async: true, onAbsent: "initialise" });
 	context.log = log;
 	const proxy = await startEndoRecordingProxyV0({
 		upstream: plan.upstream,
@@ -550,7 +552,7 @@ async function startInitialRuntimeV0(
 		throw new Error("Pi startup model or state mismatch");
 	if (
 		session.piSessionId !== sessionId ||
-		readEndoStoreEventsV0(store).some((e) => e.kind === "harness.session-mismatch")
+		readEndoStoreEventsForAttachmentV0(store, "pi.initial-child").some((e) => e.kind === "harness.session-mismatch")
 	)
 		throw new Error("Pi did not open the requested fresh session");
 	const current = readVerifiedInitialBranchSetV0(plan.source, plan.replay, key, plan.outputParent, plan.preparation);
@@ -656,7 +658,7 @@ export async function executeInitialChildV0(
 		await proxy.close();
 		proxy = null;
 		runtimeContext.proxy = null;
-		log.close();
+		await log.close();
 		log = null;
 		runtimeContext.log = null;
 		const postBytes = archiveEndoWorkspaceV0(runtime).bytes;
@@ -683,7 +685,7 @@ export async function executeInitialChildV0(
 			stopped = false;
 		}
 		try {
-			runtimeContext.log?.close();
+			await runtimeContext.log?.close();
 		} catch {
 			stopped = false;
 		}
@@ -710,7 +712,7 @@ function observedEvidence(
 	const surface = harnessSurfacesOfCaptureV0(store, key);
 	if (surface.length !== 1 || surface[0]!.components.status !== "reported")
 		throw new Error("model request surface unavailable");
-	const trajectory = trajectoryFromStoreV0(store, `endo.session.pi.${sessionId}`);
+	const trajectory = trajectoryFromStoreV0(store, `endo.session.pi.${sessionId}`, { attachment: "pi.initial-child" });
 	return {
 		requestEventId: request.id,
 		requestDigest: payload.requestDigest,
@@ -851,7 +853,9 @@ function verifyCandidate(
 			throw new Error("plan or approval mismatch");
 		verifyInitialExecutionLineageV0(source, replay, key, r.plan, r.runtime);
 		const events = readEndoCaptureEventsV0(r.runtime.store);
-		if (readEndoStoreEventsV0(r.runtime.store).some((event) => event.kind === "harness.output-limit-exceeded"))
+		const readPi = readEndoEventStoreV0(r.runtime.store);
+		const streams = completeEndoEventStreamsV0(r.runtime.store, readPi);
+		if (streams.some(({ events }) => events.some((event) => event.kind === "harness.output-limit-exceeded")))
 			throw new Error("runtime stdout limit exceeded");
 		if (!completeEvidenceStore(endoCaptureRootV0(r.runtime.store)) || !completeEvidenceStore(r.runtime.store))
 			throw new Error("capture or Pi evidence log damaged");
@@ -922,10 +926,13 @@ function verifyCandidate(
 			})
 		)
 			throw new Error("single approved prompt not observed in model request");
-		const trajectory = trajectoryFromStoreV0(r.runtime.store, `endo.session.pi.${r.runtime.sessionId}`);
-		const attached = readEndoStoreEventsV0(r.runtime.store).filter((e) => e.kind === "harness.attached");
-		if (attached.length !== 1) throw new Error("Pi attachment count mismatch");
-		const attachment = attached[0]!.payload as unknown as {
+		const trajectory = trajectoryFromStoreV0(r.runtime.store, `endo.session.pi.${r.runtime.sessionId}`, {
+			attachment: "pi.initial-child",
+		});
+		const isAttached = (event: EndoEventV0) => event.kind === "harness.attached";
+		const { total: attached } = endoCountStreamEventsV0(readPi, isAttached);
+		if (attached.kind !== "exact" || attached.count !== 1) throw new Error("Pi attachment count mismatch");
+		const attachment = streams.flatMap(({ events }) => events.filter(isAttached))[0]!.payload as unknown as {
 			identityDigest?: string;
 			version?: string;
 			piSessionId?: string;
@@ -965,7 +972,7 @@ function verifyCandidate(
 			trajectory.layers.outcome.entries[0]?.outcome !== "completed"
 		)
 			throw new Error("trajectory incomplete or tool call observed");
-		if (readEndoStoreEventsV0(r.runtime.store).some((e) => e.kind === "tool.started" || e.kind === "tool.finished"))
+		if (streams.some(({ events }) => events.some((e) => e.kind === "tool.started" || e.kind === "tool.finished")))
 			throw new Error("tool call observed");
 		return { status: "verified", attemptId: r.plan.attemptId };
 	} catch (error) {

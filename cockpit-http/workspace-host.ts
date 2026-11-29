@@ -114,7 +114,9 @@ export class EndoWorkspaceHostV0 implements EndoCockpitWorkbenchV0 {
 			return this.#pairing.pair(isRecord(request.body) ? request.body.code : undefined);
 		if (!this.#pairing.granted(request.grant)) return refuse(401, "grant-required");
 		let answer: { status: number; body: unknown } | null = null;
-		const isCoordinatorStatus = a === "workspace" && b === "coordinator" && request.route.length === 2;
+		const isCoordinatorV1 = a === "workspace" && b === "coordinator" && c === "v1" && request.route.length === 3;
+		const isCoordinatorStatus =
+			a === "workspace" && b === "coordinator" && (request.route.length === 2 || isCoordinatorV1);
 		const isCoordinatorCoordination =
 			a === "workspace" && b === "coordinator" && c === "coordination" && request.route.length === 3;
 		const isCoordinatorOperations =
@@ -124,7 +126,9 @@ export class EndoWorkspaceHostV0 implements EndoCockpitWorkbenchV0 {
 			const project = this.#routes.view().project;
 			if (project?.launch !== "same") return refuse(403, "forbidden");
 			answer = isCoordinatorStatus
-				? await this.#coordinator.read(coordinator.root, project, coordinator.observe)
+				? isCoordinatorV1
+					? await this.#coordinator.readV1(coordinator.root, project, coordinator.observe)
+					: await this.#coordinator.read(coordinator.root, project, coordinator.observe)
 				: isCoordinatorCoordination
 					? await this.#coordinator.readCoordination(coordinator.root, project, coordinator.observe)
 					: await this.#coordinator.readOperations(coordinator.root, project);

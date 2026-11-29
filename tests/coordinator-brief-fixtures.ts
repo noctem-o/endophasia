@@ -118,6 +118,7 @@ export function createBriefFixtureV0(dir: string, kind: keyof typeof BRIEF_FIXTU
 		commit: git("rev-parse", "HEAD"),
 		clean: true,
 	};
+	if (kind !== "missing-sources") openTestLegacyStoreV0(root).close();
 	const store = new DevelopTasksStoreV0(root);
 	const project = store.registerProject({ name: "Coordinator fixture", path: repo, observedGitRoot: repo });
 	if (!project.ok) throw new Error(project.code);

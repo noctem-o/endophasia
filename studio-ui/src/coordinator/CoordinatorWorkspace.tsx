@@ -25,6 +25,7 @@ import {
 	type CoordinatorCoordinationReply,
 	type CoordinatorOperationsReply,
 	type CoordinatorProblem,
+	type StudioCoordinatorStatus,
 } from "./read.ts";
 import { useCoordinator } from "./use-coordinator.ts";
 
@@ -92,7 +93,7 @@ function SignalList({
 	);
 }
 
-function SummaryStrip({ status, filters }: { status: EndoCoordinatorStatusV0; filters: Filters }): ReactElement {
+function SummaryStrip({ status, filters }: { status: StudioCoordinatorStatus; filters: Filters }): ReactElement {
 	const tasksReady = status.sources.tasks.state === "ready";
 	const selected = status.projects.find((project) => project.id === filters.project);
 	const projects = selected === undefined ? status.projects : [selected];
@@ -182,7 +183,7 @@ function Board({
 	onJumpToTask,
 	onClearHighlight,
 }: {
-	status: EndoCoordinatorStatusV0;
+	status: StudioCoordinatorStatus;
 	coordinationReply: CoordinatorCoordinationReply | null;
 	operationsReply: CoordinatorOperationsReply | null;
 	filters: Filters;
@@ -369,6 +370,37 @@ function Board({
 								</div>
 							);
 						})}
+						{"eventStreams" in status
+							? status.eventStreams.map((row) => (
+									<div key={row.key} data-event-stream={row.key}>
+										<dt>
+											<code>{row.key}</code>
+										</dt>
+										<dd>
+											<span>{row.completeness}</span>
+											{row.freshness.newestEventAtMs === null ? (
+												<span>Freshness unavailable</span>
+											) : (
+												<Freshness
+													state={
+														row.completeness !== "complete"
+															? "incomplete"
+															: status.readAtMs - row.freshness.newestEventAtMs >= status.staleAfterMs
+																? "stale"
+																: "fresh"
+													}
+												/>
+											)}
+											{row.reason === null ? null : (
+												<span className="coordinator-source-note">{row.reason}</span>
+											)}
+											{[...new Set(row.findings.map(({ code }) => code))].map((code) => (
+												<span key={code}>{code}</span>
+											))}
+										</dd>
+									</div>
+								))
+							: null}
 					</dl>
 				</div>
 			</section>
@@ -515,14 +547,42 @@ function Board({
 					coordinationProblem !== null || coordination === null ? (
 						<CoordinationUnavailableBoard view="lanes" problem={coordinationProblem ?? "unavailable"} />
 					) : (
-						<ParticipantLanesView
-							projects={coordProjects}
-							taskTitles={taskTitles}
-							onJumpToTask={(taskId) => {
-								onViewMode("list");
-								onJumpToTask(taskId);
-							}}
-						/>
+						<>
+							<ParticipantLanesView
+								projects={coordProjects}
+								taskTitles={taskTitles}
+								onJumpToTask={(taskId) => {
+									onViewMode("list");
+									onJumpToTask(taskId);
+								}}
+							/>
+							{"eventStreams" in status ? (
+								<section className="coordinator-scope-group" aria-label="Recorded session stream standing">
+									<h3>Recorded session stream standing</h3>
+									<p className="coordinator-muted">
+										These event histories do not establish which assignment or runner is active.
+									</p>
+									{sessions.length === 0 ? (
+										<p>
+											{status.sources.events.state === "ready"
+												? "No scoped session rows."
+												: "Session evidence unavailable or incomplete."}
+										</p>
+									) : null}
+									{status.sessions
+										.filter((row) => sessions.some(({ sessionId }) => sessionId === row.sessionId))
+										.map((row) => (
+											<SessionCard
+												key={row.sessionId}
+												session={row}
+												eventStanding={row.eventStanding}
+												taskTitles={taskTitles}
+												onJumpToTask={onJumpToTask}
+											/>
+										))}
+								</section>
+							) : null}
+						</>
 					)
 				) : viewMode === "graph" ? (
 					coordinationProblem !== null || coordination === null ? (
@@ -715,6 +775,11 @@ function Board({
 							<SessionCard
 								key={session.sessionId}
 								session={session}
+								eventStanding={
+									"eventStreams" in status
+										? status.sessions.find((row) => row.sessionId === session.sessionId)?.eventStanding
+										: undefined
+								}
 								taskTitles={taskTitles}
 								onJumpToTask={onJumpToTask}
 							/>
@@ -796,6 +861,7 @@ function Board({
 
 export function CoordinatorWorkspace({
 	workbench,
+	streams,
 	onGrantRequired,
 	onHostRefresh,
 	onDevelop,
@@ -806,6 +872,7 @@ export function CoordinatorWorkspace({
 	onAtmosphere,
 }: {
 	workbench: WorkbenchState;
+	streams: boolean;
 	onGrantRequired(): void;
 	onHostRefresh(): void;
 	onDevelop(): void;
@@ -827,13 +894,18 @@ export function CoordinatorWorkspace({
 	const [density, setDensity] = useState<Density>("standard");
 	const [highlightedTask, setHighlightedTask] = useState<{ id: string; seq: number } | null>(null);
 	const { reply, coordinationReply, operationsReply, busy, lastSuccessAtMs, autoRefresh, toggleAutoRefresh, refresh } =
-		useCoordinator(grant, workbench.launchId, () => {
-			focusPairing.current = refreshButton.current === document.activeElement;
-			setGrantRefused(true);
-			setFilters(NO_FILTERS);
-			setHighlightedTask(null);
-			onGrantRequired();
-		});
+		useCoordinator(
+			grant,
+			workbench.launchId,
+			() => {
+				focusPairing.current = refreshButton.current === document.activeElement;
+				setGrantRefused(true);
+				setFilters(NO_FILTERS);
+				setHighlightedTask(null);
+				onGrantRequired();
+			},
+			streams,
+		);
 	useLayoutEffect(() => {
 		if (grant !== null) {
 			setGrantRefused(false);

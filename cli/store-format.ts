@@ -42,7 +42,7 @@ function status(argv: readonly string[]): void {
 		}
 	}
 	console.log(canonicalEndoJsonV0(printable(state)));
-	if (state.state === "format-barrier-broken") process.exitCode = 2;
+	if (state.state === "format-barrier-broken" || state.state === "barrier-contended") process.exitCode = 2;
 }
 
 function target(argv: readonly string[], flag: "--format" | "--to"): { root: string; commit: boolean } {

@@ -12,7 +12,7 @@ import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import { type WorkbenchApprovalRequestV0, WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { endoInterventionCaptureSourceV0 } from "../cli/intervention-capture.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -165,7 +165,7 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		await close();
 
 		// Read back from disk, by another reader.
-		const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+		const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 		const events: any[] = [];
 		for (let after = 0; ; ) {
 			const page = store.page({ afterSequence: after, limit: 10_000 });

@@ -6,7 +6,7 @@ All 50 cases in the C31 preload matrix passed on Arch Linux. It records filesyst
 
 DEVELOP refuses to infer sequential execution from independent stream positions. Coordinator v1 exposes per-stream standing and an uncertain or unavailable count when the basis cannot support an exact total. Studio uses a stream key and a prefix-bound cursor; selection is read-only and cannot retarget the attached host's workbench. No view exposes a merged timeline.
 
-## Synthetic polling measurement
+## Synthetic read measurement
 
 Arch Linux, Node 26.13.1, one committed E4 stream and one registry. Each route had a fresh server, warm OS cache, and 10 warm requests after its first request. Read-budget throttling was disabled; the other checks were enabled. Timings are milliseconds, shown as first request / warm median / warm maximum.
 
@@ -15,6 +15,6 @@ Arch Linux, Node 26.13.1, one committed E4 stream and one registry. Each route h
 | 100 | 0.04 MB | 71.2 / 14.5 / 21.5 | 35.8 / 13.4 / 18.0 |
 | 500 | 0.18 MB | 76.8 / 37.0 / 59.1 | 57.4 / 29.2 / 38.5 |
 
-Reproduce with `node scripts/bench-cockpit-http.ts --work <new-scratch-directory> --sizes 100,500 --repeat 10`. These figures describe this synthetic read path, not write throughput, multi-stream load or durability. Keep bounded polling for this tranche. SSE changes the notification transport, not the need to verify durable evidence on reconnect or reload.
+Reproduce with `node scripts/bench-cockpit-http.ts --work <new-scratch-directory> --sizes 100,500 --repeat 10`. These figures describe this synthetic read path, not write throughput, multi-stream load or durability. Keep bounded reads for this tranche: selection and refresh in Observe, existing polling in live views. SSE changes the notification transport, not the need to verify durable evidence on reconnect or reload.
 
 Installed Pi and Codex, real-model inference, and operational acceptance were not exercised by these results. Keep the sequential installed-provider run as step zero of the separate concurrent acceptance.

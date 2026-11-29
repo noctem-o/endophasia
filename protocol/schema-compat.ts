@@ -467,6 +467,6 @@ export const ENDO_WIRE_SCHEMAS_V0: readonly EndoDurableSchemaV0[] = [
 		schemaVersion: "endo.coordinator-status.v1",
 		status: "current",
 		boundary: "protocol/coordinator-status.ts (Studio HTTP and OpenClaw status replies)",
-		fixtures: [{ file: "full.json", sha256: "4e73402934a8f4d5116e823dcd05befb006657dbdbd42ac135ffe10983ac2b4b" }],
+		fixtures: [{ file: "full.json", sha256: "b3ad38e1408cfe2399daf196ced1d03ba1227461c5d62bed7d84221724dfd55f" }],
 	},
 ];

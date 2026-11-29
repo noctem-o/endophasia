@@ -445,9 +445,14 @@ async function startRun(text) {
 		emit({ type: "auto_retry_end", success: false, attempt: 1, finalError: "fake provider: retries exhausted" });
 	}
 	let next = text;
+	let holdForSteer = has("hold-run-until-steer");
 	for (;;) {
 		const again = await turn(run, next);
 		next = undefined;
+		if (holdForSteer) {
+			holdForSteer = false;
+			while (!run.aborted && steering.length === 0) await sleep(5);
+		}
 		if (run.aborted) break;
 		if (steering.length > 0) {
 			next = steering.shift();

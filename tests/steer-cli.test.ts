@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import { endoControlRequestV0 } from "../cli/control.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -69,7 +70,10 @@ describe("endo harness attach --control and endo steer, as processes (fake Pi)",
 		const child: ChildProcess = spawn(
 			process.execPath,
 			[CLI, "harness", "attach", root, "--pi", install.bin, "--cwd", cwd, "--control", "--prompt", "Count to forty"],
-			{ env: { ...process.env, ...fakePiEnv({ FAKE_PI_STEP_MS: "120" }) }, stdio: ["ignore", "pipe", "pipe"] },
+			{
+				env: { ...process.env, ...fakePiEnv({ FAKE_PI_SCENARIO: "hold-run-until-steer" }) },
+				stdio: ["ignore", "pipe", "pipe"],
+			},
 		);
 		cleanup.push(() => {
 			if (child.exitCode === null) child.kill("SIGKILL");
@@ -83,6 +87,13 @@ describe("endo harness attach --control and endo steer, as processes (fake Pi)",
 		const deadline = Date.now() + 30_000;
 		while (!existsSync(socket) && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
 		expect(existsSync(socket)).toBe(true);
+		let runActive = false;
+		while (!runActive && Date.now() < deadline) {
+			const status = await endoControlRequestV0(root, { type: "status" });
+			runActive = (status.result as { runActive?: boolean } | undefined)?.runActive === true;
+			if (!runActive) await new Promise((done) => setTimeout(done, 50));
+		}
+		expect(runActive).toBe(true);
 
 		// status offers the operations, each admitted or UNAVAILABLE with a reason.
 		const first = steer(["status", root, "--attachment", "pi.default"]);
@@ -95,8 +106,14 @@ describe("endo harness attach --control and endo steer, as processes (fake Pi)",
 
 		const proposed = steer(["propose", root, "--steer", "Endophasia steer: also say hello"]);
 		expect(proposed.status).toBe(0);
-		const proposal = proposed.reply!.result as { proposalId: string; proposalDigest: string; origin: string };
+		const proposal = proposed.reply!.result as {
+			proposalId: string;
+			proposalDigest: string;
+			origin: string;
+			runStartId: string | null;
+		};
 		expect(proposal.origin).toBe("operator-cli");
+		expect(proposal.runStartId).toMatch(/^endo\.event\./);
 
 		// Without the exact digest the decision is a deny; applying under it is refused, and exits 1.
 		const denied = steer(["authorize", root, proposal.proposalId, "--confirm", "0".repeat(64)]);
@@ -116,6 +133,7 @@ describe("endo harness attach --control and endo steer, as processes (fake Pi)",
 		expect(missing.reply!.result).toMatchObject({ status: "refused", reason: "not-authorized" });
 
 		const authorized = steer(["authorize", root, proposal.proposalId, "--confirm", proposal.proposalDigest]);
+		expect(authorized.status, JSON.stringify(authorized.reply)).toBe(0);
 		expect(authorized.reply!.result).toMatchObject({ decision: "allow", authority: { kind: "local-operator" } });
 		const applied = steer([
 			"apply",

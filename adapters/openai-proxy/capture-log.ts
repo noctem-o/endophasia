@@ -30,6 +30,7 @@ import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../../runtime/contracts
 import { EndoAsyncDurableQueueV0 } from "../../storage/async-append.ts";
 import { createEndoBlobStoreV0, type EndoBlobStoreV0 } from "../../storage/blob-store.ts";
 import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
+import { acquireEndoLegacyWriterLockV0, type EndoLegacyWriterLockV0 } from "../../storage/writer-lock.ts";
 
 /** The directory under a store root that holds the capture log. */
 export const ENDO_CAPTURE_DIRECTORY_V0 = "capture";
@@ -64,6 +65,7 @@ export class EndoCaptureLogV0 {
 	#sequence: number;
 	#next = 0;
 	#closed = false;
+	readonly #lock: EndoLegacyWriterLockV0;
 	readonly #queue: EndoAsyncDurableQueueV0 | null;
 
 	/**
@@ -86,11 +88,17 @@ export class EndoCaptureLogV0 {
 		this.root = endoCaptureRootV0(storeRoot);
 		this.key = key;
 		this.producer = `capture:${role}`;
-		this.events = createEndoDurableEventStoreV0(this.root);
-		this.blobs = createEndoBlobStoreV0(this.root, key);
-		this.#sequence = this.events.length;
-		this.#queue = options.queue ?? (options.async === true ? new EndoAsyncDurableQueueV0() : null);
-		this.#markInterrupted();
+		this.#lock = acquireEndoLegacyWriterLockV0(this.root, this.producer);
+		try {
+			this.events = createEndoDurableEventStoreV0(this.root, { writerLock: this.#lock });
+			this.blobs = createEndoBlobStoreV0(this.root, key);
+			this.#sequence = this.events.length;
+			this.#queue = options.queue ?? (options.async === true ? new EndoAsyncDurableQueueV0() : null);
+			this.#markInterrupted();
+		} catch (error) {
+			this.#lock.release();
+			throw error;
+		}
 	}
 
 	#markInterrupted(): void {
@@ -182,7 +190,11 @@ export class EndoCaptureLogV0 {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
-		this.events.close();
+		try {
+			this.events.close();
+		} finally {
+			this.#lock.release();
+		}
 	}
 }
 

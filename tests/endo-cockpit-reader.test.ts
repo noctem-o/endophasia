@@ -31,9 +31,10 @@ import {
 	validateEndoCockpitSessionTimelineV0,
 } from "../protocol/cockpit.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { createEndoFrameLogV0, endoFrameBytesV0 } from "../storage/log.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import {
 	ATTACHMENT,
 	CANARY,
@@ -65,6 +66,7 @@ import {
 	TEST_KEY,
 	validateEndoCockpitSnapshotV0,
 } from "./cockpit-keyed.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 afterAll(() => removeTempRoots((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -484,7 +486,7 @@ describe("independent histories and freshness", () => {
 		expect(second.runtimes[0]!.identity.source.watermark).not.toEqual(identity.watermark);
 		expect(second.runtimes[0]!.identity.source.watermark!.counts).toMatchObject({ change: 1, notification: 1 });
 
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event("tool.started", { toolName: "late" }, { id: "endo.event.late.1" }));
 		store.close();
 		const third = readEndoCockpitSnapshotV0(root);
@@ -500,7 +502,7 @@ describe("independent histories and freshness", () => {
 		expect(checkEndoCockpitSourceFreshnessV0(root, held)).toBe("unchanged");
 		expect(checkEndoCockpitSourceFreshnessV0(root, heldRegistry)).toBe("unchanged");
 
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event("tool.finished", {}, { id: "endo.event.late.2" }));
 		store.close();
 		expect(checkEndoCockpitSourceFreshnessV0(root, held)).toBe("advanced");
@@ -1341,4 +1343,12 @@ describe("public commitments under an explicit digest key (eighth review round, 
 			}
 		}
 	});
+});
+
+it("does not infer absence from a missing legacy path on an E4 or broken root (R3 F7)", () => {
+	const root = tempRoot();
+	initEndoEventStoreV0(root);
+	expect(readLogRaw(root, { digestKey: TEST_KEY }).source.condition.state).toBe("unopenable");
+	rmSync(endoStoreFormatPathsV0(root).lock);
+	expect(readLogRaw(root, { digestKey: TEST_KEY }).source.condition.state).toBe("unopenable");
 });

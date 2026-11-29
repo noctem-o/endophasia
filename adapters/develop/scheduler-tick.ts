@@ -30,9 +30,7 @@
 // - Never acquires `tasks.lock.<n>`, `coordination.lock.<n>`, or `events/session-attachment.lock`.
 
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
 import { arch, cpus, freemem, totalmem } from "node:os";
-import { join } from "node:path";
 import {
 	type EndoCoordinatorModelPoolMemberV0,
 	type EndoCoordinatorModelPoolV0,
@@ -83,8 +81,7 @@ import {
 	type EndoDevelopAutomationStoreOptionsV0,
 } from "../../storage/develop-automation.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../../storage/event-store.ts";
-import { checkDirectoriesSyncV0 } from "../../storage/write-once.ts";
+import { readEndoLegacySessionLogV0 } from "../../storage/event-store-read.ts";
 import { probeLocalEndpointV0 } from "../coordinator/model-pool-probe.ts";
 
 export interface EndoHardwareObserverInputV0 {
@@ -301,39 +298,20 @@ function defaultObserveLocalTurnLedger(args: {
 	readonly nowMs: number;
 }): ReadonlyMap<string, number> {
 	const counts = new Map<string, number>();
-	const eventsDir = join(args.root, "events");
-	const logPath = join(eventsDir, "events.log");
-	if (checkDirectoriesSyncV0([eventsDir]) !== "ok" || !existsSync(logPath)) return counts;
-	let store: ReturnType<typeof createEndoDurableEventStoreV0> | undefined;
-	try {
-		store = createEndoDurableEventStoreV0(args.root, {
-			readOnly: true,
-			maxReadBytes: 4 * 1024 * 1024,
-		});
-		let cursor = 0;
-		while (cursor < store.length) {
-			const page = store.page({ afterSequence: cursor, limit: 10_000 });
-			if (page.events.length === 0) break;
-			for (const ev of page.events) {
-				// Count canonical live-adapter turn-start events without double-counting derived lifecycle or dispatch events (Codex P2 #1).
-				if (ev.kind === "codex.turn-started") {
-					counts.set("codex-subscription", (counts.get("codex-subscription") ?? 0) + 1);
-				} else if (ev.kind === "agent.turn-started") {
-					const sid = ev.coordinates.sessionId ?? "";
-					const provider = sid.includes(".codex.")
-						? "codex-subscription"
-						: sid.includes(".pi.") || ev.producer.startsWith("pi")
-							? "pi-harness"
-							: "local-session";
-					counts.set(provider, (counts.get(provider) ?? 0) + 1);
-				}
-			}
-			cursor += page.events.length;
+	const log = readEndoLegacySessionLogV0(args.root, 4 * 1024 * 1024);
+	if (log.state === "unavailable") return counts;
+	for (const ev of log.events) {
+		if (ev.kind === "codex.turn-started") {
+			counts.set("codex-subscription", (counts.get("codex-subscription") ?? 0) + 1);
+		} else if (ev.kind === "agent.turn-started") {
+			const sid = ev.coordinates.sessionId ?? "";
+			const provider = sid.includes(".codex.")
+				? "codex-subscription"
+				: sid.includes(".pi.") || ev.producer.startsWith("pi")
+					? "pi-harness"
+					: "local-session";
+			counts.set(provider, (counts.get(provider) ?? 0) + 1);
 		}
-	} catch {
-		// Unreadable/oversized event log degrades cleanly to empty lower-bound counts.
-	} finally {
-		store?.close();
 	}
 	return counts;
 }

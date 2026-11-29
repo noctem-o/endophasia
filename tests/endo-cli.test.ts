@@ -11,8 +11,8 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoArtifactV0, EndoExperimentRecordV0 } from "../protocol/evolution.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -102,7 +102,7 @@ function flipByte(file: string, offset: number): void {
 }
 
 function seedEvents(root: string, count: number): void {
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	for (const [index] of Array.from({ length: count }).entries())
 		store.ingest(event(`endo.event.c${index + 1}`, index + 1));
 	store.close();

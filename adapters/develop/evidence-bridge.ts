@@ -11,21 +11,19 @@
 // - Never fabricates a missing cross-space association between a DEVELOP attempt and a protected-experiment candidate.
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ENDO_PROTECTED_ATTEMPT_ASSOCIATION_LABELS_V0 } from "../../protocol/develop-attempt-candidate-binding.ts";
 import type {
 	EndoBridgeProtectedExperimentV0,
 	EndoDevelopEvidenceBridgeV0,
 } from "../../protocol/develop-evidence-bridge.ts";
-import type { EndoEventV0 } from "../../protocol/event.ts";
 import {
 	type EndoProtectedTaskV0,
 	endoProtectedSuccessfulExchangesV1,
 	endoProtectedTrialIsModelConnectedV0,
 	endoProtectedTrialIsStagedV2,
 } from "../../protocol/protected-experiment.ts";
-import type { EndoSessionLogReadV0 } from "../../runtime/contracts/develop-attempt-execution.ts";
 import { DevelopAttemptsServiceV0 } from "../../runtime/contracts/develop-attempts.ts";
 import {
 	endoDevelopEvidenceBridgeV0,
@@ -37,7 +35,7 @@ import { DevelopAttemptsStoreV0 } from "../../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../../storage/event-store.ts";
+import { readEndoLegacySessionLogV0 } from "../../storage/event-store-read.ts";
 import { GitRevisionObserverV0 } from "../git/revision-observer.ts";
 import { gitStateReaderV0 } from "../git/state-observer.ts";
 import { EndoProtectedRefusalV0, inspectProtectedExperimentV0 } from "../sandbox/protected-report.ts";
@@ -63,31 +61,6 @@ export interface ReadDevelopEvidenceBridgeOptionsV0 {
 export type ReadDevelopEvidenceBridgeResultV0 =
 	| { ok: true; bridge: EndoDevelopEvidenceBridgeV0 }
 	| { ok: false; code: "bad-request" | "not-found" | "unreadable"; reason?: string };
-
-/** Read-only open of the event store log (matching cli/develop-service.ts without importing cli/). */
-function readSessionLogReadOnly(root: string): EndoSessionLogReadV0 {
-	if (!existsSync(join(root, "events", "events.log"))) return { state: "unavailable" };
-	let store: ReturnType<typeof createEndoDurableEventStoreV0>;
-	try {
-		store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	} catch {
-		return { state: "unavailable" };
-	}
-	try {
-		const recovery = store.recovery();
-		const events: EndoEventV0[] = [];
-		while (events.length < store.length) {
-			const page = store.page({ afterSequence: events.length, limit: 10_000 });
-			if (page.events.length === 0) return { state: "unavailable" };
-			events.push(...page.events);
-		}
-		return { state: recovery.truncated || recovery.sealed ? "partial" : "complete", events };
-	} catch {
-		return { state: "unavailable" };
-	} finally {
-		store.close();
-	}
-}
 
 /** Stream-hash a plain regular file read-only without following symlinks or allocating unbounded memory. */
 function verifyPlainFileSha256ReadOnly(path: string, expectedSha256: string, maxBytes: number): boolean {
@@ -432,7 +405,7 @@ export async function readDevelopEvidenceBridgeV0(
 	const observationsStore = new DevelopObservationsStoreV0(options.root);
 
 	const attemptsService = new DevelopAttemptsServiceV0(tasksStore, attemptsStore, {
-		sessionLog: () => readSessionLogReadOnly(options.root),
+		sessionLog: () => readEndoLegacySessionLogV0(options.root),
 	});
 	const got = attemptsService.get(options.attemptId);
 	if (!got.ok) {

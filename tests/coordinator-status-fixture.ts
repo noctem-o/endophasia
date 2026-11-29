@@ -16,7 +16,7 @@ import { DevelopReceiptsServiceV0 } from "../runtime/contracts/develop-receipts.
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { receiptAt, seedAttention, taskIn } from "./studio-attention-fixtures.ts";
 
 const roots: string[] = [];
@@ -93,7 +93,7 @@ export async function buildMissionBoardFixtureV0() {
 	addFailed("Retain source offsets", "f".repeat(40));
 	const file = tasks.read();
 	if (!file.ok) throw new Error("tasks refused");
-	const events = createEndoDurableEventStoreV0(root);
+	const events = openTestLegacyStoreV0(root);
 	for (const [i, [sid, offset, taskId]] of [
 		["endo.session.pi.board-active", 120_000, seeded.tasks.regressed],
 		["endo.session.pi.board-stale", 3_600_000, seeded.tasks.decide],
@@ -197,7 +197,7 @@ export async function buildCoordinatorStoreV0(options: { checkArgv?: string[]; r
 		if (!moved.ok) throw new Error(moved.code);
 		rev = moved.value.revision;
 	}
-	const events = createEndoDurableEventStoreV0(root);
+	const events = openTestLegacyStoreV0(root);
 	const now = Date.now();
 	const sid = COORDINATOR_FIXTURE_SESSION_V0;
 	events.ingest(

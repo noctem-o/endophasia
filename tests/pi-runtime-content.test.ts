@@ -51,10 +51,10 @@ import {
 	validateEndoHarnessFingerprintV1,
 } from "../protocol/harness.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { TEST_KEY } from "./cockpit-keyed.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -702,7 +702,7 @@ describe("history: v0 records stay what they were", () => {
 		const pi = attach(fake, root);
 		const session = await pi.openSession();
 		await session.close();
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const attached = store.page({ limit: 1000 }).events.filter((event) => event.kind === "harness.attached");
 		store.close();
 		expect(attached.length).toBeGreaterThan(0);

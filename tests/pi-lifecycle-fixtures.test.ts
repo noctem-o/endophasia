@@ -28,6 +28,7 @@ import {
 	piLifecycleOutputDirectoryV0,
 } from "../scripts/record-lifecycle-fixture.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/pi-lifecycle/fake-pi-1.0.0/", import.meta.url));
 const CONFORMANCE = fileURLToPath(new URL("../research/pi-conformance/", import.meta.url));
@@ -95,7 +96,7 @@ function replays(directory: string, name: string, provenance: ProvenanceV0): End
 	expect(canonicalEndoJsonV0(reduceEndoSessionOverviewV0(JSON.parse(JSON.stringify(events))))).toBe(first);
 	const root = mkdtempSync(join(tmpdir(), "endo-lifecycle-replay-"));
 	dirs.push(root);
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	for (const event of events) store.ingest(event);
 	store.close();
 	const reopened = createEndoDurableEventStoreV0(root, { readOnly: true });

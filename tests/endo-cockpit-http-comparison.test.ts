@@ -21,6 +21,7 @@ import { endoFrameBytesV0 } from "../storage/log.ts";
 import { event, ingestAll, removeTempRoots, tempRoot, treeHash } from "./cockpit-fixtures.ts";
 import { capabilityOf, get, raw, send, serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 afterEach(async () => {
 	vi.restoreAllMocks();
@@ -62,7 +63,7 @@ function dsh(
 	const header = JSON.parse(lines[0]!);
 	header.id = id;
 	lines[0] = JSON.stringify(header);
-	const store = storage.createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	try {
 		const report = importDshSessionBytesV0(Buffer.from(`${lines.join("\n")}\n`), store, {
 			digestKey: key,
@@ -422,7 +423,7 @@ describe("source selection, failures and read-only consistency", () => {
 		const b = coordinate(added);
 		vi.spyOn(storage, "createEndoDurableEventStoreV0").mockImplementationOnce((r, options) => {
 			const snapshot = original(r, options);
-			const writer = original(root);
+			const writer = openTestLegacyStoreV0(root);
 			for (const e of added) writer.ingest(e);
 			writer.close();
 			return snapshot;
@@ -442,7 +443,7 @@ describe("source selection, failures and read-only consistency", () => {
 		const bytes = readFileSync(
 			new URL("../research/dsh-native/fixtures/real/tool-read.events.jsonl", import.meta.url),
 		);
-		const store = storage.createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const options = { digestKey: OTHER_KEY, now: () => "2026-10-24T00:00:00Z" };
 		try {
 			const report = importDshSessionBytesV0(bytes.subarray(0, bytes.length - 30), store, options);

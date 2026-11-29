@@ -1,6 +1,7 @@
 // The DSH native cold importer (adapters/dsh-native/). Inputs are the committed REAL-runtime fixtures of the PR #70 study
 // (research/dsh-native/fixtures/real/, sanitised output of a real DSH 0.2.1-rc.2), plus SYNTHETIC variants built from them by code
 // (research/dsh-native/synthetic.ts). Each test says which, and the fixtures are never edited in place.
+
 import {
 	chmodSync,
 	cpSync,
@@ -40,7 +41,8 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { compareEndoTrajectoriesV0, endoRecordDigestV0 } from "../runtime/contracts/trajectory.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FIXTURES = join(ROOT, "research", "dsh-native", "fixtures", "real");
@@ -718,7 +720,7 @@ describe("no private content survives the whole path (SYNTHETIC canaries on a re
 		const dirtyHeader = { ...header, id: "/CANARY-SESSION-ID", cwd: "/CANARY-CWD/ws", agentPreset: "CANARY-PRESET" };
 		// Through the durable store, to disk, and out again as a trajectory.
 		const root = scratch();
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		const report = importDshSessionBytesV0(encodeFrames(dirtyHeader, dirty, 4), store, options);
 		expect(report.status, JSON.stringify(report.refusals)).toBe("imported");
 		const stored = store.page({ limit: 10000 }).events;
@@ -726,7 +728,7 @@ describe("no private content survives the whole path (SYNTHETIC canaries on a re
 		const outputs = [
 			canonicalEndoJsonV0(stored),
 			canonicalEndoJsonV0(t),
-			readFileSync(join(root, "events", "events.log")).toString("latin1"),
+			readEventLogBytesV0(root).toString("latin1"),
 		];
 		for (const canary of canaries) for (const output of outputs) expect(output, canary).not.toContain(canary);
 		store.close();

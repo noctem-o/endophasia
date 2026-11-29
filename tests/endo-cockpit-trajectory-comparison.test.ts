@@ -28,8 +28,8 @@ import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical
 import { createEndoEventStoreV0 } from "../runtime/contracts/event-store.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { compareEndoTrajectoriesV0, sealEndoTrajectoryV0 } from "../runtime/contracts/trajectory.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { OTHER_KEY, projectEndoCockpitTrajectoryComparisonV0 as projectWith, TEST_KEY } from "./cockpit-keyed.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
 const REAL = "research/pi-conformance/1.0.1/lifecycle";
@@ -57,7 +57,7 @@ function trajectory(directory: string, name: string): EndoTrajectoryV0 {
 	const events = lines(`${directory}/${name}.events.jsonl`);
 	const root = mkdtempSync(join(tmpdir(), "endo-comparison-"));
 	dirs.push(root);
-	const store = createEndoDurableEventStoreV0(root);
+	const store = openTestLegacyStoreV0(root);
 	for (const event of events) store.ingest(event);
 	store.close();
 	return trajectoryFromStoreV0(root, piSession(events), { label: STORE_LABEL });

@@ -29,17 +29,20 @@
  * truncateTo throw before touching the file: the read-only path for commands that only report.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
+	type BigIntStats,
 	closeSync,
 	constants,
 	fstatSync,
 	fsyncSync,
+	linkSync,
+	lstatSync,
 	openSync,
 	readFileSync,
 	readSync,
 	renameSync,
-	statSync,
+	rmSync,
 	writeSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -93,6 +96,7 @@ export interface EndoFrameLogReadV0 {
 	corruptAt: number | null;
 	/** The torn bytes after the valid prefix when `truncated`, else null. */
 	tail: EndoFrameLogTailV0 | null;
+	uncommittedTail?: EndoFrameLogTailV0;
 }
 
 /** A run of bytes that is not a frame: its length and its full sha256. */
@@ -125,6 +129,7 @@ export interface EndoFrameLogRecoveryV0 {
 	sealed: boolean;
 	/** The 1-based index of the first frame that failed verification, or null. */
 	corruptAt: number | null;
+	uncommittedTail?: EndoFrameLogTailV0;
 }
 
 /** The recovery report of one open: the read's classification plus what truncation (if any) discarded. */
@@ -141,6 +146,7 @@ export function endoFrameLogRecoveryV0(
 		discarded: discarded === null ? null : { ...discarded },
 		sealed: read.corruptAt !== null,
 		corruptAt: read.corruptAt,
+		...(read.uncommittedTail === undefined ? {} : { uncommittedTail: { ...read.uncommittedTail } }),
 	};
 }
 
@@ -168,7 +174,7 @@ export interface EndoFrameLogV0 {
 	 * be unreachable by read(), so the append would report success for bytes no reader can see. Recover a torn tail
 	 * with truncateTo first; a corrupt log is never appended to.
 	 */
-	append(payload: Uint8Array): number;
+	append(payload: Uint8Array, onSynced?: (frame: Buffer) => void): number;
 	/** Read and classify the whole file: the valid prefix, a torn tail, or a digest mismatch. */
 	read(): EndoFrameLogReadV0;
 	/**
@@ -178,6 +184,8 @@ export interface EndoFrameLogV0 {
 	 * or null when nothing was cut.
 	 */
 	truncateTo(count: number): EndoFrameLogDiscardV0 | null;
+	assertCurrent(): void;
+	sync(): void;
 	/** The number of frames known from the last read or append. */
 	length: number;
 }
@@ -196,35 +204,65 @@ export class EndoLogUnreadableErrorV0 extends TypeError {
 	}
 }
 
+const generation = (info: BigIntStats) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+
+export function endoLogGenerationV0(fd: number): string;
+export function endoLogGenerationV0(path: string): string | null;
+export function endoLogGenerationV0(path: string | number): string | null {
+	const info =
+		typeof path === "number"
+			? fstatSync(path, { bigint: true })
+			: lstatSync(path, { bigint: true, throwIfNoEntry: false });
+	return info === undefined ? null : generation(info);
+}
+
+export function syncEndoLogDirectoryV0(path: string): void {
+	const fd = openSync(path, "r");
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /**
  * The bytes of the log file; none when it does not exist; an EndoLogUnreadableErrorV0 when it exists and cannot be read.
  * Opens nonblocking without following a final symlink and verifies a regular file via fstat so a FIFO, socket, or device
  * never blocks synchronous readers.
  */
-function readLogBytes(path: string, maxBytes?: number): Buffer {
+export function readEndoLogBytesV0(path: string, maxBytes?: number, requirePresent = false): Buffer {
 	const flags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
 	let fd: number;
 	try {
 		fd = openSync(path, flags);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return Buffer.alloc(0);
+		if (code === "ENOENT" && !requirePresent) return Buffer.alloc(0);
 		throw new EndoLogUnreadableErrorV0(code ?? "unknown error");
 	}
 	try {
-		const st = fstatSync(fd);
+		const st = fstatSync(fd, { bigint: true });
 		if (st.isDirectory()) throw new EndoLogUnreadableErrorV0("EISDIR");
 		if (!st.isFile()) throw new EndoLogUnreadableErrorV0("ENOTREG");
 		if (maxBytes === undefined) return readFileSync(fd);
-		if (st.size > maxBytes) throw new EndoLogUnreadableErrorV0("EFBIG");
-		const bytes = Buffer.alloc(st.size + 1);
+		if (st.size > BigInt(maxBytes)) throw new EndoLogUnreadableErrorV0("EFBIG");
+		const size = Number(st.size);
+		const bytes = Buffer.alloc(size);
 		let at = 0;
 		while (at < bytes.length) {
 			const read = readSync(fd, bytes, at, bytes.length - at, at);
 			if (read === 0) break;
 			at += read;
 		}
-		if (at !== st.size) throw new EndoLogUnreadableErrorV0(at > maxBytes ? "EFBIG" : "EAGAIN");
+		const after = fstatSync(fd, { bigint: true });
+		if (after.size > BigInt(maxBytes)) throw new EndoLogUnreadableErrorV0("EFBIG");
+		if (at !== size || after.size !== st.size || after.ctimeNs !== st.ctimeNs)
+			throw new EndoLogUnreadableErrorV0("EAGAIN");
+		if (requirePresent) {
+			const named = lstatSync(path, { bigint: true });
+			if (named.dev !== st.dev || named.ino !== st.ino || named.ctimeNs !== st.ctimeNs)
+				throw new EndoLogUnreadableErrorV0("EAGAIN");
+		}
 		return bytes.subarray(0, at);
 	} catch (error) {
 		if (error instanceof EndoLogUnreadableErrorV0) throw error;
@@ -235,8 +273,47 @@ function readLogBytes(path: string, maxBytes?: number): Buffer {
 	}
 }
 
+export function decodeEndoFrameLogV0(buffer: Buffer): EndoFrameLogReadV0 {
+	const frames: Uint8Array[] = [];
+	let truncated = false;
+	let corruptAt: number | null = null;
+	let offset = 0;
+	let index = 0;
+	/** The end of the last valid frame: where a torn tail begins. */
+	let validEnd = 0;
+	while (offset < buffer.length) {
+		index += 1;
+		if (buffer.length - offset < 4) {
+			truncated = true;
+			break;
+		}
+		const length = buffer.readUInt32BE(offset);
+		offset += 4;
+		if (buffer.length - offset < length + DIGEST_LENGTH) {
+			truncated = true;
+			break;
+		}
+		const lengthStart = offset;
+		const payload = buffer.subarray(offset, offset + length);
+		offset += length + DIGEST_LENGTH;
+		const check = digestOf(Buffer.concat([buffer.subarray(lengthStart - 4, lengthStart), payload]));
+		if (!timingSafeEqual(check, buffer.subarray(offset - DIGEST_LENGTH, offset))) {
+			corruptAt = index;
+			break;
+		}
+		frames.push(Uint8Array.from(payload));
+		validEnd = offset;
+	}
+	const tail = truncated ? tailOf(buffer.subarray(validEnd)) : null;
+	return { frames, truncated, corruptAt, tail };
+}
+
 /** Create the durable frame log at `path` (the file is created on first append). */
-export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV0 = {}): EndoFrameLogV0 {
+export function createEndoFrameLogV0(
+	path: string,
+	options: EndoFrameLogOptionsV0 = {},
+	exclusive?: { decode?: (bytes: Buffer | null) => EndoFrameLogReadV0 },
+): EndoFrameLogV0 {
 	const readOnly = options.readOnly === true;
 	const refuseReadOnly = (operation: string): void => {
 		if (readOnly) throw new TypeError(`the log ${path} is open read-only; ${operation} is refused`);
@@ -245,79 +322,95 @@ export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV
 	let count = 0;
 	/** Set by a read that found a torn tail or a corrupt frame; cleared by truncateTo. */
 	let damaged = false;
-	/** The file size the last read, append or truncate left; a different size means someone else wrote. */
-	let knownBytes = 0;
-
-	const currentBytes = (): number => {
-		try {
-			return statSync(path).size;
-		} catch {
-			return 0;
-		}
+	const identity = () => endoLogGenerationV0(path);
+	let knownIdentity: string | null = null;
+	const assertCurrent = (): void => {
+		if (!loaded || identity() !== knownIdentity)
+			throw new TypeError("the exclusive log generation changed; reopen the store to verify it");
 	};
 
 	const read = (): EndoFrameLogReadV0 => {
-		const frames: Uint8Array[] = [];
-		let truncated = false;
-		let corruptAt: number | null = null;
-		const buffer = readLogBytes(path, options.maxReadBytes);
-		let offset = 0;
-		let index = 0;
-		/** The end of the last valid frame: where a torn tail begins. */
-		let validEnd = 0;
-		while (offset < buffer.length) {
-			index += 1;
-			if (buffer.length - offset < 4) {
-				truncated = true;
-				break;
-			}
-			const length = buffer.readUInt32BE(offset);
-			offset += 4;
-			if (buffer.length - offset < length + DIGEST_LENGTH) {
-				truncated = true;
-				break;
-			}
-			const lengthStart = offset;
-			const payload = buffer.subarray(offset, offset + length);
-			offset += length + DIGEST_LENGTH;
-			const check = digestOf(Buffer.concat([buffer.subarray(lengthStart - 4, lengthStart), payload]));
-			if (!timingSafeEqual(check, buffer.subarray(offset - DIGEST_LENGTH, offset))) {
-				corruptAt = index;
-				break;
-			}
-			frames.push(Uint8Array.from(payload));
-			validEnd = offset;
+		const before = identity();
+		if (exclusive !== undefined && loaded && before !== knownIdentity) throw new EndoLogUnreadableErrorV0("EAGAIN");
+		let decoded: EndoFrameLogReadV0;
+		try {
+			const buffer =
+				exclusive !== undefined && before === null
+					? null
+					: readEndoLogBytesV0(
+							path,
+							exclusive === undefined ? options.maxReadBytes : (options.maxReadBytes ?? Number.MAX_SAFE_INTEGER),
+							exclusive !== undefined,
+						);
+			decoded = exclusive?.decode?.(buffer) ?? decodeEndoFrameLogV0(buffer ?? Buffer.alloc(0));
+		} catch (error) {
+			if (exclusive !== undefined && before !== identity()) throw new EndoLogUnreadableErrorV0("EAGAIN");
+			throw error;
 		}
-		count = frames.length;
-		loaded = true;
-		damaged = truncated || corruptAt !== null;
-		knownBytes = buffer.length;
-		const tail = truncated ? tailOf(buffer.subarray(validEnd)) : null;
-		return { frames, truncated, corruptAt, tail };
+		const after = identity();
+		if (exclusive !== undefined && before !== after) throw new EndoLogUnreadableErrorV0("EAGAIN");
+		count = decoded.frames.length;
+		loaded = before === after;
+		damaged = decoded.truncated || decoded.corruptAt !== null || decoded.uncommittedTail !== undefined;
+		knownIdentity = after;
+		return decoded;
 	};
 
 	return {
-		append(payload: Uint8Array): number {
+		append(payload: Uint8Array, onSynced?: (frame: Buffer) => void): number {
 			refuseReadOnly("append");
-			if (!loaded || currentBytes() !== knownBytes) read();
+			if (!loaded || (exclusive === undefined && identity() !== knownIdentity)) read();
+			if (!loaded) throw new EndoLogUnreadableErrorV0("EAGAIN");
+			if (exclusive !== undefined) assertCurrent();
 			if (damaged) {
 				throw new TypeError(
 					"the log has a torn tail or a corrupt frame; recover it with truncateTo before appending",
 				);
 			}
 			const frame = frameOf(payload);
-			const fd = openSync(path, "a");
+			const creating = knownIdentity === null;
+			const fd = openSync(
+				path,
+				constants.O_WRONLY |
+					constants.O_APPEND |
+					constants.O_NOFOLLOW |
+					(knownIdentity === null ? constants.O_CREAT | constants.O_EXCL : 0),
+				0o666,
+			);
 			try {
+				const before = fstatSync(fd, { bigint: true });
+				if (!creating && generation(before) !== knownIdentity) throw new EndoLogUnreadableErrorV0("EAGAIN");
 				writeExactSyncV0(fd, frame, path);
+				const written = exclusive === undefined ? undefined : fstatSync(fd, { bigint: true });
 				fsyncSync(fd);
+				if (creating && exclusive !== undefined) syncEndoLogDirectoryV0(dirname(path));
+				const next = written === undefined ? endoLogGenerationV0(fd) : generation(written);
+				if (written !== undefined && (written.size !== before.size + BigInt(frame.length) || identity() !== next))
+					throw new EndoLogUnreadableErrorV0("EAGAIN");
+				onSynced?.(frame);
+				knownIdentity = next;
+				if (exclusive !== undefined) assertCurrent();
 			} finally {
 				closeSync(fd);
 			}
 			count += 1;
-			knownBytes += frame.length;
 			return count;
 		},
 		read,
+		assertCurrent,
+		sync() {
+			refuseReadOnly("sync");
+			assertCurrent();
+			if (knownIdentity === null) return;
+			const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			try {
+				if (endoLogGenerationV0(fd) !== knownIdentity) throw new EndoLogUnreadableErrorV0("EAGAIN");
+				fsyncSync(fd);
+				assertCurrent();
+			} finally {
+				closeSync(fd);
+			}
+		},
 		truncateTo(cut: number): EndoFrameLogDiscardV0 | null {
 			refuseReadOnly("truncateTo");
 			if (!Number.isInteger(cut) || cut < 0) throw new TypeError("truncateTo count must be a non-negative integer");
@@ -329,43 +422,69 @@ export function createEndoFrameLogV0(path: string, options: EndoFrameLogOptionsV
 			const out = Buffer.concat(frames.slice(0, cut).map(frameOf));
 			// The kept frames verified, and framing is deterministic, so `out` is byte-for-byte the file's prefix and
 			// everything after it is what this call removes. Preserve it before the file is replaced.
-			const original = readLogBytes(path);
+			const original = readEndoLogBytesV0(
+				path,
+				exclusive === undefined ? undefined : (options.maxReadBytes ?? Number.MAX_SAFE_INTEGER),
+				exclusive !== undefined,
+			);
+			if (exclusive !== undefined) assertCurrent();
 			const cutBytes = original.subarray(out.length);
 			let discarded: EndoFrameLogDiscardV0 | null = null;
 			if (cutBytes.length > 0) {
 				const cutTail = tailOf(cutBytes);
 				discarded = { ...cutTail, preservedAt: `${path}.discarded-${cutTail.sha256.slice(0, 16)}` };
-				const keepFd = openSync(discarded.preservedAt, "w");
+				const keep = discarded.preservedAt;
+				const stage = exclusive === undefined ? keep : `${path}.preserve-tmp-${randomUUID()}`;
 				try {
-					writeExactSyncV0(keepFd, cutBytes, discarded.preservedAt);
-					fsyncSync(keepFd);
+					const keepFd = openSync(stage, exclusive === undefined ? "w" : "wx");
+					try {
+						writeExactSyncV0(keepFd, cutBytes, stage);
+						fsyncSync(keepFd);
+					} finally {
+						closeSync(keepFd);
+					}
+					if (exclusive !== undefined) {
+						try {
+							linkSync(stage, keep);
+						} catch (error) {
+							if (
+								(error as NodeJS.ErrnoException).code !== "EEXIST" ||
+								!readEndoLogBytesV0(keep, cutBytes.length, true).equals(cutBytes)
+							)
+								throw error;
+						}
+						syncEndoLogDirectoryV0(dirname(path));
+					}
 				} finally {
-					closeSync(keepFd);
+					if (exclusive !== undefined) rmSync(stage, { force: true });
 				}
 			}
-			const tmp = `${path}.tmp`;
-			const fd = openSync(tmp, "w");
+			const tmp = exclusive === undefined ? `${path}.tmp` : `${path}.tmp-${randomUUID()}`;
 			try {
-				writeExactSyncV0(fd, out, tmp);
-				fsyncSync(fd);
+				const fd = openSync(tmp, exclusive === undefined ? "w" : "wx");
+				try {
+					writeExactSyncV0(fd, out, tmp);
+					fsyncSync(fd);
+					if (exclusive !== undefined) assertCurrent();
+					renameSync(tmp, path);
+					const next = endoLogGenerationV0(fd);
+					syncEndoLogDirectoryV0(dirname(path));
+					knownIdentity = exclusive === undefined ? identity() : next;
+					if (exclusive !== undefined) assertCurrent();
+				} finally {
+					closeSync(fd);
+				}
 			} finally {
-				closeSync(fd);
-			}
-			renameSync(tmp, path);
-			const dirFd = openSync(dirname(path), "r");
-			try {
-				fsyncSync(dirFd);
-			} finally {
-				closeSync(dirFd);
+				if (exclusive !== undefined) rmSync(tmp, { force: true });
 			}
 			loaded = true;
 			damaged = false;
-			knownBytes = out.length;
 			count = cut;
 			return discarded;
 		},
 		get length(): number {
 			if (!loaded) read();
+			if (exclusive !== undefined) assertCurrent();
 			return count;
 		},
 	};

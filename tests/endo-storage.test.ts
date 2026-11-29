@@ -11,9 +11,9 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoArtifactV0, EndoCandidateV0, EndoExperimentRecordV0, EndoMutationV0 } from "../protocol/evolution.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
 import { createEndoFrameLogV0 } from "../storage/log.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -337,7 +337,7 @@ describe("storage/event-store.ts — the durable event store", () => {
 
 	it("reopens with the identical page and record, and rejects duplicates and invalid events", () => {
 		const root = tempDir("endo-events-");
-		const first = createEndoDurableEventStoreV0(root);
+		const first = openTestLegacyStoreV0(root);
 		expect(first.recovery()).toEqual({ ...CLEAN_RECOVERY, discardedPartial: false });
 		for (const [index, id] of EVENT_IDS.entries()) first.ingest(event(id, index + 1));
 		expect(first.length).toBe(3);
@@ -346,7 +346,7 @@ describe("storage/event-store.ts — the durable event store", () => {
 		const pageBefore = canonicalEndoJsonV0(first.page());
 		const recordBefore = canonicalEndoJsonV0(first.record(RECORD_ID));
 		first.close();
-		const second = createEndoDurableEventStoreV0(root);
+		const second = openTestLegacyStoreV0(root);
 		expect(second.recovery()).toEqual({ ...CLEAN_RECOVERY, discardedPartial: false });
 		expect(second.length).toBe(3);
 		expect(canonicalEndoJsonV0(second.page())).toBe(pageBefore);
@@ -355,7 +355,7 @@ describe("storage/event-store.ts — the durable event store", () => {
 
 	it("pages by cursor and limit", () => {
 		const root = tempDir("endo-events-page-");
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		for (const [index, id] of EVENT_IDS.entries()) store.ingest(event(id, index + 1));
 		const first = store.page({ limit: 2 });
 		expect(first.events.map((value) => value.id)).toEqual(["endo.event.s1", "endo.event.s2"]);
@@ -367,12 +367,12 @@ describe("storage/event-store.ts — the durable event store", () => {
 
 	it("recovers a torn tail and keeps appending", () => {
 		const root = tempDir("endo-events-torn-");
-		const first = createEndoDurableEventStoreV0(root);
+		const first = openTestLegacyStoreV0(root);
 		first.ingest(event("endo.event.s1", 1));
 		first.ingest(event("endo.event.s2", 2));
 		first.close();
 		rawAppend(logFile(root), Buffer.from("torn-tail-bytes"));
-		const second = createEndoDurableEventStoreV0(root);
+		const second = openTestLegacyStoreV0(root);
 		expect(second.recovery()).toEqual({
 			...cutRecovery(logFile(root), Buffer.from("torn-tail-bytes")),
 			discardedPartial: true,
@@ -384,12 +384,12 @@ describe("storage/event-store.ts — the durable event store", () => {
 
 	it("seals on a corrupted frame, keeps the valid prefix readable, and disables append", () => {
 		const root = tempDir("endo-events-sealed-");
-		const first = createEndoDurableEventStoreV0(root);
+		const first = openTestLegacyStoreV0(root);
 		first.ingest(event("endo.event.s1", 1));
 		first.ingest(event("endo.event.s2", 2));
 		first.close();
 		flipByte(logFile(root), frameStart(logFile(root), 1) + 4 + 1);
-		const second = createEndoDurableEventStoreV0(root);
+		const second = openTestLegacyStoreV0(root);
 		expect(second.recovery()).toEqual({ ...CLEAN_RECOVERY, discardedPartial: false, sealed: true, corruptAt: 2 });
 		expect(second.length).toBe(1);
 		expect(second.page().events.map((value) => value.id)).toEqual(["endo.event.s1"]);
@@ -399,11 +399,11 @@ describe("storage/event-store.ts — the durable event store", () => {
 
 	it("seals at frame one with an empty prefix", () => {
 		const root = tempDir("endo-events-sealed1-");
-		const first = createEndoDurableEventStoreV0(root);
+		const first = openTestLegacyStoreV0(root);
 		first.ingest(event("endo.event.s1", 1));
 		first.close();
 		flipByte(logFile(root), 4 + 1);
-		const second = createEndoDurableEventStoreV0(root);
+		const second = openTestLegacyStoreV0(root);
 		expect(second.recovery()).toEqual({ ...CLEAN_RECOVERY, discardedPartial: false, sealed: true, corruptAt: 1 });
 		expect(second.length).toBe(0);
 		expect(() => second.ingest(event("endo.event.s2", 2))).toThrow(/sealed/);
@@ -412,27 +412,27 @@ describe("storage/event-store.ts — the durable event store", () => {
 	it("refuses to open a log whose frames duplicate ids, violate the event rules, or do not decode", () => {
 		const clean = (prefix: string) => {
 			const root = tempDir(prefix);
-			const store = createEndoDurableEventStoreV0(root);
+			const store = openTestLegacyStoreV0(root);
 			store.ingest(event("endo.event.s1", 1));
 			store.close();
 			return root;
 		};
 		const duplicate = clean("endo-events-dup-");
 		createEndoFrameLogV0(logFile(duplicate)).append(Buffer.from(canonicalEndoJsonV0(event("endo.event.s1", 1))));
-		expect(() => createEndoDurableEventStoreV0(duplicate)).toThrow(TypeError);
+		expect(() => openTestLegacyStoreV0(duplicate)).toThrow(TypeError);
 		const invalid = clean("endo-events-invalid-");
 		createEndoFrameLogV0(logFile(invalid)).append(
 			Buffer.from(JSON.stringify({ ...event("endo.event.s2", 2), id: "endo.session.s1" })),
 		);
-		expect(() => createEndoDurableEventStoreV0(invalid)).toThrow(TypeError);
+		expect(() => openTestLegacyStoreV0(invalid)).toThrow(TypeError);
 		const undecodable = clean("endo-events-binary-");
 		createEndoFrameLogV0(logFile(undecodable)).append(Buffer.from([0xff, 0xfe]));
-		expect(() => createEndoDurableEventStoreV0(undecodable)).toThrow(/does not decode as UTF-8 JSON/);
+		expect(() => openTestLegacyStoreV0(undecodable)).toThrow(/does not decode as UTF-8 JSON/);
 	});
 
 	it("every operation throws after close", () => {
 		const root = tempDir("endo-events-closed-");
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		store.ingest(event("endo.event.s1", 1));
 		store.close();
 		expect(() => store.length).toThrow(TypeError);

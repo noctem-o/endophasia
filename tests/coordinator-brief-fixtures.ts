@@ -8,7 +8,7 @@ import { DevelopAttemptsServiceV0 } from "../runtime/contracts/develop-attempts.
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { receiptAt, taskIn } from "./studio-attention-fixtures.ts";
 
 export const BRIEF_FIXTURES = {
@@ -165,7 +165,7 @@ export function createBriefFixtureV0(dir: string, kind: keyof typeof BRIEF_FIXTU
 	}
 	if (kind !== "missing-sources") {
 		mkdirSync(join(root, "develop", "receipts"), { recursive: true });
-		const events = createEndoDurableEventStoreV0(root);
+		const events = openTestLegacyStoreV0(root);
 		try {
 			{
 				const sid = "endo.session.pi.fixture";

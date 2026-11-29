@@ -35,7 +35,11 @@ import { createEndoArtifactStoreV0 } from "../../storage/artifacts.ts";
 import { endoDigestKeyFromEnvironmentV0 } from "../../storage/digest-key.ts";
 import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
 import { type EndoHarnessRegistryV0, openEndoHarnessRegistryV0 } from "../../storage/harness-registry.ts";
-import { acquireEndoEventStoreWriterLockV0, EndoStoreLockedErrorV0 } from "../../storage/writer-lock.ts";
+import {
+	acquireEndoLegacyWriterLockV0,
+	type EndoLegacyWriterLockV0,
+	EndoStoreLockedErrorV0,
+} from "../../storage/writer-lock.ts";
 import type { ProcessCleanupV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	type RpcDiagnosticV0,
@@ -524,9 +528,9 @@ export class PiStoreLockedErrorV0 extends EndoStoreLockedErrorV0 {
  * Take the store root's writer lock: one session attachment per root at a time, shared across Pi and Codex so two
  * writers cannot concurrently extend the event log. Delegates to `storage/writer-lock.ts`.
  */
-function acquireWriterLock(root: string, attachment: string): () => void {
+function acquireWriterLock(root: string, attachment: string): EndoLegacyWriterLockV0 {
 	try {
-		return acquireEndoEventStoreWriterLockV0(root, attachment);
+		return acquireEndoLegacyWriterLockV0(root, attachment);
 	} catch (error) {
 		if (error instanceof EndoStoreLockedErrorV0) {
 			throw new PiStoreLockedErrorV0(error.path, error.holder, error.recoveryHint);
@@ -600,9 +604,10 @@ export class PiSessionAttachmentV0 {
 		this.owner = owner;
 		this.#fingerprint = fingerprint;
 		this.#capabilityState = state;
-		this.#releaseLock = acquireWriterLock(owner.options.root, owner.attachment);
+		const lock = acquireWriterLock(owner.options.root, owner.attachment);
+		this.#releaseLock = lock.release;
 		try {
-			this.store = createEndoDurableEventStoreV0(owner.options.root);
+			this.store = createEndoDurableEventStoreV0(owner.options.root, { writerLock: lock });
 		} catch (error) {
 			this.#releaseLock();
 			throw error;

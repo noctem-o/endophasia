@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { EndoCapabilityEvidenceV0, EndoCapabilityStateV0, EndoHarnessFingerprintV0 } from "../protocol/harness.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const target = process.argv[2];
@@ -25,7 +26,8 @@ const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"
 const fixtures = join(root, "tests/fixtures/pi-lifecycle/fake-pi-1.0.0");
 const specimen = join(root, "research/pi-conformance/1.0.0");
 
-const store = createEndoDurableEventStoreV0(target);
+const writerLock = acquireEndoLegacyWriterLockV0(target, "endo.seed-cockpit-demo");
+const store = createEndoDurableEventStoreV0(target, { writerLock });
 let events = 0;
 for (const name of ["completes", "killed-and-resumed", "stop-mid-turn"]) {
 	for (const line of readFileSync(join(fixtures, `${name}.events.jsonl`), "utf8")
@@ -36,6 +38,7 @@ for (const name of ["completes", "killed-and-resumed", "stop-mid-turn"]) {
 	}
 }
 store.close();
+writerLock.release();
 
 const registry = openEndoHarnessRegistryV0(target, "pi.default");
 registry.append("fingerprint", {

@@ -9,9 +9,9 @@ import { recordPiCassetteSessionV0, replayPiCassetteSessionV0 } from "../cli/cas
 import { readVerifiedCheckpointCandidateV0 } from "../cli/checkpoint-candidate.ts";
 import { readEndoStoreEventsV0 } from "../cli/trajectory.ts";
 import { endoFixtureDigestKeyPathV0, loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 async function fixture(governedToolFree = true) {
 	const base = mkdtempSync(join(tmpdir(), "endo-governed-cassette-"));
@@ -82,7 +82,7 @@ describe("governed cassette single-turn opt-in", () => {
 			expect(readVerifiedCheckpointCandidateV0(f.source, f.replay, f.key).status).toBe("qualified");
 			// The trajectory can still compare EXACT when launch metadata changes: qualification must re-read it.
 			const event = readEndoStoreEventsV0(f.replay).find((entry) => entry.kind === "harness.attached")!;
-			const store = createEndoDurableEventStoreV0(f.replay);
+			const store = openTestLegacyStoreV0(f.replay);
 			store.ingest({ ...event, id: `${event.id}.duplicate`, sequence: store.length + 1 });
 			store.close();
 			expect(() => verifyGovernedCassetteReplayV0(f.source, f.replay, events, f.key)).toThrow("ambiguous");

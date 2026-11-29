@@ -21,10 +21,10 @@ import {
 } from "../cli/initial-child-execution.ts";
 import { readEndoStoreEventsV0 } from "../cli/trajectory.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { archiveEndoWorkspaceV0 } from "../storage/workspace-snapshot.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { verifiedInitialCheckpointFixtureV0 } from "./fixtures/verified-initial-checkpoint.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { isProcessRunningV0 } from "./helpers/process-lifecycle.ts";
 
 let fixture: Awaited<ReturnType<typeof verifiedInitialCheckpointFixtureV0>>;
@@ -567,7 +567,7 @@ describe("governed initial child execution", () => {
 		const root = join(result.area, "evidence");
 		const events = readEndoStoreEventsV0(root);
 		const last = events.at(-1)!;
-		const store = createEndoDurableEventStoreV0(root);
+		const store = openTestLegacyStoreV0(root);
 		try {
 			store.ingest({
 				...last,

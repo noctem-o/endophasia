@@ -32,7 +32,6 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { type EndoKeyedDigestV0, endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import { endoFixtureDigestKeyPathV0, loadEndoFixtureDigestKeyV0 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import {
 	archiveEndoWorkspaceV0,
 	pinEndoWorkspaceTimesV0,
@@ -40,6 +39,7 @@ import {
 } from "../storage/workspace-snapshot.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { type FakePiInstall, installFakePi } from "./fixtures/fake-pi/install.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const keyPath = endoFixtureDigestKeyPathV0();
 const key = loadEndoFixtureDigestKeyV0(keyPath);
@@ -131,7 +131,7 @@ function rewriteCapture(root: string, mutate: (events: EndoEventV0[]) => void): 
 	const events = structuredClone(readEndoCaptureEventsV0(root));
 	mutate(events);
 	rmSync(join(endoCaptureRootV0(root), "events", "events.log"));
-	const store = createEndoDurableEventStoreV0(endoCaptureRootV0(root));
+	const store = openTestLegacyStoreV0(endoCaptureRootV0(root));
 	try {
 		for (const event of events) store.ingest(event);
 	} finally {

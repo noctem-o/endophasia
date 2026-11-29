@@ -147,11 +147,17 @@ export function dshImportCommand(argv: readonly string[]): void {
 		if (routed) {
 			const read = readEndoEventStoreV0(root, { only: [legacy, own] });
 			if (!read.evidence) throw new TypeError(`DSH import cannot verify destination history: ${read.reason}`);
-			if (read.format === "legacy-seal-drift")
-				throw new TypeError("DSH import requires a verified legacy segment to resume");
+			if (
+				read.format === "legacy-seal-drift" ||
+				read.legacySealVerified !== true ||
+				read.coverage.commitmentInventory === "unavailable"
+			)
+				throw new TypeError("DSH import requires verified destination commitments and legacy history");
 			for (const stream of read.streams) {
 				if (stream.standing.localCompleteness !== "complete" && stream.standing.localCompleteness !== "absent")
 					throw new TypeError("DSH import requires a clean destination event stream; no recovery was performed");
+				if ((stream.standing.watermark?.length ?? 0) !== stream.localLength)
+					throw new TypeError("DSH import cannot resume a destination stream with conflicting event evidence");
 				for (const event of stream.events.slice(0, stream.localLength)) combined.ingest(event);
 			}
 		}

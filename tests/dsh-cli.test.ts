@@ -30,7 +30,12 @@ import * as storeModule from "../storage/event-store.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { createEndoFrameLogV0 } from "../storage/log.ts";
-import { initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import {
+	attachEndoEventStoreWriterV0,
+	initEndoEventStoreV0,
+	migrateEndoEventStoreV0,
+} from "../storage/store-format-write.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -617,4 +622,27 @@ it("reimports a sealed legacy prefix idempotently after migration", () => {
 	report(attempt(root, args), "unchanged", 0);
 	expect(readFileSync(logPath(root))).toEqual(before);
 	expect(existsSync(join(dest, "events", "attachments", "dsh.import", "events.log"))).toBe(false);
+});
+
+it.each(["anchor", "provenance"] as const)("refuses an E4 import with unverified %s without writing", (damage) => {
+	const root = scratch();
+	const dir = source(root);
+	const dest = join(root, "store");
+	initEndoEventStoreV0(dest);
+	const writer = attachEndoEventStoreWriterV0(dest, "dsh.import");
+	try {
+		writer.store.ingest(concurrentEvent(damage === "anchor" ? "dsh.import" : "pi.other"));
+	} finally {
+		writer.close();
+	}
+	if (damage === "anchor") rmSync(join(dest, "events", "attachment-commitments", "FORMAT"));
+	const before = readEventLogBytesV0(dest);
+	const result = attempt(root, ["dsh", "import", dest, dir]);
+	expect(result.status).toBe(1);
+	expect(result.stdout).toBe("");
+	expect(result.stderr).toContain(
+		damage === "anchor" ? "verified destination commitments" : "conflicting event evidence",
+	);
+	expect(readEventLogBytesV0(dest)).toEqual(before);
+	expect(existsSync(join(root, "key"))).toBe(false);
 });

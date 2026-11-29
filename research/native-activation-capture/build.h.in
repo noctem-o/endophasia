@@ -1,0 +1,4 @@
+#pragma once
+
+static constexpr const char * engine_revision = "@LLAMA_PIN@";
+static constexpr const char * build_configuration = R"endo(@build_info@)endo";

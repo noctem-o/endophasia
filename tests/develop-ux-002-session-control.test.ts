@@ -355,7 +355,7 @@ describe("2. Strict is unchanged", () => {
 });
 
 describe("3. Wrong session or attachment", () => {
-	it("ends the grant when another session is connected, and the next request waits for the terminal instead of being sent", async () => {
+	it("ends the grant when another session is connected and requires fresh pairing even for a terminal-approved request", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
 		await w.prompt(grant, "first");
@@ -364,13 +364,21 @@ describe("3. Wrong session or attachment", () => {
 		// The runtime behind the broker is now another session (a substitution, a restart into another id).
 		w.session.piSessionId = "another-session";
 		const reply = await w.prompt(grant, "second");
-		expect(reply.body).toMatchObject({ state: "awaiting-approval", approved: false, authorizedBy: null });
+		expect(reply).toMatchObject({ status: 401, body: { error: "grant-required" } });
 		expect(w.session.promptCalls).toEqual(["first"]);
 		expect(w.ended()).toEqual(["session-changed"]);
 		expect((await w.status(grant)).sessionControl).toMatchObject({ state: "none", ended: "session-changed" });
 		// Going back does not revive it.
 		w.session.piSessionId = "fake-session-1";
 		expect((await w.status(grant)).sessionControl.state).toBe("none");
+		expect((await w.prompt(grant, "old grant")).status).toBe(401);
+		expect(w.session.promptCalls).toEqual(["first"]);
+		const fresh = await w.pair(false);
+		expect((await w.prompt(fresh, "second")).body).toMatchObject({
+			state: "awaiting-approval",
+			approved: false,
+			authorizedBy: null,
+		});
 		expect(w.session.promptCalls).toEqual(["first"]);
 	});
 

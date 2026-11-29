@@ -113,6 +113,7 @@ describe("the frontend's source", () => {
 				"model/views.ts",
 				"observe/Attention.tsx",
 				"observe/Chrome.tsx",
+				"observe/ConcurrentStreams.tsx",
 				"observe/EventTable.tsx",
 				"observe/Inspector.tsx",
 				"observe/ObserveWorkspace.tsx",
@@ -136,7 +137,12 @@ describe("the frontend's source", () => {
 		const coordinatorProtocol = code(
 			readFileSync(new URL("../protocol/coordinator-status.ts", import.meta.url), "utf8"),
 		);
-		expect(specifiers(coordinatorProtocol).every(({ typeOnly }) => typeOnly)).toBe(true);
+		expect(
+			specifiers(coordinatorProtocol)
+				.filter(({ typeOnly }) => !typeOnly)
+				.map(({ specifier }) => specifier)
+				.sort(),
+		).toEqual(["./identity.ts", "./versioned.ts"]);
 		expect(coordinatorProtocol).not.toMatch(/\b(import\(|require\(|fetch\(|process\.\w|Date\.now\(|Math\.random\()/);
 		const coordinationProtocol = code(
 			readFileSync(new URL("../protocol/coordinator-coordination.ts", import.meta.url), "utf8"),
@@ -167,6 +173,14 @@ describe("the frontend's source", () => {
 								"coordinator/read.ts",
 							]).toContain(name);
 						}
+					} else if (specifier.endsWith("/cockpit/stream-contract.ts")) {
+						expect(typeOnly).toBe(true);
+						expect([
+							"api.ts",
+							"observe/ConcurrentStreams.tsx",
+							"observe/ObserveWorkspace.tsx",
+							"use-develop.ts",
+						]).toContain(name);
 					} else if (/cockpit-ui\//.test(specifier)) {
 						// the pure modules shared with the page this replaces: labels, model, reply (see model/contract.ts)
 						expect(name, specifier).toBe("model/contract.ts");
@@ -253,7 +267,8 @@ describe("the frontend's source", () => {
 		expect(api).toMatch(
 			/new URL\(\s*`\.\/api\/v0\/snapshot\?afterSequence=\$\{request\.afterSequence\}&limit=\$\{request\.limit\}`,\s*document\.baseURI/,
 		);
-		expect(api.match(/\/api\//g)?.length).toBe(28);
+		expect(api.match(/\/api\//g)?.length).toBe(32);
+		expect(api).toContain("./api/v0/streams");
 		// Evolve Protected Experiment Inspector (EVOLVE-INSPECT-001): two fixed GET routes, gated by opaque selector, zero write routes.
 		expect(api).toContain("./api/v0/evolve/experiments");
 		expect(api).toMatch(/\.\/api\/v0\/evolve\/experiment\/\$\{request\.selector\}/);
@@ -268,7 +283,7 @@ describe("the frontend's source", () => {
 		expect(api).toMatch(/\.\/api\/v0\/develop\/omp\/session\/\$\{request\.selector\}/);
 		expect(api).toMatch(/if \(!ompSelector\(request\.selector\)\)/);
 		// The workbench routes: one fixed prefix, a closed list; the grant only in one header, never in a URL or the body.
-		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(17);
+		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(18);
 		const coordinator = api.slice(api.indexOf("export async function fetchCoordinator"));
 		expect(coordinator).toMatch(/new URL\("\.\/api\/v0\/workbench\/workspace\/coordinator", document\.baseURI\)/);
 		expect(coordinator).toMatch(

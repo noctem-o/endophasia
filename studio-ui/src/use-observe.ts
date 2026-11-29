@@ -4,7 +4,7 @@
 // A read happens when the page opens and when the operator asks (Refresh, a page of the timeline, another page size), and never two at
 // once. Nothing polls, nothing prefetches and nothing is started by a hover. A 429 is shown as the server pacing reads: the controls
 // come back at the time it named, by one timeout set from the monotonic clock the lock also reads, and the page never retries.
-import { type Dispatch, useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
+import { type Dispatch, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { fetchSnapshot } from "./api.ts";
 import {
 	type Action,
@@ -19,6 +19,7 @@ import {
 
 export interface Observe {
 	state: AppState;
+	streams: "legacy" | "per-attachment" | "unavailable";
 	dispatch: Dispatch<Action>;
 	/** Whether a new read may not start now (one is running, or the server asked for a pause), by the monotonic clock. */
 	locked: boolean;
@@ -42,6 +43,7 @@ const focusNamed = (name: string): boolean => {
 
 export function useObserve(): Observe {
 	const [state, dispatch] = useReducer(reduce, undefined, initialState);
+	const [streams, setStreams] = useState<Observe["streams"]>("legacy");
 	// What the callbacks read. A ref, not the render's closure: two clicks in one frame must see the first one's read as running.
 	const latest = useRef(state);
 	latest.current = state;
@@ -59,8 +61,9 @@ export function useObserve(): Observe {
 		returnFocus.current =
 			document.activeElement instanceof HTMLElement ? document.activeElement.getAttribute("data-focus") : null;
 		dispatch({ type: "read-started" });
-		void fetchSnapshot(request).then(({ reply, durationMs }) => {
+		void fetchSnapshot(request).then(({ reply, durationMs, streams }) => {
 			running.current = false;
+			if (reply.kind === "snapshot") setStreams(streams ?? "legacy");
 			dispatch({ type: "read-finished", reply, request, durationMs, at: new Date(), now: performance.now() });
 		});
 	}, []);
@@ -110,6 +113,7 @@ export function useObserve(): Observe {
 
 	return {
 		state,
+		streams,
 		dispatch,
 		locked: controlsLocked(state, performance.now()),
 		refresh: () => load(latest.current.loaded?.request ?? { afterSequence: 0, limit: latest.current.pageSize }),

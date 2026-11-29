@@ -2,6 +2,7 @@
 // Requests use document.baseURI without printing or persisting its per-launch capability.
 // Every outcome becomes a classified reply with fixed failure text; raw exceptions and URLs never reach the page.
 
+import type { CockpitStream, CockpitStreamKey, CockpitStreams } from "../../cockpit/stream-contract.ts";
 import type { EndoObserveRepresentationSceneV0 } from "../../protocol/observe-representation.ts";
 import type { EndoOmpSessionV0 } from "../../protocol/omp-observation.ts";
 import {
@@ -76,6 +77,7 @@ import {
 
 export interface Fetched {
 	reply: Reply;
+	streams?: "per-attachment" | "unavailable";
 	/** How long the request took, by the browser's monotonic clock. */
 	durationMs: number;
 }
@@ -151,7 +153,11 @@ export async function fetchCompare(request: CompareRequest, cancel: AbortSignal)
 }
 
 /** DEVELOP requests use only opaque server tokens and two fixed relative routes; a display alias is never a URL argument. */
-export async function fetchDevelop(request: DevelopRequest, cancel: AbortSignal): Promise<DevelopReply> {
+export async function fetchDevelop(
+	request: DevelopRequest,
+	cancel: AbortSignal,
+	stream?: CockpitStreamKey,
+): Promise<DevelopReply> {
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const invalid = (message: string): DevelopReply => ({ kind: "failure", message, invalid: true, retrySeconds: null });
 	let route = "./api/v0/develop/sessions";
@@ -165,6 +171,10 @@ export async function fetchDevelop(request: DevelopRequest, cancel: AbortSignal)
 			if (!activityCursor(request.cursor)) return invalid("Invalid activity continuation. Rediscover sessions.");
 			route += `?cursor=${request.cursor}`;
 		}
+	}
+	if (stream !== undefined) {
+		if (!streamKey(stream)) return invalid("Invalid event stream.");
+		route = `./api/v0/streams/${stream}/${route.slice("./api/v0/".length)}`;
 	}
 	try {
 		const response = await fetch(new URL(route, document.baseURI), {
@@ -288,6 +298,7 @@ export async function fetchWorkbench(
 	request: WorkbenchRequest,
 	grant: string | null,
 	cancel: AbortSignal,
+	target?: string | null,
 ): Promise<WorkbenchReply> {
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const bad = (message: string): WorkbenchReply => ({
@@ -350,6 +361,7 @@ export async function fetchWorkbench(
 			cache: "no-store",
 			headers: {
 				...(grant === null ? {} : { "X-Endo-Grant": grant }),
+				...(target == null ? {} : { "X-Endo-Target": target }),
 				...(body === null ? {} : { "Content-Type": "application/json" }),
 			},
 			...(body === null ? {} : { body }),
@@ -878,7 +890,9 @@ export async function fetchSnapshot(request: ReadRequest): Promise<Fetched> {
 			signal: timeout,
 		});
 		const body = await response.text();
+		const streams = response.headers.get("X-Endo-Streams");
 		return {
+			...(streams === "per-attachment" || streams === "unavailable" ? { streams } : {}),
 			reply: classifyReply(
 				response.status,
 				response.headers.get("retry-after"),
@@ -896,6 +910,98 @@ export async function fetchSnapshot(request: ReadRequest): Promise<Fetched> {
 }
 
 const MAX_COORDINATOR_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+const streamKey = (value: unknown): value is CockpitStreamKey =>
+	typeof value === "string" && (value === "legacy" || /^attachment:[a-z][a-z0-9.-]{0,127}$/.test(value));
+const streamStanding = (value: unknown): value is CockpitStream => {
+	if (value === null || typeof value !== "object") return false;
+	const row = value as CockpitStream;
+	const standing = [
+		"absent",
+		"complete",
+		"torn-tail",
+		"sealed",
+		"incomplete-uncertain",
+		"budget-exhausted",
+		"unopenable",
+	];
+	return (
+		streamKey(row.key) &&
+		standing.includes(row.standing) &&
+		standing.includes(row.localStanding) &&
+		(row.verification === "global" || row.verification === "local") &&
+		(row.newestEventAtMs === null ||
+			(Number.isSafeInteger(row.newestEventAtMs) && Math.abs(row.newestEventAtMs) <= 8.64e15)) &&
+		Number.isSafeInteger(row.eventsDatedAfterRead) &&
+		row.eventsDatedAfterRead >= 0 &&
+		Array.isArray(row.findings) &&
+		row.findings.every((code) => typeof code === "string" && /^[a-z-]{1,80}$/.test(code)) &&
+		(row.count === null ||
+			(row.count !== undefined &&
+				(row.count.kind === "exact" || row.count.kind === "atLeast") &&
+				Number.isSafeInteger(row.count.count) &&
+				row.count.count >= 0))
+	);
+};
+
+async function fetchStreamsJson(path: string, signal: AbortSignal) {
+	try {
+		const response = await fetch(new URL(`./api/v0/streams${path}`, document.baseURI), {
+			cache: "no-store",
+			credentials: "omit",
+			redirect: "error",
+			referrerPolicy: "no-referrer",
+			signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+		});
+		if (!response.ok) return { status: response.status } as const;
+		const body = await readBoundedJson(response, MAX_COORDINATOR_RESPONSE_BYTES);
+		return body.ok && body.value !== null && typeof body.value === "object"
+			? ({ status: 200, body: body.value as Record<string, unknown> } as const)
+			: ({ status: 0 } as const);
+	} catch {
+		return { status: 0 } as const;
+	}
+}
+
+export async function fetchCockpitStreams(signal: AbortSignal): Promise<CockpitStreams | null> {
+	const { body } = await fetchStreamsJson("", signal);
+	if (body?.schemaVersion !== "endo.cockpit-streams.v0" || !Number.isSafeInteger(body.readAtMs)) return null;
+	if (body.mode === "unavailable")
+		return body.reason === "format-barrier-broken" ||
+			body.reason === "initialising" ||
+			body.reason === "barrier-changed-during-read"
+			? (body as unknown as CockpitStreams)
+			: null;
+	return (body.mode === "legacy" || body.mode === "per-attachment") &&
+		typeof body.discoveryComplete === "boolean" &&
+		Array.isArray(body.streams) &&
+		body.streams.every(streamStanding) &&
+		new Set(body.streams.map(({ key }) => key)).size === body.streams.length
+		? (body as unknown as CockpitStreams)
+		: null;
+}
+
+export async function fetchCockpitStreamPage(key: CockpitStreamKey, signal: AbortSignal, cursor?: string) {
+	const cursorPattern = /^e1-(0|[1-9][0-9]{0,15})-[a-f0-9]{64}$/;
+	if (!streamKey(key) || (cursor !== undefined && !cursorPattern.test(cursor))) return { status: 0, page: null };
+	const { status, body } = await fetchStreamsJson(
+		`/${key}/snapshot?limit=100${cursor === undefined ? "" : `&cursor=${cursor}`}`,
+		signal,
+	);
+	if (body?.schemaVersion !== "endo.cockpit-stream-page.v0" || !streamStanding(body.stream) || body.stream.key !== key)
+		return { status, page: null };
+	const checked = classifyReply(200, null, "application/json; charset=utf-8", JSON.stringify(body.record));
+	const next = body.nextCursor;
+	if (
+		checked.kind !== "snapshot" ||
+		(next !== null && (typeof next !== "string" || !cursorPattern.test(next))) ||
+		(key !== "legacy" &&
+			(checked.snapshot.runtimes.length !== 1 ||
+				checked.snapshot.runtimes[0]?.identity.source.attachment !== key.slice(11)))
+	)
+		return { status: 0, page: null };
+	return { status, page: { stream: body.stream, snapshot: checked.snapshot, next } };
+}
 
 async function readBoundedJson(
 	response: Response,
@@ -935,10 +1041,13 @@ async function readBoundedJson(
 	return { ok: true, value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
 }
 
-export async function fetchCoordinator(grant: string, cancel: AbortSignal): Promise<CoordinatorReply> {
+export async function fetchCoordinator(grant: string, cancel: AbortSignal, streams = false): Promise<CoordinatorReply> {
 	const timeout = AbortSignal.timeout(60_000);
 	try {
-		const response = await fetch(new URL("./api/v0/workbench/workspace/coordinator", document.baseURI), {
+		const url = streams
+			? new URL("./api/v0/workbench/workspace/coordinator/v1", document.baseURI)
+			: new URL("./api/v0/workbench/workspace/coordinator", document.baseURI);
+		const response = await fetch(url, {
 			method: "GET",
 			credentials: "omit",
 			referrerPolicy: "no-referrer",

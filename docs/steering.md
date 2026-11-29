@@ -73,9 +73,10 @@ proposal again, even concurrently, returns the recorded request and sends nothin
 ## The control endpoint
 
 `endo harness attach <root> --control` keeps the session open and serves the intervention desk on a Unix socket
-(`<root>/control/endpoint.sock`). The directory is mode 0700 and the socket 0600, and both sides refuse an endpoint
-that is not owned by the user or is open to anyone else. `endo steer` talks to it (the attached process records
-every step, never the client):
+(`<root>/control/<attachment>/endpoint.sock`, for example `<root>/control/pi.default/endpoint.sock`). The directories
+are mode 0700 and the socket 0600, and both sides refuse an endpoint that is not owned by the user or is open to
+anyone else. `endo steer` talks to it (the attached process records every step, never the client). With one live
+endpoint the client finds it; with more than one, pass `--attachment <id>` to select the desk:
 
 ```sh
 endo steer propose   <root> --steer "text" | --queue "text" | --stop
@@ -84,6 +85,9 @@ endo steer apply     <root> <proposalId> --authorization <authorizationId>
 endo steer status    <root>
 endo steer close     <root>
 ```
+
+Every subcommand accepts `--attachment <id>`. The pre-E4 `<root>/control/endpoint.sock` remains readable for a legacy
+attachment; if it is live alongside a named endpoint, an unqualified command refuses the ambiguity.
 
 An unknown or malformed control message is answered with an error and recorded (`control.message-refused`).
 

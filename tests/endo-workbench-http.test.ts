@@ -7,8 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
-import type { EndoEventV0 } from "../protocol/event.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { event, ingestAll, removeTempRoots, tempRoot, treeHash } from "./cockpit-fixtures.ts";
 import { capabilityOf, get, raw, send, serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
@@ -25,7 +24,7 @@ afterEach(async () => {
 const API = "/api/v0/workbench/";
 const SECRET = "CANARY-live-text-5b7a-never-in-evidence";
 
-async function startBroker(options: { interventions?: boolean } = {}) {
+async function startBroker(options: { interventions?: boolean; attachment?: string } = {}) {
 	const session = new FakeSession();
 	const approval = new Approval();
 	const desk = new FakeDesk(session);
@@ -33,7 +32,7 @@ async function startBroker(options: { interventions?: boolean } = {}) {
 	const broker = new WorkbenchBrokerV0({
 		session,
 		key: OTHER_KEY,
-		attachment: "pi.default",
+		attachment: options.attachment ?? "pi.default",
 		approver: approval.approver,
 		...(options.interventions === true ? { interventions: desk } : {}),
 	});
@@ -53,6 +52,71 @@ async function startBroker(options: { interventions?: boolean } = {}) {
 	return { session, approval, desk, broker, root, server, origin, post, getW };
 }
 const errorOf = (r: { body: string }) => (JSON.parse(r.body) as { error: string }).error;
+
+it("refuses missing, wrong-attachment and replaced-instance browser targets before asking for approval", async () => {
+	const live = await startBroker({ interventions: true });
+	const other = await startBroker({ attachment: "pi.other", interventions: true });
+	const grant = JSON.parse((await live.post("pair", { code: live.broker.issuePairingCode().code })).body)
+		.grant as string;
+	const target = async (bench: typeof live) => JSON.parse((await bench.getW("status")).body).target as string;
+	const old = await target(live);
+	const wrong = await target(other);
+	const stalePairCode = live.broker.issuePairingCode().code;
+	live.broker.adapter.rotateInstance();
+	const fresh = await target(live);
+	expect(fresh).toMatch(/^[a-f0-9]{64}$/);
+	expect(fresh).not.toBe(old);
+	for (const selected of [undefined, wrong, old]) {
+		const headers = {
+			"Sec-Fetch-Site": "same-origin",
+			"X-Endo-Grant": grant,
+			...(selected === undefined ? {} : { "X-Endo-Target": selected }),
+		};
+		for (const [route, body] of [
+			["prompt/propose", { message: "send" }],
+			["attempt/propose", { attemptId: "endo.attempt.fixture" }],
+			["intervention/propose", { operation: "steer", message: "steer" }],
+			["intervention/propose", { operation: "stop" }],
+		] as const) {
+			const reply = await live.post(route, body, headers);
+			expect([reply.status, errorOf(reply)]).toEqual([409, "stale-target"]);
+		}
+	}
+	expect(live.approval.requests).toEqual([]);
+	expect(live.session.promptCalls).toEqual([]);
+	expect(live.desk.proposals.size).toBe(0);
+	expect((await live.post("pair", { code: stalePairCode })).status).toBe(401);
+	const freshGrant = JSON.parse((await live.post("pair", { code: live.broker.issuePairingCode().code })).body)
+		.grant as string;
+	const allowed = await live.post(
+		"intervention/propose",
+		{ operation: "stop" },
+		{
+			"Sec-Fetch-Site": "same-origin",
+			"X-Endo-Grant": freshGrant,
+			"X-Endo-Target": fresh,
+		},
+	);
+	expect(allowed.status).toBe(202);
+});
+
+it.each(["steer", "stop"] as const)("does not apply an approved %s to a replacement instance", async (operation) => {
+	const { post, getW, broker, approval, desk } = await startBroker({ interventions: true });
+	const grant = JSON.parse((await post("pair", { code: broker.issuePairingCode().code })).body).grant as string;
+	const target = JSON.parse((await getW("status")).body).target as string;
+	const headers = { "Sec-Fetch-Site": "same-origin", "X-Endo-Grant": grant, "X-Endo-Target": target };
+	const proposed = await post(
+		"intervention/propose",
+		operation === "stop" ? { operation } : { operation, message: "steer" },
+		headers,
+	);
+	expect(proposed.status).toBe(202);
+	const { proposalId } = await approval.waitForRequest();
+	broker.adapter.rotateInstance();
+	approval.answer("allow");
+	await settle();
+	expect(desk.requestOf(proposalId)).toBeNull();
+});
 
 describe("the read-only server has no command surface", () => {
 	it("refuses every POST and has no workbench: one constant status answer, nothing else", async () => {
@@ -477,15 +541,13 @@ describe("one real prompt, end to end, with the fake Pi", () => {
 			await session.close();
 		}
 		// After the session has closed: the chain is recorded, the text is nowhere in the store, and the transcript is gone.
-		const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-		const events: EndoEventV0[] = [];
-		for (let after = 0; ; ) {
-			const page = store.page({ afterSequence: after, limit: 10_000 });
-			if (page.events.length === 0) break;
-			events.push(...page.events);
-			after = page.nextAfterSequence;
-		}
-		store.close();
+		const read = readEndoEventStoreV0(root);
+		expect(read.evidence).toBe(true);
+		const stream = read.evidence
+			? read.streams.find(({ standing }) => standing.key === "attachment:pi.default")
+			: undefined;
+		expect(stream?.standing.completeness).toBe("complete");
+		const events = stream!.events.slice(0, stream!.evidenceLength);
 		const kinds = events.map((e) => e.kind);
 		for (const k of [
 			"workbench.prompt-proposed",

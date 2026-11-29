@@ -6,7 +6,8 @@ import {
 	ENDO_COORDINATOR_BASES_V0,
 	ENDO_COORDINATOR_PHASES_V0,
 	type EndoCoordinatorStatusV0,
-	validateEndoCoordinatorStatusV0,
+	type EndoCoordinatorStatusV1,
+	validateEndoCoordinatorStatus,
 } from "../../../protocol/coordinator-status.ts";
 import {
 	type EndoCoordinatorStudioOperationsV0,
@@ -42,9 +43,11 @@ const time = (value: number): boolean => count(value) && value <= 8.64e15;
 const unique = (values: string[]): boolean => new Set(values).size === values.length;
 const namedId = (value: string): boolean => value.length > 0 && !value.includes("\u0000");
 
-export function readCoordinatorStatus(value: unknown): EndoCoordinatorStatusV0 | null {
+export type StudioCoordinatorStatus = EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1;
+
+export function readCoordinatorStatus(value: unknown): StudioCoordinatorStatus | null {
 	try {
-		const status = validateEndoCoordinatorStatusV0(value);
+		const status = validateEndoCoordinatorStatus(value);
 		const { requested, projects, unknown } = status.scope;
 		if (
 			requested === null ||
@@ -64,7 +67,7 @@ export function readCoordinatorStatus(value: unknown): EndoCoordinatorStatusV0 |
 	}
 }
 
-function displayFieldsValid(status: EndoCoordinatorStatusV0): boolean {
+function displayFieldsValid(status: StudioCoordinatorStatus): boolean {
 	return (
 		time(status.readAtMs) &&
 		(["tasks", "attempts", "events"] as const).every(
@@ -145,7 +148,7 @@ export type CoordinatorProblem =
 	| "timeout";
 
 export type CoordinatorReply =
-	| { kind: "status"; status: EndoCoordinatorStatusV0 }
+	| { kind: "status"; status: StudioCoordinatorStatus }
 	| { kind: "failure"; problem: CoordinatorProblem };
 
 export type CoordinatorCoordinationReply =

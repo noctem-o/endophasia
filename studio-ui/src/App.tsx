@@ -51,6 +51,7 @@ export function App(): ReactElement {
 		document.documentElement.dataset.start === "develop" ? "develop" : "observe",
 	);
 	const [observeView, setObserveView] = useState<"timeline" | "representations">("timeline");
+	const [observeAttachment, setObserveAttachment] = useState<string | null>(null);
 	const representations = useRepresentations(workspace === "observe" && observeView === "representations");
 	// How DEVELOP is drawn: Instrument (the default) or Field. Only the drawing differs; every hook above and below is the same, so a
 	// switch keeps the draft, the selection and the file being read. Memory only (the page keeps no storage): a reload is Instrument.
@@ -60,7 +61,7 @@ export function App(): ReactElement {
 	// reload is the contours again.
 	const [atmosphere, setAtmosphere] = useState<Atmosphere>(DEFAULT_ATMOSPHERE);
 	const compare = useCompare(workspace === "compare");
-	const develop = useDevelop(workspace === "develop");
+	const develop = useDevelop(workspace === "develop", observe.streams);
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const workbench = useWorkbench(workspace === "develop", workspace === "coordinator");
@@ -129,20 +130,27 @@ export function App(): ReactElement {
 	const observeBlocked = observeHandoffBlock(observe.locked);
 	const showObserve = (row: EndoCockpitDevelopSessionRowV0, attachment: string | null) => {
 		if (observeBlocked !== null) return;
+		setObserveAttachment(develop.stream?.startsWith("attachment:") ? develop.stream.slice(11) : attachment);
 		observe.dispatch({ type: "set-filters", filters: { ...NO_FILTERS, session: row.session } });
 		if (attachment !== null) observe.dispatch({ type: "want-attachment", name: attachment });
 		setObserveView("timeline");
 		setWorkspace("observe");
 		// One explicit read, starting just before the session's first event; Observe shows its own window and may need paging.
-		observe.goTo(Math.max(0, row.firstStorageSequence - 1));
+		if (observe.streams === "legacy") observe.goTo(Math.max(0, row.firstStorageSequence - 1));
+		else observe.refresh();
 	};
 	// The live session has no recorded first position to start from: Observe is asked for its latest window, filtered to the session.
 	const showObserveLive = (alias: string | null, attachment: string | null) => {
 		if (observeBlocked !== null) return;
+		setObserveAttachment(attachment);
 		if (alias !== null) observe.dispatch({ type: "set-filters", filters: { ...NO_FILTERS, session: alias } });
 		if (attachment !== null) observe.dispatch({ type: "want-attachment", name: attachment });
 		setObserveView("timeline");
 		setWorkspace("observe");
+		if (observe.streams !== "legacy") {
+			observe.refresh();
+			return;
+		}
 		// One explicit read of a window that contains the live session (its recorded row, else the latest window), never the old window.
 		const start = liveObserveStart(
 			alias,
@@ -303,7 +311,11 @@ export function App(): ReactElement {
 					{workspace === "coordinator"
 						? "Workspace records"
 						: workspace === "observe"
-							? readStatusText(state)
+							? observe.streams === "legacy"
+								? readStatusText(state)
+								: observe.streams === "unavailable"
+									? "Event evidence unavailable"
+									: "Attachment streams"
 							: workbenchOn
 								? "Live workbench"
 								: workspaceHost
@@ -323,7 +335,7 @@ export function App(): ReactElement {
 					</button>
 				) : null}
 			</header>
-			{workspace === "observe" ? (
+			{workspace === "observe" && observe.streams === "legacy" ? (
 				<>
 					<Banner state={state} />
 					<Attention items={attention} testid="attention" />
@@ -337,36 +349,73 @@ export function App(): ReactElement {
 							view={observeView}
 							onViewChange={setObserveView}
 							representations={representations}
+							preferredStream={observeAttachment === null ? null : `attachment:${observeAttachment}`}
 						/>
 					) : workspace === "compare" ? (
 						<>
 							{compareNotice === null ? null : <Note tone="warn">{compareNotice}</Note>}
+							{observe.streams === "per-attachment" ? (
+								<p className="develop-stream-picker">
+									Candidates are listed in presentation order. Each comparison reads its own streams.
+								</p>
+							) : null}
 							<CompareWorkspace compare={compare} />
 						</>
 					) : workspace === "develop" ? (
-						<DevelopWorkspace
-							develop={develop}
-							onObserve={showObserve}
-							onCompare={showCompare}
-							observeBlocked={observeBlocked}
-							workbench={workbench}
-							project={project}
-							workspace={tasks}
-							omp={omp}
-							reasoning={reasoning}
-							onObserveLive={showObserveLive}
-							appearance={appearance}
-							paused={fieldPaused}
-							onPause={setFieldPaused}
-							atmosphere={atmosphere}
-							onAtmosphere={setAtmosphere}
-						/>
+						<>
+							{observe.streams === "per-attachment" && develop.availableStreams.length > 0 ? (
+								<div className="develop-stream-picker">
+									<label>
+										Recorded attachment{" "}
+										<select
+											value={develop.stream ?? "legacy"}
+											onChange={(event) => {
+												const selection = develop.availableStreams.find(
+													(stream) => stream === event.target.value,
+												);
+												if (selection !== undefined) develop.selectStream(selection);
+											}}
+										>
+											{develop.availableStreams.includes("legacy") ? null : (
+												<option value="legacy" disabled>
+													Select an attachment
+												</option>
+											)}
+											{develop.availableStreams.map((stream) => (
+												<option value={stream} key={stream}>
+													{stream === "legacy" ? "Legacy" : stream.slice(11)}
+												</option>
+											))}
+										</select>
+									</label>
+									<small>Recorded evidence only; live commands do not follow this selection.</small>
+								</div>
+							) : null}
+							<DevelopWorkspace
+								develop={develop}
+								onObserve={showObserve}
+								onCompare={showCompare}
+								observeBlocked={observeBlocked}
+								workbench={workbench}
+								project={project}
+								workspace={tasks}
+								omp={omp}
+								reasoning={reasoning}
+								onObserveLive={showObserveLive}
+								appearance={appearance}
+								paused={fieldPaused}
+								onPause={setFieldPaused}
+								atmosphere={atmosphere}
+								onAtmosphere={setAtmosphere}
+							/>
+						</>
 					) : workspace === "evolve" ? (
 						<EvolveWorkspace evolve={evolve} />
 					) : workspace === "coordinator" ? (
 						<CoordinatorWorkspace
 							key={launchId}
 							workbench={workbench.state}
+							streams={observe.streams !== "legacy"}
 							onGrantRequired={workbench.unpair}
 							onHostRefresh={workbench.refresh}
 							onDevelop={() => setWorkspace("develop")}

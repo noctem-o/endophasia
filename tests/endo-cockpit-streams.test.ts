@@ -1,0 +1,126 @@
+import { appendFileSync, rmSync, unlinkSync } from "node:fs";
+import { afterEach, expect, it } from "vitest";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import {
+	attachEndoEventStoreWriterV0,
+	initEndoEventStoreV0,
+	migrateEndoEventStoreV0,
+} from "../storage/store-format-write.ts";
+import { ingestAll, removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
+import { get, serve, stopServers } from "./cockpit-http-fixtures.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
+import { comparePiEvents } from "./studio-compare-fixtures.ts";
+
+function write(root: string, attachment: string, ...sequences: number[]) {
+	const writer = attachEndoEventStoreWriterV0(root, attachment);
+	try {
+		for (const sequence of sequences) writer.store.ingest(concurrentEvent(attachment, sequence));
+	} finally {
+		writer.close();
+	}
+}
+
+afterEach(async () => {
+	await stopServers();
+	removeTempRoots((root) => rmSync(root, { recursive: true, force: true }));
+});
+
+it("preserves the legacy window in mixed stores and binds each cursor to its own stream and prefix", async () => {
+	const root = tempRoot();
+	ingestAll(root, [concurrentEvent("pi.legacy")]);
+	const server = await serve(root);
+	const old = await get(server, "/api/v0/timeline");
+	migrateEndoEventStoreV0(root, true);
+	write(root, "pi.alpha", 1, 2);
+	write(root, "pi.beta", 1, 2);
+	const mixed = await get(server, "/api/v0/timeline");
+	expect(mixed.body).toBe(old.body);
+	expect(mixed.headers["x-endo-streams"]).toBe("per-attachment");
+	const base = "/api/v0/streams";
+	const alpha = await get(server, `${base}/attachment:pi.alpha/timeline?limit=1`);
+	expect(alpha.status).toBe(200);
+	const first = JSON.parse(alpha.body);
+	expect(first.record.entries.map(({ storageSequence }: { storageSequence: number }) => storageSequence)).toEqual([1]);
+	expect(first.nextCursor).toMatch(/^e1-1-[a-f0-9]{64}$/);
+	const wrongStream = await get(server, `${base}/attachment:pi.beta/timeline?cursor=${first.nextCursor}`);
+	expect(wrongStream.status).toBe(409);
+	expect((await get(server, `${base}/attachment:pi.alpha/timeline?afterSequence=1`)).status).toBe(400);
+	write(root, "pi.alpha", 3);
+	const next = await get(server, `${base}/attachment:pi.alpha/timeline?cursor=${first.nextCursor}`);
+	expect(next.status).toBe(200);
+	expect(
+		JSON.parse(next.body).record.entries.map(({ storageSequence }: { storageSequence: number }) => storageSequence),
+	).toEqual([2, 3]);
+	const wrongPrefix = first.nextCursor.replace(/^e1-1/, "e1-2");
+	expect((await get(server, `${base}/attachment:pi.alpha/timeline?cursor=${wrongPrefix}`)).status).toBe(409);
+});
+
+it("separates verified prefixes and structural counts, then exposes no inventory or timeline on a broken barrier", async () => {
+	const root = tempRoot();
+	initEndoEventStoreV0(root);
+	write(root, "pi.alpha", 1);
+	write(root, "pi.beta", 1);
+	appendFileSync(endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.beta" }), "xyz");
+	const server = await serve(root);
+	const base = "/api/v0/streams";
+	const inventory = JSON.parse((await get(server, base)).body);
+	expect(
+		inventory.streams.map(({ key, standing, count }: { key: string; standing: string; count: { kind: string } }) => [
+			key,
+			standing,
+			count.kind,
+		]),
+	).toEqual([
+		["attachment:pi.alpha", "complete", "exact"],
+		["attachment:pi.beta", "torn-tail", "atLeast"],
+	]);
+	expect(JSON.parse((await get(server, "/api/v0/timeline")).body).source.condition.state).toBe("absent");
+	unlinkSync(endoStoreFormatPathsV0(root).lock);
+	const unavailable = JSON.parse((await get(server, base)).body);
+	expect(unavailable).toEqual({
+		schemaVersion: "endo.cockpit-streams.v0",
+		mode: "unavailable",
+		readAtMs: expect.any(Number),
+		reason: "format-barrier-broken",
+	});
+	expect((await get(server, `${base}/attachment:pi.alpha/timeline`)).status).toBe(503);
+	const legacy = JSON.parse((await get(server, "/api/v0/timeline")).body);
+	expect(legacy.source.watermark).toBeNull();
+	expect(legacy.source.condition.state).toBe("unopenable");
+	expect((await get(server, "/api/v0/compare/candidates")).status).toBe(503);
+});
+
+it("binds Develop generation to every watermark and compares only the two selected complete streams", async () => {
+	const root = tempRoot();
+	const a = "endo.session.pi.a";
+	const b = "endo.session.pi.b";
+	ingestAll(root, comparePiEvents("baseline", a));
+	const server = await serve(root);
+	const path = "/api/v0/develop/sessions";
+	const legacy = JSON.parse((await get(server, path)).body);
+	migrateEndoEventStoreV0(root, true);
+	const writer = attachEndoEventStoreWriterV0(root, "pi.default");
+	try {
+		for (const event of comparePiEvents("baseline", b)) writer.store.ingest(event);
+	} finally {
+		writer.close();
+	}
+	const develop = "/api/v0/streams/attachment:pi.default/develop";
+	const mixed = JSON.parse((await get(server, path)).body);
+	expect(mixed.generation).not.toBe(legacy.generation);
+	const selected = JSON.parse((await get(server, `${develop}/sessions`)).body);
+	expect(selected.sessions.map(({ session }: { session: string }) => session)).toEqual([b]);
+	const [row] = selected.sessions;
+	expect((await get(server, `${develop}/session/${row.selector}`)).status).toBe(200);
+	write(root, "pi.other", 1);
+	appendFileSync(endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.other" }), "xyz");
+	const refreshed = JSON.parse((await get(server, `${develop}/sessions`)).body);
+	expect(refreshed.generation).not.toBe(selected.generation);
+	expect((await get(server, `${develop}/session/${row.selector}`)).status).toBe(404);
+	expect((await get(server, `/api/v0/compare/pi/${a}/pi/${b}`)).status).toBe(200);
+	const candidates = JSON.parse((await get(server, "/api/v0/compare/candidates")).body).candidates;
+	const [left, right] = candidates.filter(({ eligibility }: { eligibility: string }) => eligibility === "selectable");
+	expect([left.session, right.session]).toEqual([a, b]);
+	expect((await get(server, `/api/v0/compare/selected/pi/${left.selector}/pi/${right.selector}`)).status).toBe(200);
+});

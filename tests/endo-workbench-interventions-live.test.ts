@@ -14,7 +14,7 @@ import { endoInterventionCaptureSourceV0 } from "../cli/intervention-capture.ts"
 import type { EndoEventV0 } from "../protocol/event.ts";
 import type { JsonValueV0 } from "../protocol/primitives.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { Approval, settle } from "./workbench-fixtures.ts";
 
@@ -126,7 +126,7 @@ async function untilStreaming(session: PiSessionAttachmentV0): Promise<void> {
 }
 
 function events(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 	const all: EndoEventV0[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });
@@ -312,8 +312,9 @@ describe("the broker on the real desk (fake Pi)", () => {
 		Object.defineProperty(t.session, "piSessionId", { get: () => "another-session", configurable: true });
 		t.approval.answer("allow");
 		await t.until("refused", async () => (await t.view(id)).state === "refused");
-		expect(await t.view(id)).toMatchObject({ reason: "authorization-for-another-session", approved: true });
+		expect(await t.view(id)).toMatchObject({ reason: "not-authorized", approved: true });
 		expect(t.commands().slice(before)).not.toContain("steer");
+		expect((await t.call("GET", "transcript", null, t.grant)).status).toBe(401);
 	}, 60_000);
 
 	it("keeps working after a mid-session finish: controls stay offered and a waiting request stays waiting", async () => {

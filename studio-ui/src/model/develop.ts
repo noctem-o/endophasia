@@ -64,6 +64,7 @@ export const initialDevelop = (): DevelopState => ({
 });
 
 export type DevelopAction =
+	| { type: "reset" }
 	| { type: "start"; id: number; read: DevelopRequest }
 	| { type: "finish"; id: number; reply: DevelopReply; now: number; at: Date }
 	| { type: "select"; selector: string }
@@ -83,6 +84,8 @@ const GONE = "The previously selected session is not in the sessions now read. S
 
 export function reduceDevelop(state: DevelopState, action: DevelopAction): DevelopState {
 	switch (action.type) {
+		case "reset":
+			return initialDevelop();
 		case "tick":
 			return { ...state };
 		case "stage":

@@ -41,6 +41,13 @@ import {
 	readEndoCockpitSnapshotV0,
 	readEndoCockpitTimelineV0,
 } from "../cockpit/index.ts";
+import { readCockpitStreamWindow } from "../cockpit/snapshot.ts";
+import {
+	cockpitStreamMode,
+	cockpitStreamsInventory,
+	isCockpitStreamKey,
+	readCockpitStreams,
+} from "../cockpit/streams.ts";
 import {
 	ENDO_OBSERVE_REPRESENTATION_SELECTOR_PATTERN_V0,
 	ENDO_OBSERVE_REPRESENTATIONS_ABSENT_V0,
@@ -378,7 +385,14 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		const split = target.indexOf("?");
 		const path = split === -1 ? target : target.slice(0, split);
 		const rawQuery = split === -1 ? "" : target.slice(split + 1);
-		if (path.length > MAX_PATH_CHARS || !/^\/[A-Za-z0-9._\-/]*$/.test(path)) return refuse("not-found");
+		if (
+			path.length > MAX_PATH_CHARS ||
+			(!/^\/[A-Za-z0-9._\-/]*$/.test(path) &&
+				!/^\/[A-Za-z0-9_-]+\/api\/v0\/streams\/attachment:[a-z0-9._-]+\/(timeline|snapshot|develop\/sessions|develop\/session\/d1-[a-f0-9]{64})$/.test(
+					path,
+				))
+		)
+			return refuse("not-found");
 		const segments = path.slice(1).split("/");
 		const presented = Buffer.from(segments[0] ?? "");
 		if (presented.length !== capabilityBytes.length || !timingSafeEqual(presented, capabilityBytes))
@@ -390,7 +404,10 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 	 * Route a guarded request to a UI file, or to one read: the records to check under their declared versions, and the body to
 	 * send. A file is served from memory and spends none of the read budget.
 	 */
-	const route = (segments: string[], rawQuery: string): { records: unknown[]; body: unknown } | { file: UiFile } => {
+	const route = (
+		segments: string[],
+		rawQuery: string,
+	): { records: unknown[]; body: unknown; streams?: "per-attachment" | "unavailable" } | { file: UiFile } => {
 		if (files.size > 0) {
 			const page = segments.length === 1 && segments[0] === "";
 			const asset = segments.length === 2 && segments[0] === "assets" && segments[1] !== "index.html";
@@ -401,6 +418,70 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			}
 		}
 		if (segments[0] !== "api" || segments[1] !== "v0") return refuse("not-found");
+		if (segments[2] === "streams") {
+			if (segments.length === 3) {
+				parseQuery(rawQuery, []);
+				admit();
+				const readAtMs = Date.now();
+				const body = cockpitStreamsInventory(readCockpitStreams(root), readAtMs);
+				return { records: [], body };
+			}
+			const [, , , stream, surface] = segments;
+			if (!isCockpitStreamKey(stream)) return refuse("not-found");
+			if (surface === "develop") {
+				try {
+					const cursor =
+						rawQuery.startsWith("cursor=") && rawQuery.length <= MAX_QUERY_CHARS ? rawQuery.slice(7) : undefined;
+					if (rawQuery !== "" && cursor === undefined) return refuse("bad-request");
+					let record: unknown;
+					if (segments.length === 6 && segments[5] === "sessions") {
+						if (cursor !== undefined && parseEndoCockpitDevelopSessionsCursorV0(cursor) === null)
+							return refuse("bad-request");
+						admit();
+						record = readEndoCockpitDevelopSessionsV0(root, digestKey, cursor, stream);
+					} else if (
+						segments.length === 7 &&
+						segments[5] === "session" &&
+						isEndoCockpitDevelopSelectorV0(segments[6])
+					) {
+						if (cursor !== undefined && parseEndoCockpitDevelopActivityCursorV0(cursor) === null)
+							return refuse("bad-request");
+						admit();
+						record = readEndoCockpitDevelopSessionV0(root, digestKey, segments[6], cursor, stream);
+					} else return refuse("not-found");
+					return { records: [record], body: record };
+				} catch (error) {
+					if (error instanceof EndoCockpitComparisonRefusalV0) return refuse(error.refusal);
+					throw error;
+				}
+			}
+			if (segments.length !== 5 || (surface !== "timeline" && surface !== "snapshot")) return refuse("not-found");
+			const parts = rawQuery === "" ? [] : rawQuery.split("&");
+			const cursorPart = parts.find((part) => part.startsWith("cursor="));
+			const cursor = cursorPart?.slice("cursor=".length);
+			if (
+				rawQuery.length > MAX_QUERY_CHARS ||
+				parts.includes("") ||
+				(cursor !== undefined && !/^e1-(0|[1-9][0-9]{0,15})-[a-f0-9]{64}$/.test(cursor))
+			)
+				return refuse("bad-request");
+			const { limit } = parseQuery(
+				parts.filter((part, index) => cursorPart !== part || index !== parts.indexOf(cursorPart)).join("&"),
+				["limit"],
+			);
+			admit();
+			const result = readCockpitStreamWindow(root, stream, surface, { digestKey, limit, cursor });
+			if (result.state !== "ok") return refuse(result.state === "unavailable" ? "source-unopenable" : result.state);
+			return {
+				records: [result.record],
+				body: {
+					schemaVersion: "endo.cockpit-stream-page.v0",
+					stream: result.standing,
+					record: result.record,
+					nextCursor: result.nextCursor,
+				},
+			};
+		}
 		if (segments[2] === "observe") {
 			const representations = options.representations;
 			if (segments.length === 4 && segments[3] === "representations") {
@@ -563,9 +644,15 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			const query = parseQuery(rawQuery, ["afterSequence", "limit"]);
 			admit();
 			const read = { digestKey, ...query };
+			const mode = cockpitStreamMode(root);
 			const record =
 				name === "snapshot" ? readEndoCockpitSnapshotV0(root, read) : readEndoCockpitTimelineV0(root, read);
-			return { records: [record], body: record };
+			const after = cockpitStreamMode(root);
+			return {
+				records: [record],
+				body: record,
+				streams: mode !== after ? "unavailable" : after === "legacy" ? undefined : after,
+			};
 		}
 		if (name === "runtime" && attachment !== undefined) {
 			// The names the reader would throw on are client errors here, so a bridge TypeError stays a host defect.
@@ -579,10 +666,16 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		return refuse("not-found");
 	};
 
-	const send = (response: ServerResponse, status: number, body: string): void => {
+	const send = (
+		response: ServerResponse,
+		status: number,
+		body: string,
+		streams?: "per-attachment" | "unavailable",
+	): void => {
 		response.writeHead(status, {
 			...SECURITY_HEADERS,
 			"Content-Length": Buffer.byteLength(body),
+			...(streams === undefined ? {} : { "X-Endo-Streams": streams }),
 			...(status === 405 ? { Allow: "GET" } : {}),
 			...(status === 400 || status === 500 ? { Connection: "close" } : {}),
 			...(status === 429
@@ -655,6 +748,12 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			if (rawQuery.length > MAX_QUERY_CHARS) return sendRefusal(response, "bad-request");
 			const grants = request.headers["x-endo-grant"];
 			if (rawHeaderCount(request, "x-endo-grant") > 1) return sendRefusal(response, "bad-request");
+			const target = request.headers["x-endo-target"];
+			if (
+				rawHeaderCount(request, "x-endo-target") > 1 ||
+				(target !== undefined && (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target)))
+			)
+				return sendRefusal(response, "bad-request");
 			const body = method === "POST" ? await readJson(request) : null;
 			const workbenchRequest = {
 				method,
@@ -662,10 +761,14 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				query: rawQuery,
 				grant: typeof grants === "string" ? grants : null,
 				body,
+				...(target !== undefined || request.headers["sec-fetch-site"] !== undefined
+					? { target: target ?? null }
+					: {}),
 			};
 			const coordinatorRoute = workbenchRequest.route.join("/");
 			const coordinator =
 				coordinatorRoute === "workspace/coordinator" ||
+				coordinatorRoute === "workspace/coordinator/v1" ||
 				coordinatorRoute === "workspace/coordinator/coordination" ||
 				coordinatorRoute === "workspace/coordinator/operations";
 			if (coordinator && method !== "GET") return sendRefusal(response, "method-not-allowed");
@@ -720,7 +823,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			const { records, body } = routed;
 			// Each record must read under the version it declares, or nothing is sent: no downgrade, no partial answer.
 			for (const record of records) if (!readEndoCockpitRecordV0(record).ok) throw new TypeError("contract");
-			send(response, 200, canonicalEndoJsonV0(body as never));
+			send(response, 200, canonicalEndoJsonV0(body as never), routed.streams);
 		} catch (error) {
 			if (error instanceof Refused) {
 				sendRefusal(response, error.refusal);

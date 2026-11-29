@@ -31,7 +31,16 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 	const controller = useRef<AbortController | null>(null);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	// The unsent prompt lives here, not in the composer: the composer is unmounted when the stage or the layout changes. Memory only.
-	const [draft, setDraft] = useState("");
+	const target = state.status?.target;
+	const [draftRecord, setDraftRecord] = useState<{ text: string; target: typeof target } | null>(null);
+	const draft = draftRecord?.target === target ? (draftRecord?.text ?? "") : "";
+	const setDraft = (value: string | ((previous: string) => string)) =>
+		setDraftRecord((previous) => {
+			const text =
+				typeof value === "string" ? value : value(previous?.target === target ? (previous?.text ?? "") : "");
+			if (typeof value !== "string" && previous?.target !== target) return previous;
+			return { text, target };
+		});
 	// What the operator is composing: a new prompt, or a change to the run that is open. Chosen by the operator and never switched for them.
 	const [mode, setMode] = useState<"prompt" | "steer" | "queue">("prompt");
 	// The text THIS page sent as a steer or queue, by request, so its card can show it. Memory only; the broker's view never carries text.
@@ -53,12 +62,28 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 	// new grant, which no later status can bring back: the broker never repeats the token.
 	const generation = useRef(new WorkbenchReadGeneration());
 
-	const send = useCallback(async (request: WorkbenchRequest): Promise<WorkbenchReply> => {
+	const send = useCallback(async (request: WorkbenchRequest, pinned?: string | null): Promise<WorkbenchReply> => {
+		if (pinned !== undefined && (pinned === null || latest.current.status?.target !== pinned)) {
+			const reply = {
+				kind: "failure",
+				status: 409,
+				code: "stale-target",
+				message:
+					"The selected attachment or runner changed. Refresh and review the live target before asking again.",
+				retrySeconds: null,
+			} as const;
+			dispatch({ type: "reply", reply, at: new Date() });
+			return reply;
+		}
 		const since = request.kind === "pair" ? generation.current.beginPair() : generation.current.beginRead();
 		const abort = controller.current ?? new AbortController();
 		controller.current = abort;
-		const reply = await fetchWorkbench(request, latest.current.grant, abort.signal);
-		if (abort.signal.aborted || !generation.current.accept(since, latest.current, reply))
+		const reply = await fetchWorkbench(request, latest.current.grant, abort.signal, pinned);
+		if (
+			abort.signal.aborted ||
+			(pinned !== undefined && latest.current.status?.target !== pinned) ||
+			!generation.current.accept(since, latest.current, reply)
+		)
 			return { kind: "failure", status: 0, code: "", message: "Request superseded", retrySeconds: null };
 		const at = new Date();
 		latest.current = reduceWorkbench(latest.current, { type: "reply", reply, at });
@@ -169,18 +194,18 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 			if (reply.kind === "grant") void read();
 		},
 		propose: async (message: string) => {
-			const reply = await send({ kind: "propose", message, nonce: nonce() });
+			const reply = await send({ kind: "propose", message, nonce: nonce() }, target);
 			if (reply.kind === "command") void read();
 			return reply;
 		},
 		/** Ask to send a prepared attempt's brief, by its id. Only a request: it is approved in the attached terminal, or not at all. */
 		requestAttempt: async (attemptId: string) => {
-			const reply = await send({ kind: "attempt", attemptId });
+			const reply = await send({ kind: "attempt", attemptId }, target);
 			if (reply.kind === "command") void read();
 			return reply;
 		},
 		intervene: async (operation: InterventionOperation, message: string | null) => {
-			const reply = await send({ kind: "intervene", operation, message, nonce: nonce() });
+			const reply = await send({ kind: "intervene", operation, message, nonce: nonce() }, target);
 			if (reply.kind === "intervention") {
 				if (message !== null) setSentText((now) => ({ ...now, [reply.record.proposalId]: message }));
 				void read();
@@ -188,18 +213,18 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 			return reply;
 		},
 		withdraw: async (proposalId: string) => {
-			await send({ kind: "withdraw", proposalId });
+			await send({ kind: "withdraw", proposalId }, target);
 			void read();
 		},
 		check: async (proposalId: string) => {
-			const reply = await send({ kind: "check", proposalId });
+			const reply = await send({ kind: "check", proposalId }, target);
 			// A check runs in the broker and is read back: start reading until it ends.
 			if (reply.kind === "intervention") void read();
 		},
 		discard: async () => {
 			const open = latest.current.command;
 			if (open !== null && open.state === "awaiting-approval") {
-				await send({ kind: "discard", proposalId: open.proposalId });
+				await send({ kind: "discard", proposalId: open.proposalId }, target);
 				void read();
 			}
 		},

@@ -21,6 +21,7 @@ import { endoFrameBytesV0 } from "../storage/log.ts";
 import { event, ingestAll, removeTempRoots, tempRoot, treeHash } from "./cockpit-fixtures.ts";
 import { capabilityOf, get, raw, send, serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 afterEach(async () => {
@@ -478,7 +479,7 @@ describe("source selection, failures and read-only consistency", () => {
 		const root = tempRoot(`endo-${canary}-`);
 		ingestAll(root, evidence);
 		const a = coordinate(evidence);
-		expect(readFileSync(logPath(root), "utf8")).toContain(canary);
+		expect(readEventLogBytesV0(root).toString("utf8")).toContain(canary);
 		const before = treeHash(root);
 		const logs: string[] = [];
 		const server = await serve(root, { onError: (e) => logs.push(String(e)) });

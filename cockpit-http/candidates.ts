@@ -21,6 +21,7 @@ import {
 import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import {
+	type ComparisonStream,
 	EndoCockpitComparisonRefusalV0,
 	type EndoCockpitComparisonSelectionV0,
 	endoCockpitRecordingSourceV0,
@@ -33,6 +34,8 @@ interface Recording {
 	publicSession: string;
 	selector: string;
 	events: EndoEventV0[];
+	complete: boolean;
+	stream: ComparisonStream["key"];
 }
 
 /** All tokens have separate purposes; the selection additionally binds source, original coordinate and full log generation. */
@@ -42,7 +45,12 @@ const purpose = {
 	cursor: "endo.cockpit.compare-cursor.v0",
 };
 
-function inventory(events: readonly EndoEventV0[], key: EndoDigestKeyV0) {
+function streamInventory(
+	events: readonly EndoEventV0[],
+	key: EndoDigestKeyV0,
+	stream: ComparisonStream["key"],
+	complete: boolean,
+) {
 	requireAdmittedKeyV0(key);
 	const generation = cockpitTokenV0(key, purpose.generation, { prefix: eventLogPrefixDigestV0(key, events) });
 	const selections = new Map<string, EndoCockpitComparisonSelectionV0>();
@@ -61,9 +69,33 @@ function inventory(events: readonly EndoEventV0[], key: EndoDigestKeyV0) {
 	const rows: Recording[] = [...selections.values()].map((selection) => ({
 		selection,
 		publicSession: aliases.id(selection.session),
-		selector: `c1-${cockpitTokenV0(key, purpose.selection, { generation, source: selection.source, session: selection.session })}`,
+		selector: `c1-${cockpitTokenV0(key, purpose.selection, { generation, source: selection.source, session: selection.session, ...(stream === null ? {} : { stream }) })}`,
 		events: groups.get(selection.session)!,
+		complete,
+		stream,
 	}));
+	return { generation, rows };
+}
+
+function inventory(streams: ComparisonStream[], key: EndoDigestKeyV0, vector?: string) {
+	const inventories = streams.map(({ events, key: stream, complete }) =>
+		streamInventory(events, key, stream, complete),
+	);
+	const generation = vector ?? inventories[0]!.generation;
+	const rows = inventories.flatMap(({ rows }) => rows);
+	if (rows.length > ENDO_COCKPIT_CANDIDATE_MAX_TOTAL_V0)
+		throw new EndoCockpitComparisonRefusalV0("too-many-candidates");
+	if (vector !== undefined) {
+		const frequencies = new Map<string, number>();
+		const identityOf = (row: Recording) => `${row.selection.source}\u0000${row.selection.session}`;
+		for (const row of rows) {
+			const identity = identityOf(row);
+			frequencies.set(identity, (frequencies.get(identity) ?? 0) + 1);
+		}
+		for (const row of rows)
+			if ((frequencies.get(identityOf(row)) ?? 0) > 1)
+				row.publicSession = `endo.session.cockpit.${cockpitTokenV0(key, purpose.selection, { stream: row.stream, session: row.selection.session })}`;
+	}
 	rows.sort(
 		(a, b) =>
 			compareCodeUnitsV0(a.selection.source, b.selection.source) ||
@@ -83,6 +115,7 @@ function inventory(events: readonly EndoEventV0[], key: EndoDigestKeyV0) {
 }
 
 function eligibility(row: Recording): EndoCockpitCompareCandidateV0["eligibility"] {
+	if (!row.complete) return "insufficient";
 	try {
 		projectEndoCockpitRecordingV0(row.events, row.selection);
 		return "selectable";
@@ -104,9 +137,12 @@ export function projectEndoCockpitCompareCandidatesV0(
 	key: EndoDigestKeyV0,
 	cursor?: string,
 ): EndoCockpitCompareCandidatesV0 {
+	return projectInventory(inventory([{ key: null, events: [...events], complete: true }], key), key, cursor);
+}
+
+function projectInventory({ generation, rows }: ReturnType<typeof inventory>, key: EndoDigestKeyV0, cursor?: string) {
 	const parsed = cursor === undefined ? null : parseEndoCockpitCandidateCursorV0(cursor);
 	if (cursor !== undefined && parsed === null) throw new TypeError("invalid candidate cursor");
-	const { generation, rows } = inventory(events, key);
 	const offset = parsed?.offset ?? 0;
 	if (cursor !== undefined && (offset >= rows.length || cursor !== cursorAt(key, generation, offset)))
 		throw new EndoCockpitComparisonRefusalV0("continuation-invalid");
@@ -142,8 +178,8 @@ export function projectEndoCockpitCompareCandidatesV0(
 export function readEndoCockpitCompareCandidatesV0(root: string, key: EndoDigestKeyV0, cursor?: string) {
 	if (cursor !== undefined && parseEndoCockpitCandidateCursorV0(cursor) === null)
 		throw new TypeError("invalid candidate cursor");
-	return withEndoCockpitComparisonEventsV0(root, key, (events) =>
-		projectEndoCockpitCompareCandidatesV0(events, key, cursor),
+	return withEndoCockpitComparisonEventsV0(root, key, (streams, vector) =>
+		projectInventory(inventory(streams, key, vector), key, cursor),
 	);
 }
 
@@ -160,13 +196,14 @@ export function readEndoCockpitSelectedComparisonV0(
 			!isEndoCockpitCandidateSelectorV0(selection.selector)
 		)
 			throw new TypeError("invalid candidate selection");
-	return withEndoCockpitComparisonEventsV0(root, key, (events) => {
-		const { rows } = inventory(events, key);
+	return withEndoCockpitComparisonEventsV0(root, key, (streams, vector) => {
+		const { rows } = inventory(streams, key, vector);
 		const resolve = (selection: typeof a) => {
 			const matches = rows.filter(
 				(row) => row.selection.source === selection.source && row.selector === selection.selector,
 			);
 			if (matches.length !== 1) throw new EndoCockpitComparisonRefusalV0("not-found");
+			if (!matches[0]!.complete) throw new EndoCockpitComparisonRefusalV0("source-degraded");
 			return projectEndoCockpitRecordingV0(matches[0]!.events, matches[0]!.selection);
 		};
 		return projectEndoCockpitTrajectoryComparisonV0(resolve(a), resolve(b), key);

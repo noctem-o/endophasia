@@ -223,7 +223,8 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			// A different launch is a different process: nothing held from the old one (grant, text, a prompt) belongs to it.
 			const fresh =
 				(state.launchId !== null && state.launchId !== status.launchId) ||
-				(state.status !== null && state.status.session !== status.session);
+				(state.status !== null &&
+					(state.status.session !== status.session || state.status.target !== status.target));
 			const base = fresh ? { ...initialWorkbench(), view: state.view, follow: state.follow } : state;
 			// The broker says the session is DISCONNECTED (its answer, not a failure to reach it): the private text it held is gone, so the
 			// page forgets its copy too. An unreachable broker is a different thing and clears nothing.

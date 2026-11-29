@@ -16,6 +16,13 @@ import {
 	requireAdmittedKeyV0,
 } from "../cockpit/index.ts";
 import {
+	cockpitStreamGeneration,
+	cockpitStreamMode,
+	cockpitStreamObservation,
+	readCockpitStreams,
+	unavailableCockpitObservation,
+} from "../cockpit/streams.ts";
+import {
 	ENDO_COCKPIT_CATEGORIES_V0,
 	ENDO_COCKPIT_DEVELOP_ACTIVITY_PAGE_SIZE_V0,
 	ENDO_COCKPIT_DEVELOP_MAX_RUNS_V0,
@@ -51,6 +58,7 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoTrajectoryLayerV0, EndoTrajectoryV0 } from "../protocol/trajectory.ts";
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
+import type { EndoEventStreamKeyV0 } from "../storage/event-stream-path.ts";
 import {
 	EndoCockpitComparisonRefusalV0,
 	type EndoCockpitComparisonSelectionV0,
@@ -74,7 +82,11 @@ const purpose = {
 	activityCursor: "endo.cockpit.develop-activity-cursor.v0",
 };
 
-function inventory(observation: EndoCockpitObservationV0, key: EndoDigestKeyV0) {
+function inventory(
+	observation: EndoCockpitObservationV0,
+	key: EndoDigestKeyV0,
+	vector?: { generation: string; stream: EndoEventStreamKeyV0 },
+) {
 	requireAdmittedKeyV0(key);
 	const { source, events } = observation;
 	if (source.watermark !== null && source.watermark.keyId !== key.keyId)
@@ -85,6 +97,7 @@ function inventory(observation: EndoCockpitObservationV0, key: EndoDigestKeyV0) 
 			: cockpitTokenV0(key, purpose.generation, {
 					prefix: source.watermark.prefixDigest,
 					length: source.watermark.length,
+					...(vector === undefined ? {} : { vector }),
 				});
 	const recordings = new Map<string, Recording>();
 	const sessions = new Set<string>();
@@ -243,10 +256,11 @@ export function projectEndoCockpitDevelopSessionsV0(
 	observation: EndoCockpitObservationV0,
 	key: EndoDigestKeyV0,
 	cursor?: string,
+	vector?: { generation: string; stream: EndoEventStreamKeyV0 },
 ): EndoCockpitDevelopSessionsV0 {
 	const parsed = cursor === undefined ? null : parseEndoCockpitDevelopSessionsCursorV0(cursor);
 	if (cursor !== undefined && parsed === null) throw new TypeError("invalid sessions cursor");
-	const { generation, rows, selectorOf, otherSessions } = inventory(observation, key);
+	const { generation, rows, selectorOf, otherSessions } = inventory(observation, key, vector);
 	const offset = parsed?.offset ?? 0;
 	if (
 		cursor !== undefined &&
@@ -349,11 +363,12 @@ export function projectEndoCockpitDevelopSessionV0(
 	key: EndoDigestKeyV0,
 	selector: string,
 	cursor?: string,
+	vector?: { generation: string; stream: EndoEventStreamKeyV0 },
 ): EndoCockpitDevelopSessionV0 {
 	if (!isEndoCockpitDevelopSelectorV0(selector)) throw new TypeError("invalid session selector");
 	const parsed = cursor === undefined ? null : parseEndoCockpitDevelopActivityCursorV0(cursor);
 	if (cursor !== undefined && parsed === null) throw new TypeError("invalid activity cursor");
-	const { generation, rows, selectorOf } = inventory(observation, key);
+	const { generation, rows, selectorOf } = inventory(observation, key, vector);
 	const matches = generation === null ? [] : rows.filter((row) => selectorOf(row) === selector);
 	if (generation === null || matches.length !== 1) throw new EndoCockpitComparisonRefusalV0("not-found");
 	const recording = matches[0]!;
@@ -446,9 +461,20 @@ export function projectEndoCockpitDevelopSessionV0(
 }
 
 /** One verified read, closed before projection, with no source error or cause exposed even to host diagnostics. */
-function withObservation<T>(root: string, key: EndoDigestKeyV0, use: (observation: EndoCockpitObservationV0) => T): T {
+function withObservation<T>(
+	root: string,
+	key: EndoDigestKeyV0,
+	stream: EndoEventStreamKeyV0,
+	use: (observation: EndoCockpitObservationV0, vector?: { generation: string; stream: EndoEventStreamKeyV0 }) => T,
+): T {
 	try {
-		return use(readEndoCockpitObservationV0(root, key));
+		if (stream === "legacy" && cockpitStreamMode(root) === "legacy")
+			return use(readEndoCockpitObservationV0(root, key));
+		const read = readCockpitStreams(root, stream);
+		if (!read.evidence) return use(unavailableCockpitObservation());
+		const selected = read.streams.find(({ standing }) => standing.key === stream);
+		if (selected?.standing.completeness !== "complete") return use(unavailableCockpitObservation());
+		return use(cockpitStreamObservation(selected, key), { generation: cockpitStreamGeneration(read, key), stream });
 	} catch (error) {
 		if (error instanceof EndoCockpitComparisonRefusalV0) throw error;
 		if (
@@ -460,13 +486,25 @@ function withObservation<T>(root: string, key: EndoDigestKeyV0, use: (observatio
 	}
 }
 
-export const readEndoCockpitDevelopSessionsV0 = (root: string, key: EndoDigestKeyV0, cursor?: string) =>
-	withObservation(root, key, (observation) => projectEndoCockpitDevelopSessionsV0(observation, key, cursor));
+export const readEndoCockpitDevelopSessionsV0 = (
+	root: string,
+	key: EndoDigestKeyV0,
+	cursor?: string,
+	stream: EndoEventStreamKeyV0 = "legacy",
+) =>
+	withObservation(root, key, stream, (observation, vector) =>
+		projectEndoCockpitDevelopSessionsV0(observation, key, cursor, vector),
+	);
 
 export const readEndoCockpitDevelopSessionV0 = (
 	root: string,
 	key: EndoDigestKeyV0,
 	selector: string,
 	cursor?: string,
+	stream: EndoEventStreamKeyV0 = "legacy",
 ) =>
-	withObservation(root, key, (observation) => projectEndoCockpitDevelopSessionV0(observation, key, selector, cursor));
+	withObservation(root, key, stream, (observation, vector) => {
+		if (observation.source.watermark === null && cockpitStreamMode(root) !== "legacy")
+			throw new EndoCockpitComparisonRefusalV0("source-unopenable");
+		return projectEndoCockpitDevelopSessionV0(observation, key, selector, cursor, vector);
+	});

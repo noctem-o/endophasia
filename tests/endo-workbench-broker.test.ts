@@ -190,6 +190,27 @@ function setup(overrides: Partial<ConstructorParameters<typeof WorkbenchBrokerV0
 }
 
 describe("pairing and the grant", () => {
+	it("an approval for an old instance cannot send to its replacement with the same session id", async () => {
+		const { call, pair, broker, session, approval } = setup();
+		const grant = await pair();
+		const current = await call("GET", "status", null, grant);
+		const target = (current.body as { target: string }).target;
+		const request = {
+			method: "POST" as const,
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "same session" },
+			target,
+		};
+		expect((await broker.handle(request)).status).toBe(202);
+		await approval.waitForRequest();
+		broker.adapter.rotateInstance();
+		approval.answer("allow");
+		await settle();
+		expect(session.promptCalls).toEqual([]);
+		expect(session.records.some(({ kind }) => kind === "workbench.prompt-dispatched")).toBe(false);
+	});
 	it("serves status without a grant and everything else only with one", async () => {
 		const { call, pair } = setup();
 		expect((await call("GET", "status")).status).toBe(200);

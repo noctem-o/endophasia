@@ -28,6 +28,7 @@ import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { readAttempts } from "../studio-ui/src/model/attempts-wire.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 import { Approval, FakeSession, settle } from "./workbench-fixtures.ts";
 
 const KEY = endoDigestKeyV0(Buffer.alloc(32, 9), "workbench-attempt-test");
@@ -554,6 +555,7 @@ describe("over a real attachment to the fake Pi and a real event store", () => {
 		cleanup.push(() => install.remove());
 		const root = temp("endo-wba-real-");
 		const cwd = temp("endo-wba-real-cwd-");
+		openTestLegacyStoreV0(root).close();
 		const s = store(root, cwd);
 		const pi = new PiAttachmentV0({
 			root,

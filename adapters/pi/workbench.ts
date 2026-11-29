@@ -352,6 +352,9 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly #now: () => number;
 	/** The page's pairing (runtime/contracts/workbench-pairing.ts): one code at a time from the terminal, one grant at a time for the page. */
 	readonly #pairing: EndoPairingV0;
+	#codeTarget: string | null = null;
+	#pairedTarget: string | null = null;
+	readonly #interventionReceipts = new Map<string, string>();
 	/** Bounded session authority: the mode, the observed execution boundary and the one grant (runtime/contracts/session-control.ts). */
 	readonly #control: EndoSessionControlV0;
 	/** Requests by the page's replay nonce: a repeated one returns the request already made and does nothing else. */
@@ -454,7 +457,11 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 						now: this.#now,
 						approvalWindowMs: this.#o.approvalWindowMs,
 						granted: (grant) => this.#granted(grant),
-						sessionControl: this.#control,
+						sessionControl: {
+							covers: (grant, operation) => this.#granted(grant) && this.#control.covers(grant, operation),
+							authorize: (grant, operation) =>
+								this.#granted(grant) ? this.#control.authorize(grant, operation) : null,
+						},
 						closed: () => this.#disposed || this.#ended,
 						unsafe: (message) => UNSAFE_PROMPT_CHARS.test(message),
 						watermark: () => this.transcript.watermark,
@@ -527,6 +534,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		refused: string | null;
 	} {
 		const issued = this.#pairing.issue();
+		this.#codeTarget = this.#target();
 		if (options.control !== true) {
 			this.#control.disarm();
 			return { ...issued, control: null, refused: null };
@@ -574,10 +582,22 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	}
 
 	#granted(grant: string | null): boolean {
-		return this.#pairing.granted(grant);
+		if (this.#pairedTarget !== null && this.#pairedTarget !== this.#target()) {
+			this.#pairedTarget = null;
+			this.#control.current();
+		}
+		return this.#pairedTarget !== null && this.#pairing.granted(grant);
 	}
 
 	// --- status --------------------------------------------------------------------------------------------------------------
+
+	#target(): string {
+		return createHash("sha256")
+			.update(
+				JSON.stringify([this.launchId, this.#o.attachment, this.#o.session.piSessionId, this.adapter.instanceId]),
+			)
+			.digest("hex");
+	}
 
 	/**
 	 * `paired`: the request carried the grant. Status needs no grant, so what it says of the prompt in flight is only its state: which work
@@ -600,6 +620,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			run: connected ? (session.runActive ? "active" : "idle") : "unknown",
 			session: sessionId === null ? null : (this.#o.aliasOf?.(sessionId) ?? sessionId),
 			attachment: this.#o.attachment,
+			target: connected ? this.#target() : null,
 			offers: {
 				prompt,
 				attempt: this.#attemptOffer(prompt),
@@ -613,7 +634,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					]),
 				),
 			},
-			paired: this.#pairing.paired(),
+			paired: this.#pairing.paired() && this.#pairedTarget === this.#target(),
 			mode: control.mode,
 			protection: control.protection,
 			// That a control-carrying code is waiting on the terminal is said only to a paired page: it is of no use to anyone else.
@@ -677,6 +698,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.adapter.markDisconnected("The Pi workbench session ended.");
 		this.#control.runtimeLost();
 		this.#pairing.clear();
+		this.#interventionReceipts.clear();
 		this.#command?.abort.abort();
 		this.#interventions?.beginClose();
 		this.transcript.clear();
@@ -703,14 +725,44 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")
 			return reply(200, this.#status(this.#granted(request.grant), request.grant));
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
+			const current = this.#target();
+			if (this.#codeTarget !== current) return refuse(401, "pairing-refused");
 			const answer = this.#pairing.pair(isRecord(request.body) ? request.body.code : undefined);
 			// A new pairing replaces the page: the grant the old one held ends, and a new one is issued only if THIS code was armed on the
 			// terminal. The answer is the same either way: what the page holds is told by the status, never by the pairing.
-			if (answer.status === 200) this.#control.paired((answer.body as { grant: string }).grant);
+			if (answer.status === 200) {
+				this.#pairedTarget = current;
+				this.#interventionReceipts.clear();
+				this.#control.paired((answer.body as { grant: string }).grant);
+			}
 			return answer;
 		}
 		// Everything below needs the grant.
-		if (!this.#granted(request.grant)) return refuse(401, "grant-required");
+		if (
+			this.#pairing.granted(request.grant) &&
+			request.method === "POST" &&
+			(a === "prompt" || a === "attempt" || a === "intervention") &&
+			"target" in request &&
+			request.target !== this.#target()
+		)
+			return refuse(409, "stale-target");
+		if (!this.#granted(request.grant)) {
+			if (
+				request.method === "GET" &&
+				request.query === "" &&
+				more.length === 0 &&
+				b !== undefined &&
+				this.#pairing.granted(request.grant)
+			) {
+				if (a === "prompt" && this.#command?.view.proposalId === b && this.#command.grant === request.grant)
+					return reply(200, this.#command.view);
+				if (a === "intervention" && this.#interventionReceipts.get(b) === request.grant) {
+					const view = this.#interventions?.viewOf(b);
+					if (view != null) return reply(200, view);
+				}
+			}
+			return refuse(401, "grant-required");
+		}
 		if (a === "transcript" && b === undefined && request.method === "GET") {
 			const match = /^after=(0|[1-9][0-9]{0,15})$/.exec(request.query);
 			if (request.query !== "" && match === null) return refuse(400, "bad-request");
@@ -760,8 +812,17 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#interventions !== null && a === "intervention" && b !== undefined) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (request.query === "" && more.length === 0) {
-				if (request.method === "POST" && b === "propose")
-					return this.#interventions.propose(request.grant as string, body);
+				if (request.method === "POST" && b === "propose") {
+					const grant = request.grant as string;
+					const answer = this.#interventions.propose(grant, body);
+					const receipt = isRecord(answer.body) ? answer.body.proposalId : undefined;
+					if (typeof receipt === "string") {
+						this.#interventionReceipts.set(receipt, grant);
+						for (const id of this.#interventionReceipts.keys())
+							if (this.#interventions.viewOf(id) === null) this.#interventionReceipts.delete(id);
+					}
+					return answer;
+				}
 				if (request.method === "POST" && b === "discard") return this.#interventions.discard(body?.proposalId);
 				if (request.method === "POST" && b === "check") return this.#interventions.check(body?.proposalId);
 				if (request.method === "GET") {
@@ -1058,7 +1119,14 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// Withdrawn (by the page before approval, or by closing): never sent, whatever else holds.
 			if (p.abort.signal.aborted) return "not-authorized";
 			const piId = session.piSessionId;
-			if (this.#closing || this.#ended || !session.live || piId === null || `endo.session.pi.${piId}` !== p.session)
+			if (
+				this.#closing ||
+				this.#ended ||
+				!session.live ||
+				piId === null ||
+				`endo.session.pi.${piId}` !== p.session ||
+				this.adapter.instanceId !== p.instanceId
+			)
 				return "session-ended";
 			// A page's request needs its grant still held; a request the operator made on the terminal needs none.
 			if (p.grant !== null && !this.#granted(p.grant)) return "not-authorized";
@@ -1295,6 +1363,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.#control.revoke("closing");
 		this.#disposed = true;
 		this.#pairing.clear();
+		this.#interventionReceipts.clear();
 		this.#ended = true;
 		this.adapter.markDisconnected("The Pi workbench broker was disposed.");
 		this.#command?.abort.abort();

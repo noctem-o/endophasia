@@ -4,6 +4,7 @@ import type {
 	EndoCoordinatorFindingV0,
 	EndoCoordinatorFreshnessStateV0,
 	EndoCoordinatorLinkV0,
+	EndoCoordinatorSessionEventStandingV1,
 	EndoCoordinatorSessionV0,
 	EndoCoordinatorTaskV0,
 	EndoCoordinatorVerificationStateV0,
@@ -320,10 +321,12 @@ export function TaskCard({
 
 export function SessionCard({
 	session,
+	eventStanding,
 	taskTitles,
 	onJumpToTask,
 }: {
 	session: EndoCoordinatorSessionV0;
+	eventStanding?: EndoCoordinatorSessionEventStandingV1;
 	taskTitles?: Map<string, string>;
 	onJumpToTask?: (taskId: string) => void;
 }): ReactElement {
@@ -349,10 +352,21 @@ export function SessionCard({
 			</summary>
 			<div className="coordinator-evidence-body">
 				{session.freshness.reason === null ? null : <p>{session.freshness.reason}</p>}
+				{eventStanding === undefined ? null : (
+					<p data-session-event-standing={eventStanding.completeness}>
+						Event evidence {eventStanding.completeness} · found in {eventStanding.found.join(", ")}
+						{eventStanding.uncertain.length === 0 ? "" : ` · uncertain: ${eventStanding.uncertain.join(", ")}`}
+						{eventStanding.discoveryIncomplete ? " · stream discovery incomplete" : ""}
+					</p>
+				)}
 				<p className="coordinator-muted">This record does not establish whether the session is alive now.</p>
 				<dl className="coordinator-session-counts">
 					<div>
-						<dt>Events</dt>
+						<dt>
+							{eventStanding !== undefined && eventStanding.completeness !== "complete"
+								? "Verified events shown"
+								: "Events"}
+						</dt>
 						<dd>{session.counts.events}</dd>
 					</div>
 					<div>

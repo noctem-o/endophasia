@@ -1,16 +1,32 @@
 // One request at a time, no polling, no prefetch. Cancellation plus the reducer's request identity fence late responses. A read
 // happens when DEVELOP is first opened and when the operator asks (Refresh, a page of sessions, a session, a page of its activity).
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
-import { fetchDevelop } from "./api.ts";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import type { CockpitStreamKey } from "../../cockpit/stream-contract.ts";
+import { fetchCockpitStreams, fetchDevelop } from "./api.ts";
 import { type DevelopRequest, initialDevelop, paced, reduceDevelop } from "./model/develop.ts";
 
-export function useDevelop(active: boolean) {
+export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" = "legacy") {
 	const [state, dispatch] = useReducer(reduceDevelop, undefined, initialDevelop);
 	const latest = useRef(state);
 	latest.current = state;
 	const sequence = useRef(0);
 	const running = useRef<AbortController | null>(null);
 	const entered = useRef(false);
+	const [stream, setStream] = useState<CockpitStreamKey | undefined>();
+	const [availableStreams, setAvailableStreams] = useState<CockpitStreamKey[]>([]);
+	const selectedStream = useRef(stream);
+	const previousMode = useRef(mode);
+	useEffect(() => {
+		if (!active || mode !== "per-attachment") return;
+		const abort = new AbortController();
+		void fetchCockpitStreams(abort.signal).then((inventory) => {
+			if (!abort.signal.aborted)
+				setAvailableStreams(
+					inventory !== null && inventory.mode !== "unavailable" ? inventory.streams.map(({ key }) => key) : [],
+				);
+		});
+		return () => abort.abort();
+	}, [active, mode]);
 	const focusAfterRead = useRef<string | null>(null);
 	const cancel = useCallback(() => {
 		sequence.current += 1;
@@ -27,7 +43,7 @@ export function useDevelop(active: boolean) {
 		running.current = controller;
 		const id = ++sequence.current;
 		dispatch({ type: "start", id, read });
-		void fetchDevelop(read, controller.signal).then((reply) => {
+		void fetchDevelop(read, controller.signal, selectedStream.current).then((reply) => {
 			if (sequence.current !== id) return;
 			running.current = null;
 			dispatch({ type: "finish", id, reply, now: performance.now(), at: new Date() });
@@ -40,6 +56,18 @@ export function useDevelop(active: boolean) {
 		}
 		if (!active) cancel();
 	}, [active, load, cancel]);
+	useLayoutEffect(() => {
+		if (previousMode.current === mode) return;
+		previousMode.current = mode;
+		cancel();
+		selectedStream.current = undefined;
+		setStream(undefined);
+		setAvailableStreams([]);
+		latest.current = initialDevelop();
+		dispatch({ type: "reset" });
+		entered.current = active;
+		if (active) load({ kind: "list" });
+	}, [active, mode, cancel, load]);
 	useEffect(
 		() => () => {
 			sequence.current += 1;
@@ -73,6 +101,18 @@ export function useDevelop(active: boolean) {
 		dispatch,
 		paced: paced(state, performance.now()),
 		cancel,
+		stream,
+		availableStreams,
+		selectStream: (selection: CockpitStreamKey | undefined) => {
+			if (selection === selectedStream.current || (selection !== undefined && !availableStreams.includes(selection)))
+				return;
+			selectedStream.current = selection;
+			setStream(selection);
+			cancel();
+			latest.current = initialDevelop();
+			dispatch({ type: "reset" });
+			load({ kind: "list" });
+		},
 		refresh: () => load({ kind: "list" }),
 		more: () => {
 			const held = latest.current.inventory;

@@ -12,8 +12,15 @@ import {
 	projectEndoCockpitTrajectoryComparisonV0,
 	readEndoCockpitVerifiedEventsV0,
 } from "../cockpit/index.ts";
+import {
+	cockpitStreamGeneration,
+	cockpitStreamMode,
+	isCockpitStreamKey,
+	readCockpitStreams,
+} from "../cockpit/streams.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { isEndoIdentifierV0 } from "../protocol/identity.ts";
+import type { EndoEventStreamKeyV0 } from "../storage/event-stream-path.ts";
 
 export interface EndoCockpitComparisonSelectionV0 {
 	source: "pi" | "dsh";
@@ -127,25 +134,59 @@ export function readEndoCockpitComparisonV0(
 		endoCockpitComparisonSelectionV0(b?.source, b?.session) === null
 	)
 		throw new TypeError("invalid comparison selection");
-	return withEndoCockpitComparisonEventsV0(root, digestKey, (events) =>
-		projectEndoCockpitTrajectoryComparisonV0(
-			projectEndoCockpitRecordingV0(events, a),
-			projectEndoCockpitRecordingV0(events, b),
-			digestKey,
-		),
-	);
+	return withEndoCockpitComparisonEventsV0(root, digestKey, (streams) => {
+		const resolve = (selection: EndoCockpitComparisonSelectionV0) => {
+			if (streams.length === 1 && streams[0]!.key === null)
+				return projectEndoCockpitRecordingV0(streams[0]!.events, selection);
+			const matches = streams.filter(({ events }) =>
+				events.some(
+					(event) =>
+						event.coordinates.sessionId === selection.session &&
+						endoCockpitRecordingSourceV0(event) === selection.source,
+				),
+			);
+			if (matches.length > 1) throw new EndoCockpitComparisonRefusalV0("ambiguous-selection");
+			const match = matches[0];
+			if (match === undefined)
+				throw new EndoCockpitComparisonRefusalV0(
+					streams.some(({ complete }) => !complete) ? "source-degraded" : "not-found",
+				);
+			if (!match.complete) throw new EndoCockpitComparisonRefusalV0("source-degraded");
+			return projectEndoCockpitRecordingV0(match.events, selection);
+		};
+		return projectEndoCockpitTrajectoryComparisonV0(resolve(a), resolve(b), digestKey);
+	});
+}
+
+export interface ComparisonStream {
+	key: EndoEventStreamKeyV0 | null;
+	events: EndoEventV0[];
+	complete: boolean;
 }
 
 /** A single verified read, closed before projection, with no source errors or causes exposed even to host diagnostics. */
 export function withEndoCockpitComparisonEventsV0<T>(
 	root: string,
 	digestKey: EndoDigestKeyV0,
-	use: (events: EndoEventV0[]) => T,
+	use: (streams: ComparisonStream[], generation?: string) => T,
 ): T {
 	try {
-		const read = readEndoCockpitVerifiedEventsV0(root, digestKey);
-		if (!read.ok) throw new EndoCockpitComparisonRefusalV0(`source-${read.condition}`);
-		return use(read.events);
+		if (cockpitStreamMode(root) === "legacy") {
+			const read = readEndoCockpitVerifiedEventsV0(root, digestKey);
+			if (!read.ok) throw new EndoCockpitComparisonRefusalV0(`source-${read.condition}`);
+			return use([{ key: null, events: read.events, complete: true }]);
+		}
+		const read = readCockpitStreams(root);
+		if (!read.evidence || read.coverage.verification !== "global")
+			throw new EndoCockpitComparisonRefusalV0("source-unopenable");
+		const streams = read.streams
+			.filter(({ standing }) => isCockpitStreamKey(standing.key))
+			.map(({ standing, events, evidenceLength }) => ({
+				key: standing.key,
+				events: events.slice(0, evidenceLength),
+				complete: standing.completeness === "complete",
+			}));
+		return use(streams, cockpitStreamGeneration(read, digestKey));
 	} catch (error) {
 		if (error instanceof EndoCockpitComparisonRefusalV0) throw error;
 		// Unexpected adapter/projection failures are host defects (500), not a fabricated UNAVAILABLE layer. Even the host's

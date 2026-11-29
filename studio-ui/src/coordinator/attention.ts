@@ -9,9 +9,8 @@
 // - Groups related per-task signals without hiding distinct hazards, conflicts, or reviews.
 
 import type { EndoCoordinatorCoordinationV0 } from "../../../protocol/coordinator-coordination.ts";
-import type { EndoCoordinatorStatusV0 } from "../../../protocol/coordinator-status.ts";
 import type { EndoCoordinatorStudioOperationsV0 } from "../../../protocol/coordinator-studio-operations.ts";
-import type { CoordinatorProblem } from "./read.ts";
+import type { CoordinatorProblem, StudioCoordinatorStatus } from "./read.ts";
 
 export type AttentionTier = "hazard" | "blocker" | "verification" | "observation";
 
@@ -65,7 +64,7 @@ const shortId = (id: string): string => (id.length > 22 ? `${id.slice(0, 14)}…
  * Operates with zero language models and zero inference tokens.
  */
 export function buildDeterministicAttention(args: {
-	readonly status: EndoCoordinatorStatusV0;
+	readonly status: StudioCoordinatorStatus;
 	readonly coordination: EndoCoordinatorCoordinationV0 | null;
 	readonly operations: EndoCoordinatorStudioOperationsV0 | null;
 	readonly coordinationProblem: CoordinatorProblem | null;

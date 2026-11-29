@@ -19,15 +19,29 @@ import {
 	validateEndoCockpitSnapshotV0,
 } from "../protocol/cockpit.ts";
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
+import { endoEventStreamCursorV0 } from "../storage/event-store-read.ts";
 import { projectEndoCockpitCapabilityStateV0 } from "./projections/capability-state.ts";
+import { cockpitTokenV0, requireAdmittedKeyV0 } from "./projections/common.ts";
 import { projectEndoCockpitRuntimeIdentityV0 } from "./projections/runtime-identity.ts";
 import { projectEndoCockpitSessionTimelineV0 } from "./projections/session-timeline.ts";
 import {
+	checkWindow,
 	type EndoCockpitEventLogReadOptionsV0,
+	type EndoCockpitEventLogReadV0,
+	type EndoCockpitObservationV0,
 	listEndoCockpitAttachmentsV0,
 	readEndoCockpitEventLogV0,
 	readEndoCockpitRegistryV0,
 } from "./reader.ts";
+import type { CockpitStreamKey } from "./stream-contract.ts";
+import {
+	cockpitStreamMode,
+	cockpitStreamObservation,
+	cockpitStreamsInventory,
+	publicCockpitStream,
+	readCockpitStreams,
+	unavailableCockpitObservation,
+} from "./streams.ts";
 
 /** A projection that fails its own contract is a defect here, not a source condition; it is never returned. */
 function checked<T>(name: string, value: T, validate: (value: unknown) => T | null): T {
@@ -40,7 +54,42 @@ export function readEndoCockpitTimelineV0(
 	root: string,
 	options: EndoCockpitEventLogReadOptionsV0,
 ): EndoCockpitSessionTimelineV0 {
-	const read = readEndoCockpitEventLogV0(root, options);
+	const key = requireAdmittedKeyV0(options?.digestKey);
+	if (cockpitStreamMode(root) === "legacy") return timelineOf(readEndoCockpitEventLogV0(root, options), key);
+	const store = readCockpitStreams(root, "legacy");
+	const legacy = store.evidence ? store.streams.find(({ standing }) => standing.key === "legacy") : undefined;
+	const observation =
+		legacy !== undefined
+			? cockpitStreamObservation(legacy, key)
+			: store.evidence && store.format === "e4-sentinel-only" && store.discoveryComplete
+				? {
+						source: {
+							domain: "event-log" as const,
+							condition: { state: "absent" as const, error: null, tornTail: null, sealedAt: null },
+							watermark: { length: 0, lastEventId: null, prefixDigest: null, keyId: key.keyId },
+						},
+						events: [],
+					}
+				: unavailableCockpitObservation();
+	return windowOf(observation, options);
+}
+
+function windowOf({ source, events }: EndoCockpitObservationV0, options: EndoCockpitEventLogReadOptionsV0) {
+	const { afterSequence, limit } = checkWindow(options);
+	return timelineOf(
+		{
+			source,
+			afterSequence,
+			events: events.slice(afterSequence, afterSequence + limit).map((event, i) => ({
+				event,
+				storageSequence: afterSequence + i + 1,
+			})),
+		},
+		options.digestKey,
+	);
+}
+
+function timelineOf(read: EndoCockpitEventLogReadV0, key: EndoDigestKeyV0): EndoCockpitSessionTimelineV0 {
 	return checked(
 		"session timeline",
 		projectEndoCockpitSessionTimelineV0(
@@ -49,7 +98,7 @@ export function readEndoCockpitTimelineV0(
 				afterSequence: read.afterSequence,
 				events: read.events,
 			},
-			options.digestKey,
+			key,
 		),
 		validateEndoCockpitSessionTimelineV0,
 	);
@@ -86,6 +135,57 @@ export function readEndoCockpitSnapshotV0(root: string, options: EndoCockpitSnap
 	const timeline = readEndoCockpitTimelineV0(root, options);
 	const names =
 		options.attachments === undefined ? listEndoCockpitAttachmentsV0(root) : [...new Set(options.attachments)].sort();
+	return snapshotOf(root, timeline, names, options.digestKey);
+}
+
+export function readCockpitStreamWindow(
+	root: string,
+	stream: CockpitStreamKey,
+	surface: "timeline" | "snapshot",
+	options: Omit<EndoCockpitEventLogReadOptionsV0, "afterSequence"> & { cursor?: string },
+) {
+	const key = requireAdmittedKeyV0(options.digestKey);
+	const store = readCockpitStreams(root, stream);
+	if (!store.evidence) return { state: "unavailable" } as const;
+	const read = store.streams.find(({ standing }) => standing.key === stream);
+	if (read === undefined) return { state: store.discoveryComplete ? "not-found" : "unavailable" } as const;
+	const observation = cockpitStreamObservation(read, key);
+	const cursorAt = (position: number) => {
+		const cursor = endoEventStreamCursorV0(read, position);
+		return `e1-${position}-${cockpitTokenV0(key, "endo.cockpit.stream-page.v0", { ...cursor })}`;
+	};
+	const afterSequence = Number(options.cursor?.split("-")[1] ?? 0);
+	if (
+		options.cursor !== undefined &&
+		(observation.source.watermark === null ||
+			!Number.isSafeInteger(afterSequence) ||
+			afterSequence < 0 ||
+			afterSequence > read.evidenceLength ||
+			options.cursor !== cursorAt(afterSequence))
+	)
+		return { state: "continuation-invalid" } as const;
+	const timeline = windowOf(observation, { ...options, afterSequence });
+	const names = stream === "legacy" ? listEndoCockpitAttachmentsV0(root) : [stream.slice("attachment:".length)];
+	const record = surface === "timeline" ? timeline : snapshotOf(root, timeline, names, key);
+	const nextSequence = timeline.window.hasMore ? timeline.window.nextAfterSequence : null;
+	const inventory = cockpitStreamsInventory(store, read.standing.freshness.readAtMs);
+	return {
+		state: "ok",
+		standing:
+			inventory.mode === "unavailable"
+				? publicCockpitStream(read)
+				: inventory.streams.find(({ key: name }) => name === stream)!,
+		record,
+		nextCursor: observation.source.watermark === null || nextSequence === null ? null : cursorAt(nextSequence),
+	} as const;
+}
+
+function snapshotOf(
+	root: string,
+	timeline: EndoCockpitSessionTimelineV0,
+	names: readonly string[],
+	digestKey: EndoDigestKeyV0,
+): EndoCockpitSnapshotV0 {
 	return checked(
 		"snapshot",
 		{
@@ -93,7 +193,7 @@ export function readEndoCockpitSnapshotV0(root: string, options: EndoCockpitSnap
 			projectionVersion: ENDO_COCKPIT_PROJECTION_VERSIONS_V0.snapshot,
 			consistency: "independent-sources",
 			timeline,
-			runtimes: names.map((attachment) => readEndoCockpitRuntimeV0(root, attachment, options.digestKey)),
+			runtimes: names.map((attachment) => readEndoCockpitRuntimeV0(root, attachment, digestKey)),
 		},
 		validateEndoCockpitSnapshotV0,
 	);

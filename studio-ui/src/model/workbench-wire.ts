@@ -181,6 +181,7 @@ export interface WorkbenchStatus {
 	run: "active" | "idle" | "unknown";
 	session: string | null;
 	attachment: string;
+	target?: string | null;
 	/** `attempt`: whether a prepared work attempt's brief can be requested now (a prompt, on a workbench started with --project). */
 	offers: { prompt: Offer; attempt: Offer; steer: Offer; queue: Offer; stop: Offer };
 	paired: boolean;
@@ -469,11 +470,16 @@ const statusBase = {
 	transcript: (t: unknown) => shape(t, { watermark: count, firstSeq: count }),
 };
 
-export const readWorkbenchStatus = (v: unknown): WorkbenchStatus | null =>
-	shape(v, { ...statusBase, harness: one("pi") }) ||
-	shape(v, { ...statusBase, harness: one("codex"), codex: codexInfo })
+export function readWorkbenchStatus(v: unknown): WorkbenchStatus | null {
+	const fields =
+		obj(v) && "target" in v
+			? { ...statusBase, target: eitherNull((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) }
+			: statusBase;
+	return shape(v, { ...fields, harness: one("pi") }) ||
+		shape(v, { ...fields, harness: one("codex"), codex: codexInfo })
 		? (v as unknown as WorkbenchStatus)
 		: null;
+}
 
 // The broker's bounds (adapters/pi/live-transcript.ts) in UTF-16 units: a UTF-8 byte is at most one unit, so these never refuse a body
 // the broker may send, and they stop one it may not.
@@ -601,6 +607,7 @@ export const ATTEMPT_REFUSAL_WORDS: Readonly<Record<AttemptRefusal, string>> = {
 };
 
 const FIXED: Record<string, string> = {
+	"stale-target": "The selected attachment or runner changed. Refresh and review the live target before asking again.",
 	"pairing-refused":
 		"That pairing code was not accepted. Type `pair` in the terminal that started this server for a new one.",
 	"grant-required": "This page is not paired. Enter the pairing code shown in the terminal that started this server.",

@@ -575,7 +575,10 @@ try {
 		check(storeBefore.length > 0, "the default store holds the recorded session Studio will read");
 		check(two.stderr().includes(`using the default store ${defaultStore} (XDG_DATA_HOME)`), "with no root named, Studio reads the default store and says which on stderr");
 		check(readFileSync(studioKey).equals(studioKeyBytes) && !/created Studio's own digest key/.test(two.stderr()), "Studio's key is reused as it was, byte for byte");
-		const recorded = JSON.parse((await two.get("/api/v0/snapshot")).body);
+		const attachedSnapshot = await two.get("/api/v0/streams/attachment:pi.default/snapshot");
+		const streamPage = JSON.parse(attachedSnapshot.body);
+		check(attachedSnapshot.status === 200 && streamPage.stream.key === "attachment:pi.default", "installed Studio reads the explicitly selected attachment");
+		const recorded = streamPage.record;
 		check(
 			recorded.timeline.source.condition.state === "readable" && recorded.timeline.entries.length > 0 && recorded.runtimes.length >= 1,
 			`the snapshot API serves the recorded observations (${recorded.timeline.entries.length} events, ${recorded.runtimes.length} attachment${recorded.runtimes.length === 1 ? "" : "s"})`,
@@ -694,24 +697,28 @@ try {
 	const dshLog = join(dshSource, "session.v4.jsonl");
 	writeFileSync(dshLog, dshBytes);
 	const dshBefore = statSync(dshLog);
+	const dshInit = spawnSync(process.execPath, [...noStripFlags, bin, "store", "init", "--root", dshStore, "--format", "per-attachment-v1"], { cwd: dshScratch, env: dshEnv, encoding: "utf8", timeout: 20_000 });
+	check(dshInit.status === 0, "installed store init creates the DSH import destination");
 	const dshImport = runDsh(["import", "--root", dshStore, dshSource]);
 	check(dshImport.status === 0 && JSON.parse(dshImport.stdout).status === "imported" && dshImport.stdout === dshCanonical(JSON.parse(dshImport.stdout)), "installed DSH CLI imports a retained format-4 session as canonical JSON");
-	const dshEvidence = readFileSync(join(dshStore, "events/events.log"));
+	const dshEventLog = join(dshStore, "events", "attachments", "dsh.import", "events.log");
+	const dshEvidence = readFileSync(dshEventLog);
+	check(dshEvidence.length > 0 && !existsSync(join(dshStore, "events", "events.log")), "installed DSH records its own nonempty attachment stream, not the legacy log");
 	const dshStudio = await launch(["--root", dshStore]);
 	const dshCoordinate = JSON.parse(dshImport.stdout).session;
 	const dshComparison = await dshStudio.get(`/api/v0/compare/dsh/${dshCoordinate}/dsh/${dshCoordinate}`);
 	const dshPresentation = dshComparison.status === 200 ? JSON.parse(dshComparison.body) : null;
-	check(dshPresentation?.schemaVersion === "endo.cockpit-trajectory-comparison.v0" && dshPresentation.layers.lifecycle.status === "EXACT" && dshPresentation.layers.timing.status === "UNAVAILABLE" && !dshComparison.body.includes(dshStore) && readFileSync(join(dshStore, "events/events.log")).equals(dshEvidence), "installed Studio compares DSH coordinates read-only and preserves unavailable observer timing");
+	check(dshPresentation?.schemaVersion === "endo.cockpit-trajectory-comparison.v0" && dshPresentation.layers.lifecycle.status === "EXACT" && dshPresentation.layers.timing.status === "UNAVAILABLE" && !dshComparison.body.includes(dshStore) && readFileSync(dshEventLog).equals(dshEvidence), "installed Studio compares DSH coordinates read-only and preserves unavailable observer timing");
 	const dshCandidates = await dshStudio.get("/api/v0/compare/candidates");
 	const dshCandidate = dshCandidates.status === 200 ? JSON.parse(dshCandidates.body).candidates.find((c) => c.source === "dsh" && c.eligibility === "selectable") : null;
 	const dshSelected = dshCandidate ? await dshStudio.get(`/api/v0/compare/selected/dsh/${dshCandidate.selector}/dsh/${dshCandidate.selector}`) : null;
-	check(dshSelected?.status === 200 && JSON.parse(dshSelected.body).layers.timing.status === "UNAVAILABLE" && readFileSync(join(dshStore, "events/events.log")).equals(dshEvidence), "installed Studio discovers DSH evidence and resolves its opaque selector read-only with timing unavailable");
+	check(dshSelected?.status === 200 && JSON.parse(dshSelected.body).layers.timing.status === "UNAVAILABLE" && readFileSync(dshEventLog).equals(dshEvidence), "installed Studio discovers DSH evidence and resolves its opaque selector read-only with timing unavailable");
 	await dshStudio.stop();
 	const dshAgain = runDsh(["import", dshStore, dshSource]);
-	check(dshAgain.status === 0 && JSON.parse(dshAgain.stdout).status === "unchanged" && readFileSync(join(dshStore, "events/events.log")).equals(dshEvidence), "installed DSH re-import is unchanged with no append");
+	check(dshAgain.status === 0 && JSON.parse(dshAgain.stdout).status === "unchanged" && readFileSync(dshEventLog).equals(dshEvidence), "installed DSH re-import is unchanged with no append");
 	writeFileSync(join(dshSource, "session.v5.jsonl"), "unsupported generation");
 	const dshRefused = runDsh(["import", dshStore, dshSource]);
-	check(dshRefused.status === 1 && JSON.parse(dshRefused.stdout).status === "refused" && readFileSync(join(dshStore, "events/events.log")).equals(dshEvidence), "installed DSH refusal exits 1 with a report and preserves evidence");
+	check(dshRefused.status === 1 && JSON.parse(dshRefused.stdout).status === "refused" && readFileSync(dshEventLog).equals(dshEvidence), "installed DSH refusal exits 1 with a report and preserves evidence");
 	const dshAfter = statSync(dshLog);
 	check(readFileSync(dshLog).equals(dshBytes) && dshAfter.mode === dshBefore.mode && dshAfter.mtimeMs === dshBefore.mtimeMs && dshAfter.ctimeMs === dshBefore.ctimeMs, "installed DSH imports preserve source bytes, permissions and modification/change times");
 } catch (error) {

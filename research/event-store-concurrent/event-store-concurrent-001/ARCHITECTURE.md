@@ -1,4 +1,4 @@
-# Architecture — B–D
+# Architecture — B–F
 
 This is the implementation update to the A1 architecture and consumer inventory. Paths under the root:
 
@@ -8,14 +8,15 @@ This is the implementation update to the A1 architecture and consumer inventory.
 | `events/session-attachment.lock` | Original PID lock on legacy; permanent format sentinel on E4. |
 | `events/attachments/FORMAT` | Write-once witness. |
 | `events/attachments/<id>/attachment.lock`, `events.log` | Attachment lock and log. |
-| `harness/<id>/records.log` | Existing registry; a write on an E4 root requires the attachment's lock. Opening an empty registry no longer makes a directory. |
+| `harness/<id>/records.log` | Existing registry; appends and recovery recheck the file under `records.lock.<n>`. Read-only opens do not make a directory. |
+| `capture/capture.lock` | One capture writer per root; it also holds the legacy writer lock for the capture substore until its queue drains. |
 | `develop/` | Unchanged root-wide governance and attempt reservation. |
 
 ## Storage
 
-`attachEndoEventStoreWriterV0` is the storage admission entry for E. It returns a writer and its lifetime; the attachment variant carries a process-local lock handle backed by the lock's disk identity. There is at most one writable event store per handle. A forged, released or wrong-root handle cannot open or append. Legacy callers use the existing store and the legacy PID lock. Ingest and DSH now participate in that lock; DSH snapshots log identity before preflight and validates it again after acquiring, before appending. Unsupported writable explicit log paths cannot bypass the format guard.
+`prepareEndoEventStoreFormatV0` classifies the target before entry-point writes; the shared writer uses the existing PID lock on legacy roots or binds a writer and lock to the selected attachment on E4. There is at most one writable event store per handle. A forged, released or wrong-root handle cannot open or append. Pi seeds reconnect from its verified sealed legacy history and its own stream, not siblings. Codex admits the writer before prechecks. Ingest and DSH refuse absent or broken roots and default to `endo.ingest` and `dsh.import` on E4; DSH rechecks the log identity under lock before append. Unsupported writable explicit paths cannot bypass admission.
 
-The D4a order for E is outermost first: store-format/init, `capture.lock`, `attachment.lock`, `coordination.lock.<n>`, `records.lock.<n>`. A holder of the attachment lock may take the numbered registry lock; a holder of the registry lock never takes the attachment lock. Never hold `coordination.lock.<n>` and `tasks.lock.<n>` together or take two attachment locks. B–D validates the attachment lock before an E4 registry write but does not introduce the numbered registry lock. Frame format, decoding, fsync per append, and preservation of cut bytes on torn-tail recovery are reused. Artifact and blob puts use independent exclusively created temp names.
+The D4a order is outermost first: store-format/init, `capture.lock`, `attachment.lock`, `coordination.lock.<n>`, `records.lock.<n>`. Standalone identification can take the short registry lock without opening an event writer. A holder of the registry lock never takes an attachment lock. Never hold `coordination.lock.<n>` and `tasks.lock.<n>` together or take two attachment locks. The registry checks duplicate IDs under its short lock; an idempotent retry must match the record's bytes. Capture ownership does not block non-capture attachments; a plain attachment cannot infer capture ownership from the shared path.
 
 ## Reads
 
@@ -25,6 +26,8 @@ The result distinguishes byte-local standing and length from the global claim. A
 
 Charge stable log buffers to the shared log-byte budget before any hashing, decoding or validation; malformed contents are not free. A read that fails to obtain a stable buffer is uncertain, not a budget refusal and not charged. For legacy growth with a hash-matching seal, verify and decode exactly the sealed range, including its count and identity digest; a malformed or duplicate append after it is diagnostic only. An attachment missing its log is not a healthy sibling. A stable, matching zero watermark and receipt can account for an unwritten log; a missing nonempty committed log or missing companion is unknown, not a shorter history.
 
-Within each stream the writer's order is append order. Derivation accepts parents in the same stream and parents in the verified sealed legacy prefix owned by the child's own attachment; a cross-attachment parent is a finding. Different streams' positions are incomparable. No global cursor or global sequence exists. Coordinator's compatibility summary can collect globally verified prefixes only when a session is never split across streams; otherwise its legacy reducer cannot claim lifecycle order. In all E4 stores, the production DEVELOP attempt projection returns unavailable on E4: it cannot interpret its `after` predicate over concatenated streams. Legacy whole-log readers and legacy status/events commands refuse E4 and broken barriers. The descriptor-pinned Coordinator reader never mounts a legacy log as if it were the whole store on E4 or for an untrusted barrier.
+Within each stream the writer's order is append order. Derivation accepts parents in the same stream and parents in the verified sealed legacy prefix owned by the child's own attachment; a cross-attachment parent is a finding. Different streams' positions are incomparable. No global cursor or global sequence exists. Coordinator v0 preserves its legacy shape and reports the weakest mixed-store standing. V1 exposes individual streams and distinguishes found, uncertain and incomplete discovery. Both withhold incompatible lifecycle histories. The sandbox pins regular logs and only the format and commitment files needed to verify them; it excludes locks, temp files and discards.
+
+DEVELOP keeps independent plan, receipt and worktree evidence, but refuses execution or bridge conclusions that need cross-stream position. The scheduler omits counts it cannot establish. Cassette and trajectory readers use the selected attachment and its verified legacy prefix, and refuse incomplete, ambiguous or unverified inputs. Studio leaves the legacy snapshot and timeline cursor semantics intact; its stream-keyed routes bind each cursor to one stream and prefix. CLI status states coverage and per-stream standing; `endo events` requires an explicit stream on E4. Neither substitutes a legacy segment for a whole-store history.
 
 The resume helper returns the attachment writer's committed stream and the independently verified legacy segment separately. This is a route-local replay input, not a claim that all peers were inspected.

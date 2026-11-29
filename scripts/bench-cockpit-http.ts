@@ -10,10 +10,10 @@
 // inference: it reports CPU-seconds per request, which is the input to a throughput budget, not a result for one.
 // Keep <work> outside the repository and outside /tmp; nothing here is committed except a summary of the results.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
-import { acquireEndoLegacyWriterLockV0 } from "../storage/writer-lock.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { event, seedRegistry } from "../tests/cockpit-fixtures.ts";
 
 function option(name: string): string | undefined {
@@ -50,9 +50,8 @@ async function request(url: string): Promise<{ ms: number; bytes: number; status
 
 function seed(dir: string, events: number): number {
 	rmSync(dir, { recursive: true, force: true });
-	mkdirSync(dir, { recursive: true });
-	const writerLock = acquireEndoLegacyWriterLockV0(dir, "endo.bench-cockpit");
-	const store = createEndoDurableEventStoreV0(dir, { writerLock });
+	const writer = attachEndoEventStoreWriterV0(dir, "bench.default");
+	const store = writer.store;
 	for (let index = 0; index < events; index += 1)
 		store.ingest(
 			event(
@@ -61,10 +60,9 @@ function seed(dir: string, events: number): number {
 				{ session: `endo.session.bench.${index % 20}` },
 			),
 		);
-	store.close();
-	writerLock.release();
+	writer.close();
 	seedRegistry(dir);
-	return statSync(join(dir, "events", "events.log")).size;
+	return statSync(endoEventStreamPathV0(dir, { kind: "attachment", attachmentId: "bench.default" })).size;
 }
 
 async function launch(store: string, keyFile: string): Promise<{ child: ChildProcess; base: string }> {
@@ -100,8 +98,8 @@ for (const size of sizes) {
 	// Each route is measured on a FRESH server process, so its cold request is the first this process has served. (The operating
 	// system's page cache is warm: the store was just written. That is the state of a cockpit opened beside a recent session.)
 	for (const [name, route] of [
-		["snapshot", "/api/v0/snapshot"],
-		["timeline100", "/api/v0/timeline?limit=100"],
+		["snapshot", "/api/v0/streams/attachment:bench.default/snapshot"],
+		["timeline100", "/api/v0/streams/attachment:bench.default/timeline?limit=100"],
 	] as const) {
 		const { child, base } = await launch(store, join(work, "key"));
 		const pid = child.pid!;

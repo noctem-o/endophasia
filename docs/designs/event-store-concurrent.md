@@ -1,6 +1,6 @@
 # EVENT-STORE-CONCURRENT-001 — Per-attachment event streams
 
-**Decision accepted 2026-11-28.** This change is the storage and read substrate (tranches B–D). Adapter adoption (E), consumer adoption (F), and live acceptance are separate. Do not run the migration on an operator store with this substrate-only build: its normal writers and most existing readers do not use the new attachment API yet.
+**Decision accepted 2026-11-28.** B–D supply the storage and read substrate; E–F adopt it in writers and consumers. Do not migrate an operator store with a substrate-only build. Installed-provider and operational acceptance are separate from the implementation. See the [migration guide](../../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) and [E4 results](../../research/event-store-concurrent/event-store-concurrent-001/RESULTS.md).
 
 ## Decision
 

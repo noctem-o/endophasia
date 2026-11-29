@@ -20,7 +20,8 @@ doesn't depend on neural cognition research succeeding.
 | Intelligence research | Candidate model and cognition-contract evaluation | Under research |
 | Intelligence research | Showing advisory value beyond deterministic rules | Unproven |
 | Intelligence research | Renewable lease heartbeats, revocation-responsive abort, S1 V1-pool parity, resource-policy remediation | Under research; required before any unattended long-budget use |
-| Execution & platform | E3/E4 structured event streaming and heterogeneous session infrastructure: per-attachment event logs, a store-format sentinel, push-based updates | Planned |
+| Execution & platform | E4 per-attachment event logs, migration barrier, stream-aware readers and bounded Studio polling | Draft; deterministic and fake-provider evidence. Push delivery deferred. |
+| Execution & platform | E3 sequential compatibility baseline and E4 concurrent Pi + Codex installed-provider acceptance | Separate live acceptance, not established by the implementation tests |
 | Execution & platform | An operator dispatch command for E2 assignment-linked attempts, and a first controlled heterogeneous builder/reviewer experiment | Planned |
 | Execution & platform | G1/G2 execution governance and workspace lifecycle safety | Planned |
 | Execution & platform | Continued trust-boundary hardening; workstation H0 | Ongoing; H0 blocked |

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../../protocol/develop-tasks.ts";
 import { isWellFormedKindV0 } from "../../protocol/identity.ts";
 import { ENDO_COMMITMENT_INVENTORY_V0 } from "../../storage/commitment-inventory.ts";
-import type { EndoEventStreamIntegrityFindingV0 } from "../../storage/event-store-read.ts";
+import type { EndoEventPinFindingV0 } from "../../storage/event-store-read.ts";
 import { ENDO_WITNESS_TEMP_V0, inspectEndoStoreBarrierV0 } from "../../storage/store-format.ts";
 import { WRITE_ONCE_TEMPORARY_V0 } from "../../storage/write-once.ts";
 
@@ -29,7 +29,8 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 	let entries = 0;
 	let coordinationUnsafe = false;
 	let reviewsUnsafe = false;
-	const eventFindings: EndoEventStreamIntegrityFindingV0[] = [];
+	const eventFindings: EndoEventPinFindingV0[] = [];
+	let eventBarrierUnavailable = false;
 	const close = () => {
 		for (const fd of fds.splice(0)) closeSync(fd);
 	};
@@ -146,13 +147,22 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				dir(fd, "receipts", receipts, (child) => enumerate(child, receipts, true), true);
 			});
 			const barrier = inspectEndoStoreBarrierV0(store);
+			const rollbackEvents = checkpoint();
 			dir(
 				root,
 				"events",
 				events,
 				(fd) => {
 					if (barrier.state === "format-barrier-broken" || barrier.state === "initialising") return;
-					file(fd, "events.log", join(events, "events.log"), true);
+					if ("sentinel" in barrier) {
+						const rollbackLegacy = checkpoint();
+						try {
+							file(fd, "events.log", join(events, "events.log"), true);
+						} catch {
+							rollbackLegacy();
+							eventFindings.push({ code: "legacy-log-unavailable", stream: "legacy" });
+						}
+					} else file(fd, "events.log", join(events, "events.log"), true);
 					const rollback = checkpoint();
 					try {
 						if ("sentinel" in barrier)
@@ -193,7 +203,11 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 												);
 												visits(child, (entry) => {
 													if (!entry.startsWith("events.log.discarded-")) return true;
-													eventFindings.push({ code: "attachments-unavailable" });
+													eventFindings.push({
+														code: "discarded-bytes-beside-stream",
+														stream: `attachment:${name}`,
+														files: [],
+													});
 													return false;
 												});
 											}
@@ -250,9 +264,13 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				barrier.state === "format-barrier-broken" ||
 				barrier.state === "initialising" ||
 				barrier.state !== finalBarrier.state ||
-				("raw" in barrier && (!("raw" in finalBarrier) || barrier.raw !== finalBarrier.raw))
-			)
+				("raw" in barrier &&
+					(!("raw" in finalBarrier) || barrier.raw !== finalBarrier.raw || barrier.witness !== finalBarrier.witness))
+			) {
+				rollbackEvents();
+				eventBarrierUnavailable = true;
 				eventFindings.push({ code: "attachments-unavailable" });
+			}
 			// E2-D: descriptor-pin ONLY the requested project's advisory review directory LAST, with a dedicated
 			// per-project entry cap and full mount/FD/entry rollback on any error so primary status stays isolated.
 			if (projectId !== undefined && ENDO_PROJECT_ID_PATTERN_V0.test(projectId)) {
@@ -290,7 +308,7 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 			}
 			return false;
 		});
-		return { mounts, fds, close, coordinationUnsafe, reviewsUnsafe, eventFindings };
+		return { mounts, fds, close, coordinationUnsafe, reviewsUnsafe, eventFindings, eventBarrierUnavailable };
 	} catch (error) {
 		close();
 		throw error;

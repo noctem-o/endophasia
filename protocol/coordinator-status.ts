@@ -348,6 +348,7 @@ const EVENT_FINDINGS = [
 	"attachment-discovery-changed",
 	"attachments-unavailable",
 	"attachments-truncated",
+	"legacy-log-unavailable",
 	"legacy-seal-drift",
 	"legacy-suffix-unreadable",
 	"commitment-inventory-unavailable",
@@ -475,6 +476,7 @@ export function endoCoordinatorEventDiscoveryStandingV1(
 			({ code }) =>
 				code === "format-barrier-broken" ||
 				code === "attachments-unavailable" ||
+				code === "legacy-log-unavailable" ||
 				code === "attachment-directory-rejected",
 		)
 	)
@@ -767,6 +769,7 @@ function eventStandingV1(status: Obj, source: Obj, readAtMs: number) {
 			({ code }) =>
 				code === "format-barrier-broken" ||
 				code === "attachments-unavailable" ||
+				code === "legacy-log-unavailable" ||
 				code === "attachments-truncated" ||
 				code === "attachment-directory-rejected",
 		)

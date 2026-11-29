@@ -33,7 +33,11 @@ import { DevelopCoordinationStoreV0, type EndoCoordinationReadV0 } from "./devel
 import { DevelopCoordinationReviewsStoreV0 } from "./develop-coordination-reviews.ts";
 import { DevelopReceiptsStoreV0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import { endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "./event-store-read.ts";
+import {
+	type EndoEventPinFindingV0,
+	endoRouteAttemptEvidenceV0,
+	readEndoEventStoreV0,
+} from "./event-store-read.ts";
 
 export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 	root: string;
@@ -53,7 +57,9 @@ export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 	/** An already-read coordination file (a sandbox reads its descriptor-pinned copy through the normal path; tests inject). */
 	coordination?: EndoCoordinationReadV0;
 	/** The descriptor-pinned tree could not represent the store's event discovery. */
-	eventsUnavailable?: boolean;
+	pinFindings?: readonly EndoEventPinFindingV0[];
+	pinBarrierUnavailable?: boolean;
+	readonly dshLineagePublicKey?: string;
 	budget?: {
 		attemptEntries: number;
 		attemptBytes: number;
@@ -70,31 +76,38 @@ export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 function readOfflineSessionActivity(
 	root: string,
 	sessionAttachments: ReadonlyMap<string, ReadonlySet<string>>,
-	maxEventsBytes?: number,
-	eventsUnavailable = false,
+	options: Parameters<typeof readEndoEventStoreV0>[1],
 ): Map<string, EndoCoordinationSessionActivityInputV0> {
 	const result = new Map<string, EndoCoordinationSessionActivityInputV0>();
-	const unavailable = { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false };
+	const unavailable = { lastRecordedAtMs: null, observedInstanceIds: [], eventsAvailable: false } as const;
 	for (const key of sessionAttachments.keys()) result.set(key, unavailable);
-	if (result.size === 0 || eventsUnavailable) return result;
+	if (result.size === 0) return result;
 	let read: ReturnType<typeof readEndoEventStoreV0>;
 	try {
-		read = readEndoEventStoreV0(root, { maxBytes: maxEventsBytes });
+		read = readEndoEventStoreV0(root, options);
 	} catch {
 		return result;
 	}
-	if (!read.evidence || read.coverage.verification !== "global") return result;
+	if (!read.evidence) return result;
+	const global = read.coverage.verification === "global";
 
 	type Activity = {
 		lastRecordedAtMs: number | null;
 		instanceIds: Set<string>;
 		legacyOwners: Set<string | undefined>;
 	};
-	const byStream = new Map<(typeof read.streams)[number], Map<string, Activity>>();
+	const byStream = new Map<(typeof read.streams)[number]["standing"]["key"], Map<string, Activity>>();
 	for (const stream of read.streams) {
-		if (stream.standing.completeness !== "complete") continue;
+		const { standing } = stream;
+		if (
+			global
+				? standing.completeness !== "complete"
+				: standing.stream.kind !== "attachment" || standing.localCompleteness !== "complete"
+		)
+			continue;
 		const bySession = new Map<string, Activity>();
-		for (const event of stream.events.slice(0, stream.evidenceLength)) {
+		const length = global ? stream.evidenceLength : (standing.watermark?.length ?? 0);
+		for (const event of stream.events.slice(0, length)) {
 			const sid = event.coordinates.sessionId;
 			if (sid === undefined) continue;
 			const at = Date.parse(event.at);
@@ -107,14 +120,16 @@ function readOfflineSessionActivity(
 				current.legacyOwners.add(endoCoordinatorEventProducerAttachmentV0(event.producer));
 			if (Number.isFinite(at) && at >= 0 && (current.lastRecordedAtMs === null || at > current.lastRecordedAtMs))
 				current.lastRecordedAtMs = at;
-			const payload = event.payload as Record<string, unknown>;
-			if (typeof payload.instanceId === "string" && payload.instanceId.length > 0)
-				current.instanceIds.add(payload.instanceId);
-			else if (typeof payload.instance === "string" && payload.instance.length > 0)
-				current.instanceIds.add(payload.instance);
+			const { payload } = event;
+			if (global && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+				if (typeof payload.instanceId === "string" && payload.instanceId.length > 0)
+					current.instanceIds.add(payload.instanceId);
+				else if (typeof payload.instance === "string" && payload.instance.length > 0)
+					current.instanceIds.add(payload.instance);
+			}
 			bySession.set(sid, current);
 		}
-		byStream.set(stream, bySession);
+		byStream.set(standing.key, bySession);
 	}
 	for (const [key, attachments] of sessionAttachments) {
 		if (attachments.size !== 1 && read.format !== "legacy-only") continue;
@@ -126,6 +141,18 @@ function readOfflineSessionActivity(
 				: source === "pi-live"
 					? `endo.session.pi.${nativeId}`
 					: null;
+		const seenIn = (sessions: ReadonlyMap<string, Activity> | undefined) =>
+			sessions?.get(nativeId) ?? (normalized === null ? undefined : sessions?.get(normalized));
+		if (!global) {
+			const attachment = attachments.size === 1 ? attachments.values().next().value : undefined;
+			if (attachment !== undefined) {
+				const stream = `attachment:${attachment}` as const;
+				const lastObservedAtMs = seenIn(byStream.get(stream))?.lastRecordedAtMs;
+				if (lastObservedAtMs !== undefined && lastObservedAtMs !== null)
+					result.set(key, { ...unavailable, localActivity: { stream, lastObservedAtMs } });
+			}
+			continue;
+		}
 		const relevant = new Set<(typeof read.streams)[number]>();
 		let available = true;
 		for (const attachment of attachments) {
@@ -134,7 +161,7 @@ function readOfflineSessionActivity(
 				!route.ok ||
 				(read.format !== "legacy-only" &&
 					!route.streams.some(({ standing }) => standing.key === `attachment:${attachment}`)) ||
-				route.streams.some((stream) => !byStream.has(stream))
+				route.streams.some(({ standing }) => !byStream.has(standing.key))
 			) {
 				available = false;
 				break;
@@ -145,8 +172,7 @@ function readOfflineSessionActivity(
 		let lastRecordedAtMs: number | null = null;
 		const instanceIds = new Set<string>();
 		for (const stream of relevant) {
-			const sessions = byStream.get(stream)!;
-			const seen = sessions.get(nativeId) ?? (normalized === null ? undefined : sessions.get(normalized));
+			const seen = seenIn(byStream.get(stream.standing.key));
 			if (seen === undefined) continue;
 			if (
 				read.format !== "legacy-only" &&
@@ -294,12 +320,12 @@ export async function readEndoCoordinatorCoordinationV0(
 		}
 	}
 
-	const sessionActivity = readOfflineSessionActivity(
-		root,
-		sessionAttachments,
-		budget?.eventsBytes,
-		options.eventsUnavailable,
-	);
+	const sessionActivity = readOfflineSessionActivity(root, sessionAttachments, {
+		maxBytes: budget?.eventsBytes,
+		pinFindings: options.pinFindings,
+		pinBarrierUnavailable: options.pinBarrierUnavailable,
+		dshLineagePublicKey: options.dshLineagePublicKey,
+	});
 	const routes = DevelopAttemptRoutesStoreV0.forRoot(root);
 	const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(root);
 	const developDir = join(root, ENDO_DEVELOP_DIRECTORY_V0);

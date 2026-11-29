@@ -532,11 +532,14 @@ export interface EndoCoordinationTaskFactV0 {
 	revision: number;
 }
 
-export interface EndoCoordinationSessionActivityInputV0 {
-	lastRecordedAtMs: number | null;
-	observedInstanceIds: readonly string[];
-	eventsAvailable: boolean;
-}
+export type EndoCoordinationSessionActivityInputV0 =
+	| { eventsAvailable: true; lastRecordedAtMs: number | null; observedInstanceIds: readonly string[]; localActivity?: never }
+	| {
+			eventsAvailable: false;
+			lastRecordedAtMs: null;
+			observedInstanceIds: readonly [];
+			localActivity?: NonNullable<EndoCoordinationAssignmentViewV0["session"]>["localActivity"];
+	  };
 
 export type EndoCoordinationProjectReviewsInputV0 =
 	| { ok: true; reviews: readonly EndoDevelopAdvisoryReviewV0[]; problems: number; truncated: boolean }
@@ -834,7 +837,7 @@ export function endoCoordinationProjectionV0(input: EndoCoordinationProjectionIn
 				let instanceStatus: EndoSessionInstanceStatusV0 = "unverified";
 				if (a.session.instanceId === null) {
 					instanceStatus = "undeclared";
-				} else if (act !== undefined && act.observedInstanceIds.length > 0) {
+				} else if (act?.eventsAvailable === true && act.observedInstanceIds.length > 0) {
 					const latest = act.observedInstanceIds[act.observedInstanceIds.length - 1];
 					if (latest === a.session.instanceId) instanceStatus = "recorded-match";
 					else if (act.observedInstanceIds.includes(a.session.instanceId)) {
@@ -855,6 +858,7 @@ export function endoCoordinationProjectionV0(input: EndoCoordinationProjectionIn
 					terminationConfirmed: false,
 					lastRecordedAtMs: act?.lastRecordedAtMs ?? null,
 					instanceStatus,
+					...(act?.localActivity === undefined ? {} : { localActivity: act.localActivity }),
 				};
 			}
 			const attempts = a.attemptIds.map((attemptId) => {

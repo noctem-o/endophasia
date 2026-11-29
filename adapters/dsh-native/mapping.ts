@@ -23,9 +23,11 @@ import { dshFamilyOfEventTypeV0 } from "./loss.ts";
 import { DSH_NATIVE_MAPPING_VERSION_V0 } from "./mapping-version.ts";
 
 export { DSH_NATIVE_MAPPING_VERSION_V0 };
-export const DSH_NATIVE_RECORDING_PRODUCER_V0 = "dsh-native-import.1";
-export const DSH_NATIVE_LIFECYCLE_PRODUCER_V0 = "dsh-native-lifecycle.1";
-export const DSH_NATIVE_CHECKPOINT_PRODUCER_V0 = "dsh-native-checkpoint.1";
+export {
+	DSH_NATIVE_CHECKPOINT_PRODUCER_V0,
+	DSH_NATIVE_LIFECYCLE_PRODUCER_V0,
+	DSH_NATIVE_RECORDING_PRODUCER_V0,
+} from "../../protocol/dsh-import.ts";
 
 const LOCAL = /^[A-Za-z0-9._-]{1,200}$/;
 

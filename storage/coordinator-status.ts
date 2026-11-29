@@ -23,12 +23,7 @@ import { endoDevelopAttentionViewV0 } from "../runtime/contracts/develop-attenti
 import { DevelopAttemptsStoreV0 } from "./develop-attempts.ts";
 import { DevelopReceiptsStoreV0, ENDO_DEVELOP_RECEIPTS_DIRECTORY_V0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import {
-	type EndoEventStoreReadV0,
-	type EndoEventStreamIntegrityFindingV0,
-	endoWeakestStandingV0,
-	readEndoEventStoreV0,
-} from "./event-store-read.ts";
+import { type EndoEventPinFindingV0, readEndoEventStoreV0 } from "./event-store-read.ts";
 
 export interface ReadEndoCoordinatorStatusOptionsV0 {
 	root: string;
@@ -47,49 +42,9 @@ export interface ReadEndoCoordinatorStatusOptionsV0 {
 	};
 	projectPath?: string;
 	/** Findings from a descriptor-pinned enumeration that the mounted tree cannot represent. */
-	eventFindings?: readonly EndoEventStreamIntegrityFindingV0[];
-}
-
-function readEventLogReadOnly(
-	root: string,
-	maxReadBytes?: number,
-	extraFindings: readonly EndoEventStreamIntegrityFindingV0[] = [],
-	now?: () => number,
-): EndoEventStoreReadV0 {
-	const store = readEndoEventStoreV0(root, { maxBytes: maxReadBytes, now });
-	if (!store.evidence || extraFindings.length === 0) return store;
-	const attachmentsTruncated =
-		store.attachmentsTruncated || extraFindings.some(({ code }) => code === "attachments-truncated");
-	return {
-		...store,
-		coverage: {
-			...store.coverage,
-			verification: "local",
-			discoveryComplete: false,
-			truncated: { ...store.coverage.truncated, attachments: attachmentsTruncated },
-		},
-		attachmentsTruncated,
-		discoveryComplete: false,
-		streams: store.streams.map((stream) => ({
-			...stream,
-			evidenceLength: 0,
-			whole: false,
-			standing: {
-				...stream.standing,
-				verification: "local",
-				completeness: endoWeakestStandingV0([stream.standing.completeness, "incomplete-uncertain"]),
-				freshness: { ...stream.standing.freshness, newestEventAtMs: null },
-				reason: stream.standing.reason ?? "sandbox event discovery was incomplete",
-			},
-		})),
-		findings: [...store.findings, ...extraFindings],
-		aggregate: endoWeakestStandingV0([
-			store.aggregate,
-			...extraFindings.map(({ code }) =>
-				code === "attachments-truncated" ? ("budget-exhausted" as const) : ("unopenable" as const),
-			),
-		]),
-	};
+	pinFindings?: readonly EndoEventPinFindingV0[];
+	pinBarrierUnavailable?: boolean;
+	readonly dshLineagePublicKey?: string;
 }
 
 async function readEndoCoordinatorStatus(
@@ -125,7 +80,13 @@ async function readEndoCoordinatorStatus(
 	const attempts = attemptsStore.read(
 		budget === undefined ? undefined : { entries: budget.attemptEntries, bytes: budget.attemptBytes },
 	);
-	const eventStore = readEventLogReadOnly(root, budget?.eventsBytes, options.eventFindings, now);
+	const eventStore = readEndoEventStoreV0(root, {
+		maxBytes: budget?.eventsBytes,
+		now,
+		pinFindings: options.pinFindings,
+		pinBarrierUnavailable: options.pinBarrierUnavailable,
+		dshLineagePublicKey: options.dshLineagePublicKey,
+	});
 	const verificationAttempts = attempts.ok
 		? {
 				...attempts,

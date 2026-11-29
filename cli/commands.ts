@@ -19,6 +19,7 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { endoEventStreamCursorV0, pageEndoEventStreamV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { endoEventStreamKeyV0 } from "../storage/event-stream-path.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
 import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
@@ -156,10 +157,11 @@ export function eventsCommand(argv: readonly string[]): void {
 			stream === undefined || stream === "legacy"
 				? { kind: "legacy" as const }
 				: { kind: "attachment" as const, attachmentId: stream.replace(/^attachment:/, "") };
-		const read = readEndoEventStoreV0(root, { only: [id] });
+		const read = readEndoEventStoreV0(root, { only: id.kind === "attachment" ? [{ kind: "legacy" }, id] : [id] });
 		if (!read.evidence)
 			throw new TypeError(`event streams are unavailable: ${read.reason}; nothing was read as evidence`);
-		const selected = read.streams[0];
+		const key = endoEventStreamKeyV0(id);
+		const selected = read.streams.find(({ standing }) => standing.key === key);
 		if (selected === undefined) throw new TypeError(`unknown event stream ${stream}`);
 		const watermark = selected.standing.watermark;
 		if (stream === undefined && (watermark === null || read.legacySealVerified !== true))
@@ -214,6 +216,8 @@ export function ingestCommand(argv: readonly string[]): void {
 	const value = validateEndoEventV0(readJsonValueV0(file));
 	if (value === null) throw new TypeError("ingest requires a valid endo.event.v0 record");
 	if (value.producer !== "endo.ingest") throw new TypeError("ingest requires producer endo.ingest");
+	if (/^endo\.event\.dsh-(native|checkpoint|lifecycle)\./.test(value.id))
+		throw new TypeError("ingest cannot use a reserved DSH event id");
 	const writer = attachEndoEventStoreWriterV0(root, attachment, { onAbsent: "refuse" });
 	try {
 		console.log(canonicalEndoJsonV0(writer.store.ingest(value)));

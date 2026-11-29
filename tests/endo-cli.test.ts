@@ -22,7 +22,8 @@ import type { EndoArtifactV0, EndoExperimentRecordV0 } from "../protocol/evoluti
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
-import { initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { attachEndoEventStoreWriterV0, initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
@@ -262,6 +263,26 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 		expect(readEventLogBytesV0(root)).toEqual(before);
 	});
 
+	it("pages a resumed attachment using sealed legacy lineage as context, without pasting legacy events into the page", () => {
+		const root = tempDir("endo-cli-events-resumed-");
+		const parent = concurrentEvent("pi.default");
+		const legacy = openTestLegacyStoreV0(root);
+		legacy.ingest(parent);
+		legacy.close();
+		migrateEndoEventStoreV0(root, true);
+		const child = { ...concurrentEvent("pi.default", 2), derivedFrom: [parent.id] };
+		const writer = attachEndoEventStoreWriterV0(root, "pi.default");
+		writer.store.ingest(child);
+		writer.close();
+		const page = JSON.parse(run(eventsCommand, root, "--stream", "attachment:pi.default"));
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual([child.id]);
+		expect(page.coverage).toMatchObject({
+			scope: "selected",
+			includedStreams: ["legacy", "attachment:pi.default"],
+			verification: "local",
+		});
+	});
+
 	it.each([
 		"pi-rpc-adapter:pi.other",
 		"pi-lifecycle:pi.other",
@@ -285,6 +306,21 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 			eventStreams: [{ key: "attachment:endo.ingest", completeness: "complete", evidenceLength: 1 }],
 		});
 	});
+
+	it.each(["dsh-native", "dsh-checkpoint", "dsh-lifecycle"])(
+		"does not let generic ingest mint ids in the reserved %s namespace",
+		(namespace) => {
+			const root = tempDir("endo-cli-ingest-dsh-id-");
+			const dir = tempDir("endo-cli-ingest-dsh-id-file-");
+			initEndoEventStoreV0(root);
+			const own = writeJson(dir, "own.json", event("endo.event.own", 1));
+			run(ingestCommand, root, own);
+			const before = readEventLogBytesV0(root);
+			const reserved = writeJson(dir, "reserved.json", event(`endo.event.${namespace}.${"1".repeat(48)}`, 2));
+			expect(() => run(ingestCommand, root, reserved)).toThrow(/reserved DSH event id/);
+			expect(readEventLogBytesV0(root)).toEqual(before);
+		},
+	);
 
 	it("refuses absent ingest and defaults an initialized destination to endo.ingest", () => {
 		const root = tempDir("endo-cli-ingest-init-");

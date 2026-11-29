@@ -110,19 +110,22 @@ function everyEntry(directory: string, test: (name: string) => boolean): boolean
 }
 
 export function inspectEndoStoreBarrierV0(root: string): EndoStoreBarrierV0 {
-	const { lock } = endoStoreFormatPathsV0(root);
-	const identity = () => {
+	const { events, lock } = endoStoreFormatPathsV0(root);
+	const identity = (path: string) => {
 		try {
-			const info = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
-			return info === undefined ? null : `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
+			const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+			if (info === undefined) return null;
+			const inode = `${info.dev}:${info.ino}`;
+			return path === lock ? `${inode}:${info.ctimeNs}:${info.size}` : inode;
 		} catch {
 			return null;
 		}
 	};
 	for (let attempt = 0; attempt < 4; attempt += 1) {
-		const before = identity();
+		const directory = identity(events);
+		const before = identity(lock);
 		const state = inspectBarrier(root);
-		if (before === identity()) return state;
+		if (before === identity(lock) && directory === identity(events)) return state;
 	}
 	return {
 		state: "format-barrier-broken",

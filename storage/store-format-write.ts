@@ -11,6 +11,7 @@ import {
 	readdirSync,
 	renameSync,
 	rmSync,
+	rmdirSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isWellFormedKindV0 } from "../protocol/identity.ts";
@@ -352,6 +353,9 @@ export function withEndoStoreDirectoryAdmissionV0<T>(root: string, bootstrap: ()
 			return bootstrap();
 		} finally {
 			lock.release();
+			try {
+				rmdirSync(endoStoreFormatPathsV0(root).events);
+			} catch {}
 		}
 	}
 }

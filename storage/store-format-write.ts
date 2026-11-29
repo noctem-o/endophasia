@@ -10,7 +10,6 @@ import {
 	openSync,
 	readdirSync,
 	renameSync,
-	rmdirSync,
 	rmSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -341,14 +340,18 @@ export function withEndoStoreDirectoryAdmissionV0<T>(root: string, bootstrap: ()
 			lock.assertHeld();
 			const current = inspectEndoStoreBarrierV0(root);
 			refuseEndoStoreBarrierV0(root, current);
+			if (
+				(current.state === "legacy-only" || current.state === "legacy-uninitialised") &&
+				current.residue.length === 0
+			) {
+				if (requireAbsent) throw new TypeError(`${root} is not empty`);
+				return bootstrap();
+			}
 			if (current.state !== "initialising" || current.pid !== process.pid || current.residue.length !== 0)
 				throw new TypeError("store format changed during first-write admission");
 			return bootstrap();
 		} finally {
 			lock.release();
-			try {
-				rmdirSync(endoStoreFormatPathsV0(root).events);
-			} catch {}
 		}
 	}
 }
@@ -385,9 +388,15 @@ export function prepareEndoEventStoreFormatV0(
 				`no event store at ${root}; create it with endo store init --root ${JSON.stringify(root)}`,
 			);
 		}
-		if (state.state === "initialising" && options.onAbsent !== undefined && options.onAbsent !== "initialise")
+		const ownerAlive = state.state === "initialising" && isEndoLockPidAliveV0(state.pid);
+		if (
+			state.state === "initialising" &&
+			options.onAbsent !== undefined &&
+			options.onAbsent !== "initialise" &&
+			!(options.onAbsent === "legacy" && state.legacyBootstrap && ownerAlive)
+		)
 			throw new TypeError("store initialisation has not completed; nothing was changed");
-		if (state.state === "absent" || (state.state === "initialising" && !isEndoLockPidAliveV0(state.pid))) {
+		if (state.state === "absent" || (state.state === "initialising" && !ownerAlive)) {
 			decide(state, "initialise");
 			try {
 				if (initialise(root, state, options.testHooks?.onInitialisationLock)) {

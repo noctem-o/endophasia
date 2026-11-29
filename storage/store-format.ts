@@ -72,7 +72,12 @@ type Established = {
 };
 export type EndoStoreBarrierV0 =
 	| { readonly state: "absent" | "legacy-only" | "legacy-uninitialised"; readonly residue: string[] }
-	| { readonly state: "initialising"; readonly pid: number; readonly residue: string[] }
+	| {
+			readonly state: "initialising";
+			readonly pid: number;
+			readonly residue: string[];
+			readonly legacyBootstrap?: true;
+	  }
 	| { readonly state: "format-barrier-broken"; readonly finding: BarrierFinding }
 	| Established;
 
@@ -222,7 +227,7 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 					ENDO_FORMAT_TEMP_V0.test(name),
 			)
 		) {
-			return { state: "initialising", pid, residue };
+			return { state: "initialising", pid, residue, ...(legacyBootstrap ? { legacyBootstrap: true } : {}) };
 		}
 		const legacy = stat(paths.legacy) !== undefined;
 		const deadTemp = (name: string) => {

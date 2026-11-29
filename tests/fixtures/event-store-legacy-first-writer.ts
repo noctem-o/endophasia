@@ -12,7 +12,7 @@ import { openEndoHarnessRegistryV0 } from "../../storage/harness-registry.ts";
 import { attachEndoEventStoreWriterV0 } from "../../storage/store-format-write.ts";
 
 const [root, mode, fixture] = process.argv.slice(2) as [string, string, string];
-const operation = mode.replace(/^hold-/, "");
+const operation = mode.replace(/^(?:hold|follow)-/, "");
 const attachment = "fx.attachment";
 const attemptId = `endo.attempt.${"a".repeat(32)}`;
 const say = (line: string) => writeSync(1, `${line}\n`);
@@ -28,6 +28,15 @@ if (mode === operation) {
 		const decision = value as { root: string; action: string };
 		if (decision.root === root && decision.action === "keep-absent") pause("observed:absent");
 	});
+} else if (mode.startsWith("follow-")) {
+	const original = Atomics.wait;
+	Atomics.wait = ((...args: Parameters<typeof Atomics.wait>) => {
+		if (!paused) {
+			paused = true;
+			say("waiting:bootstrap");
+		}
+		return original(...args);
+	}) as typeof Atomics.wait;
 } else {
 	const directory =
 		operation === "registry"

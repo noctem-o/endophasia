@@ -178,6 +178,20 @@ it.each(["tasks", "coordination", "write-once", "registry", "capture", "fixture"
 	},
 );
 
+it("waits for another legacy first write instead of refusing when it wins directory admission", async () => {
+	const root = scratch();
+	const first = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await first.next()).toBe("held:bootstrap");
+	const second = worker(root, "follow-tasks", scratch(), FIRST_WRITER);
+	expect(await second.next()).toBe("waiting:bootstrap");
+	first.proceed();
+	expect(await first.next()).toBe("written");
+	expect(await second.next()).toBe("written");
+	expect(await first.done).toMatchObject({ code: 0 });
+	expect(await second.done).toMatchObject({ code: 0 });
+	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
+});
+
 it("uses the public CLI to inspect, initialise and refuse reinitialisation without touching an ambient default", () => {
 	const root = scratch();
 	const paths = endoStoreFormatPathsV0(root);

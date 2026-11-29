@@ -151,6 +151,7 @@ export function eventsCommand(argv: readonly string[]): void {
 		hasEndoStoreSentinelV0(format) ||
 		format.state === "format-barrier-broken" ||
 		format.state === "initialising" ||
+		format.state === "barrier-contended" ||
 		(stream !== undefined && stream !== "legacy")
 	) {
 		const id =

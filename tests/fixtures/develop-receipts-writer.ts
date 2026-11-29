@@ -2,6 +2,7 @@
 // second `endo attempt check` process would. It reports "ready" once loaded, waits for the go-file, then writes once and prints its answer.
 import { existsSync, readFileSync } from "node:fs";
 import { DevelopReceiptsStoreV0 } from "../../storage/develop-receipts.ts";
+import { EndoStoreLockedErrorV0 } from "../../storage/writer-lock.ts";
 
 const [root, receiptFile, go] = process.argv.slice(2) as [string, string, string];
 const store = new DevelopReceiptsStoreV0(root);
@@ -16,4 +17,12 @@ while (!existsSync(go)) {
 	}
 	Atomics.wait(pause, 0, 0, 1);
 }
-process.stdout.write(`${store.write(receipt)}\n`);
+try {
+	const result = store.write(receipt);
+	process.stdout.write(`${result}\n`);
+	if (result !== "created") process.exitCode = 1;
+} catch (error) {
+	if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
+	process.stderr.write(`${error.name}: ${error.message}\n`);
+	process.exitCode = 75;
+}

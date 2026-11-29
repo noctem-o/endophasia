@@ -9,25 +9,52 @@ import { DevelopAttemptRoutesStoreV0 } from "../../storage/develop-attempt-route
 import { DevelopCoordinationStoreV0 } from "../../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
 import { openEndoHarnessRegistryV0 } from "../../storage/harness-registry.ts";
+import { endoStoreFormatPathsV0 } from "../../storage/store-format.ts";
 import { attachEndoEventStoreWriterV0 } from "../../storage/store-format-write.ts";
 
 const [root, mode, fixture] = process.argv.slice(2) as [string, string, string];
-const operation = mode.replace(/^(?:hold|follow)-/, "");
+const operation = mode.replace(/^(?:hold|follow|overlap)-/, "");
 const attachment = "fx.attachment";
 const attemptId = `endo.attempt.${"a".repeat(32)}`;
 const say = (line: string) => writeSync(1, `${line}\n`);
+const rendezvous = (message: string) => {
+	say(message);
+	if (readSync(0, Buffer.alloc(1), 0, 1, null) !== 1) process.exit(2);
+};
 let paused = false;
 const pause = (message: string) => {
 	if (paused) return;
 	paused = true;
-	say(message);
-	if (readSync(0, Buffer.alloc(1), 0, 1, null) !== 1) process.exit(2);
+	rendezvous(message);
 };
 if (mode === operation) {
 	channel("endo.store-format.decided").subscribe((value) => {
 		const decision = value as { root: string; action: string };
 		if (decision.root === root && decision.action === "keep-absent") pause("observed:absent");
 	});
+} else if (mode.startsWith("overlap-")) {
+	const paths = endoStoreFormatPathsV0(root);
+	const lstat = fs.lstatSync;
+	const opendir = fs.opendirSync;
+	let sampled = false;
+	let opened = false;
+	const observe = ((path, options) => {
+		const info = lstat(path, options);
+		if (!sampled && path === paths.lock && options?.bigint && info === undefined) {
+			sampled = true;
+			rendezvous("sampled:absent");
+		}
+		return info;
+	}) as typeof fs.lstatSync;
+	Object.assign(fs, { lstatSync: observe });
+	fs.opendirSync = (path, options) => {
+		if (!opened && path === paths.events) {
+			opened = true;
+			rendezvous("opening:bootstrap");
+		}
+		return opendir(path, options);
+	};
+	syncBuiltinESMExports();
 } else if (mode.startsWith("follow-")) {
 	const original = Atomics.wait;
 	Atomics.wait = ((...args: Parameters<typeof Atomics.wait>) => {

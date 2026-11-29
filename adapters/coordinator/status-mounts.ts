@@ -153,7 +153,12 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				"events",
 				events,
 				(fd) => {
-					if (barrier.state === "format-barrier-broken" || barrier.state === "initialising") return;
+					if (
+						barrier.state === "format-barrier-broken" ||
+						barrier.state === "initialising" ||
+						barrier.state === "barrier-contended"
+					)
+						return;
 					if ("sentinel" in barrier) {
 						const rollbackLegacy = checkpoint();
 						try {
@@ -263,6 +268,7 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 			if (
 				barrier.state === "format-barrier-broken" ||
 				barrier.state === "initialising" ||
+				barrier.state === "barrier-contended" ||
 				barrier.state !== finalBarrier.state ||
 				("raw" in barrier &&
 					(!("raw" in finalBarrier) ||

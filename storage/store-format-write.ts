@@ -319,6 +319,7 @@ export function assertEndoStoreWriteAdmissionV0(root: string): void {
  */
 export function withEndoStoreDirectoryAdmissionV0<T>(root: string, bootstrap: () => T, requireAbsent = false): T {
 	root = resolve(root);
+	const deadline = performance.now() + INIT_WAIT_MS;
 	for (;;) {
 		const state = prepareEndoEventStoreFormatV0(root, { onAbsent: "legacy" });
 		if (state.state !== "absent") {
@@ -334,7 +335,7 @@ export function withEndoStoreDirectoryAdmissionV0<T>(root: string, bootstrap: ()
 				(path, content) => publishFirstStoreLock(root, path, content),
 			);
 		} catch (error) {
-			if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
+			if (!(error instanceof EndoStoreLockedErrorV0) || performance.now() >= deadline) throw error;
 			continue;
 		}
 		try {
@@ -381,6 +382,10 @@ export function prepareEndoEventStoreFormatV0(
 	const deadline = now() + INIT_WAIT_MS;
 	for (;;) {
 		const state = inspectEndoStoreBarrierV0(root);
+		if (state.state === "barrier-contended" && now() < deadline) {
+			Atomics.wait(initWait, 0, 0, 10);
+			continue;
+		}
 		if (state.state === "format-barrier-broken") decide(state, "refuse");
 		refuseEndoStoreBarrierV0(root, state);
 		if (hasEndoStoreSentinelV0(state) || state.state === "legacy-only" || state.state === "legacy-uninitialised")
@@ -409,12 +414,14 @@ export function prepareEndoEventStoreFormatV0(
 				}
 			} catch (error) {
 				if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
-				if (inspectEndoStoreBarrierV0(root).state === "initialising" && now() >= deadline) throw error;
+				if (now() >= deadline) throw error;
 				Atomics.wait(initWait, 0, 0, 10);
 			}
 			continue;
 		}
 		if (state.state !== "initialising") throw new TypeError(`unexpected store format state: ${state.state}`);
+		if (now() >= deadline && state.legacyBootstrap)
+			throw new EndoStoreLockedErrorV0(endoStoreFormatPathsV0(root).lock, `legacy bootstrap by pid ${state.pid}`);
 		if (now() >= deadline)
 			throw new TypeError(`store initialisation by pid ${state.pid} has not completed; nothing was changed`);
 		options.testHooks?.onInitialisationWait?.();

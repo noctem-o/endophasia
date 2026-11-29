@@ -357,6 +357,7 @@ const EVENT_FINDINGS = [
 	"pre-watermark",
 	"uncommitted-suffix",
 	"format-barrier-broken",
+	"barrier-unavailable",
 	"session-history-ambiguous",
 ] as const;
 
@@ -475,6 +476,7 @@ export function endoCoordinatorEventDiscoveryStandingV1(
 		findings.some(
 			({ code }) =>
 				code === "format-barrier-broken" ||
+				code === "barrier-unavailable" ||
 				code === "attachments-unavailable" ||
 				code === "legacy-log-unavailable" ||
 				code === "attachment-directory-rejected",
@@ -768,6 +770,7 @@ function eventStandingV1(status: Obj, source: Obj, readAtMs: number) {
 		findings.some(
 			({ code }) =>
 				code === "format-barrier-broken" ||
+				code === "barrier-unavailable" ||
 				code === "attachments-unavailable" ||
 				code === "legacy-log-unavailable" ||
 				code === "attachments-truncated" ||
@@ -777,12 +780,14 @@ function eventStandingV1(status: Obj, source: Obj, readAtMs: number) {
 		fail("event stream discovery is declared complete despite a finding");
 	const completeness = endoCoordinatorWeakestEventStandingV1([...streams.values(), ...discovery]);
 	const coverage = validateCoverage(source.coverage, streams);
-	const barrierBroken = findings.some(({ code }) => code === "format-barrier-broken");
+	const barrierUnavailable = findings.some(
+		({ code }) => code === "format-barrier-broken" || code === "barrier-unavailable",
+	);
 	if (
 		coverage.discoveryComplete !== source.discoveryComplete ||
 		[...verificationByStream].some((v) => v !== coverage.verification) ||
-		barrierBroken !== (coverage.verification === "unavailable") ||
-		(barrierBroken && streams.size > 0) ||
+		barrierUnavailable !== (coverage.verification === "unavailable") ||
+		(barrierUnavailable && streams.size > 0) ||
 		source.completeness !== completeness ||
 		source.state !== endoCoordinatorEventSourceStateV1(completeness, coverage.verification)
 	)
@@ -793,7 +798,7 @@ function eventStandingV1(status: Obj, source: Obj, readAtMs: number) {
 		closed(count, ["kind", "coverage", "reason"], "event count");
 		const reason = oneOf(count.reason, ["barrier", "absent", "insufficient-coverage"] as const, "event count reason");
 		validateCoverage(count.coverage, streams);
-		if (coverage.verification === "global" || barrierBroken !== (reason === "barrier"))
+		if (coverage.verification === "global" || barrierUnavailable !== (reason === "barrier"))
 			fail("event count availability disagrees with event coverage");
 		if (JSON.stringify(count.coverage) !== JSON.stringify(source.coverage))
 			fail("event count coverage disagrees with source coverage");

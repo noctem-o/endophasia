@@ -1012,7 +1012,9 @@ function eventFindingV1(
 function storeProjection(inputs: StoreInputs, perSession: boolean) {
 	const read = inputs.eventStore;
 	const streams = read.evidence ? read.streams : [];
-	const findings = read.evidence ? read.findings.map(eventFindingV1) : [{ code: "format-barrier-broken" as const }];
+	const findings: EndoCoordinatorEventFindingV1[] = read.evidence
+		? read.findings.map(eventFindingV1)
+		: [{ code: read.reason === "format-barrier-broken" ? "format-barrier-broken" : "barrier-unavailable" }];
 	const discovery = endoCoordinatorEventDiscoveryStandingV1(read.coverage.discoveryComplete, findings);
 	const completeness = endoCoordinatorWeakestEventStandingV1([
 		...streams.map(({ standing }) => standing.completeness),
@@ -1143,7 +1145,11 @@ function storeProjection(inputs: StoreInputs, perSession: boolean) {
 			sessions,
 			count,
 			inLog: (id) => standingOf(id).inLog,
-			unavailableReason: !read.evidence ? "the event store's format barrier cannot be trusted" : null,
+			unavailableReason: read.evidence
+				? null
+				: read.reason === "format-barrier-broken"
+					? "the event store's format barrier cannot be trusted"
+					: "the event store's format could not be established during this read",
 		},
 	);
 	return { base, streams, findings, completeness, count, displayed };

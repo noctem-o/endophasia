@@ -31,4 +31,6 @@ A multiprocessing service or a short lock on one shared log serialises writers a
 
 Changed legacy bytes do not establish their order relative to attachment streams, even if producer timestamps look plausible. Legacy drift exits 0 in `store status`; a broken barrier exits 2. A barrier failure provides diagnostics, not evidence of absence.
 
+`store status` also exits 2 with `barrier-contended` if the format metadata changes while being inspected. This is a temporary refusal, not evidence of damage. Retry once the other writer finishes; do not remove a lock or sentinel on that basis.
+
 See the [protocol](../../research/event-store-concurrent/event-store-concurrent-001/PROTOCOL.md), [migration notes](../../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) and [limitations](../../research/event-store-concurrent/event-store-concurrent-001/LIMITATIONS.md) for the implemented boundary.

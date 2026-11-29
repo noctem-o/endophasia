@@ -152,7 +152,7 @@ export interface EndoEventStreamReadV0 {
 export interface EndoEventStoreEvidenceReadV0 {
 	readonly evidence: true;
 	readonly coverage: EndoEventReadCoverageV0;
-	readonly format: Exclude<EndoStoreFormatV0["state"], "format-barrier-broken" | "initialising">;
+	readonly format: Exclude<EndoStoreFormatV0["state"], "format-barrier-broken" | "initialising" | "barrier-contended">;
 	readonly legacySealVerified: boolean | null;
 	readonly streams: readonly EndoEventStreamReadV0[];
 	readonly discoveryComplete: boolean;
@@ -329,6 +329,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 	});
 	if (initial.state === "format-barrier-broken") return diagnostic(initial, "format-barrier-broken");
 	if (initial.state === "initialising") return diagnostic(initial, "initialising");
+	if (initial.state === "barrier-contended") return diagnostic(initial, "barrier-changed-during-read");
 	if (options.pinBarrierUnavailable) return diagnostic(initial, "barrier-changed-during-read");
 	const paths = endoStoreFormatPathsV0(root);
 	const findings: EndoEventStreamIntegrityFindingV0[] = [...(options.pinFindings ?? [])];
@@ -619,6 +620,7 @@ export function readEndoEventStoreV0(root: string, options: EndoEventStoreReadOp
 	const barrierChanged =
 		(hasEndoStoreSentinelV0(initial) ? initial.raw : null) !== (hasEndoStoreSentinelV0(final) ? final.raw : null) ||
 		final.state === "initialising" ||
+		final.state === "barrier-contended" ||
 		final.state === "format-barrier-broken" ||
 		(hasEndoStoreSentinelV0(initial) && hasEndoStoreSentinelV0(final) && initial.witness !== final.witness);
 	if (barrierChanged)

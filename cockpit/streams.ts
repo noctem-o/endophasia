@@ -41,6 +41,7 @@ function modeOf(format: EndoEventStoreReadV0["format"]): CockpitStreams["mode"] 
 		case "legacy-uninitialised":
 			return "legacy";
 		case "initialising":
+		case "barrier-contended":
 		case "format-barrier-broken":
 			return "unavailable";
 		default:

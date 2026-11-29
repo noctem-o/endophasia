@@ -13,7 +13,12 @@ import {
 	ENDO_COMMITMENT_INVENTORY_V0,
 	endoEmptyCommitmentPreparationV0,
 } from "./commitment-inventory.ts";
-import { EndoPartialPidLockErrorV0, isEndoLockPidAliveV0, readEndoLockRecordV0 } from "./writer-lock.ts";
+import {
+	EndoPartialPidLockErrorV0,
+	EndoStoreLockedErrorV0,
+	isEndoLockPidAliveV0,
+	readEndoLockRecordV0,
+} from "./writer-lock.ts";
 
 export const ENDO_STORE_INIT_LABEL_V0 = "endo-store-init:";
 export const ENDO_WITNESS_TEMP_V0 = /^FORMAT\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -79,6 +84,7 @@ export type EndoStoreBarrierV0 =
 			readonly legacyBootstrap?: true;
 	  }
 	| { readonly state: "format-barrier-broken"; readonly finding: BarrierFinding }
+	| { readonly state: "barrier-contended" }
 	| Established;
 
 export type EndoStoreFormatV0 =
@@ -114,23 +120,25 @@ export function inspectEndoStoreBarrierV0(root: string): EndoStoreBarrierV0 {
 	const identity = (path: string) => {
 		try {
 			const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-			if (info === undefined) return null;
-			const inode = `${info.dev}:${info.ino}`;
-			return path === lock ? `${inode}:${info.ctimeNs}:${info.size}` : inode;
+			return info === undefined ? null : `${info.dev}:${info.ino}:${info.ctimeNs}:${info.size}`;
 		} catch {
 			return null;
 		}
 	};
 	for (let attempt = 0; attempt < 4; attempt += 1) {
+		const parent = identity(root);
 		const directory = identity(events);
 		const before = identity(lock);
 		const state = inspectBarrier(root);
-		if (before === identity(lock) && directory === identity(events)) return state;
+		if (
+			state.state !== "barrier-contended" &&
+			before === identity(lock) &&
+			directory === identity(events) &&
+			parent === identity(root)
+		)
+			return state;
 	}
-	return {
-		state: "format-barrier-broken",
-		finding: { kind: "sentinel-unreadable", path: lock, detail: "lock changed repeatedly during inspection" },
-	};
+	return { state: "barrier-contended" };
 }
 
 function inspectBarrier(root: string): EndoStoreBarrierV0 {
@@ -266,6 +274,7 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 		if (stat(root) === undefined || everyEntry(root, () => false)) return { state: "absent", residue };
 		return { state: "legacy-uninitialised", residue };
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "barrier-contended" };
 		return broken("sentinel-unreadable", inspected, reason(error));
 	}
 }
@@ -278,6 +287,8 @@ function reason(error: unknown): string {
 }
 
 export function refuseEndoStoreBarrierV0(root: string, state: EndoStoreFormatV0): void {
+	if (state.state === "barrier-contended")
+		throw new EndoStoreLockedErrorV0(endoStoreFormatPathsV0(root).lock, "store format contention");
 	if (state.state !== "format-barrier-broken") return;
 	const { kind, path, detail } = state.finding;
 	if (kind === "partial-pid-lock")

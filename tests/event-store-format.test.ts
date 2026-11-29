@@ -192,6 +192,38 @@ it("waits for another legacy first write instead of refusing when it wins direct
 	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
 });
 
+it("refuses a held legacy bootstrap as contention if the admission deadline expires", async () => {
+	const root = scratch();
+	const first = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await first.next()).toBe("held:bootstrap");
+	const second = worker(root, "follow-tasks", scratch(), FIRST_WRITER);
+	expect(await second.next()).toBe("waiting:bootstrap");
+	expect(await second.next()).toMatch(/^refused:another Endophasia session attachment \(legacy bootstrap by pid /);
+	expect(await second.done).toMatchObject({ code: 1 });
+	expect(readdirSync(root)).toEqual(["events"]);
+	first.proceed();
+	expect(await first.next()).toBe("written");
+	expect(await first.done).toMatchObject({ code: 0 });
+});
+
+it("does not report a broken store when a legacy bootstrap appears and cleans up during one scan", async () => {
+	const root = scratch();
+	const reader = worker(root, "overlap-tasks", scratch(), FIRST_WRITER);
+	expect(await reader.next()).toBe("sampled:absent");
+	const writer = worker(root, "hold-write-once", scratch(), FIRST_WRITER);
+	expect(await writer.next()).toBe("held:bootstrap");
+	reader.proceed();
+	expect(await reader.next()).toBe("opening:bootstrap");
+	writer.proceed();
+	expect(await writer.next()).toBe("written");
+	expect(await writer.done).toMatchObject({ code: 0 });
+	expect(readdirSync(root)).toEqual(["develop"]);
+	reader.proceed();
+	expect(await reader.next()).toBe("written");
+	expect(await reader.done).toMatchObject({ code: 0 });
+	expect(detectEndoStoreFormatV0(root).state).toBe("legacy-uninitialised");
+});
+
 it("uses the public CLI to inspect, initialise and refuse reinitialisation without touching an ambient default", () => {
 	const root = scratch();
 	const paths = endoStoreFormatPathsV0(root);

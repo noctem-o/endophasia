@@ -68,6 +68,7 @@ export const PI_LIFECYCLE_UNAVAILABLE_V0: readonly EndoUnavailableFieldV0[] = Ob
 
 /** The open run, as far as the recorded events show it. */
 export interface PiLifecycleRunV0 {
+	readonly observedStartId: string;
 	readonly turns: number;
 	readonly turnOpen: boolean;
 	/** agent_start records after the first, before agent_settled (retries, overflow recovery, follow-ups). */
@@ -139,8 +140,9 @@ export function piLifecycleEventIdV0(sourceId: string, kind: string, index: numb
 	return `endo.event.pi-lifecycle.${sha256HexV0(`${sourceId}\u0000${kind}\u0000${index}`).slice(0, 48)}`;
 }
 
-function newRun(): PiLifecycleRunV0 {
+function newRun(observedStartId: string): PiLifecycleRunV0 {
 	return {
+		observedStartId,
 		turns: 0,
 		turnOpen: false,
 		continuations: 0,
@@ -275,7 +277,7 @@ export function piLifecycleStepV0(
 			}
 			if (next.run !== null) setRun({ ...next.run, continuations: next.run.continuations + 1 });
 			else {
-				setRun(newRun());
+				setRun(newRun(event.id));
 				emit("lifecycle.run-started", { instance: next.instance.id });
 			}
 			break;

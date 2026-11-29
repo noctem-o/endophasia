@@ -6,7 +6,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PiAttachmentV0, type PiSessionAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import {
@@ -50,6 +50,8 @@ const KEY = endoDigestKeyV0(Buffer.alloc(32, 7), "intervention-test");
 // ---------------------------------------------------------------------------------------------------------------
 
 const SESSION = "endo.session.pi.s1";
+const RUNNER = { instanceId: "a".repeat(16), fingerprintId: "endo.evidence.fake-pi-fp" };
+const RUN_START = "endo.event.fake.run-start";
 function proposalFor(session = SESSION, text = "look at notes.txt again", nonce = "n1"): EndoInterventionProposalV0 {
 	return endoInterventionProposalV0({
 		schemaVersion: ENDO_INTERVENTION_SCHEMA_V0,
@@ -58,6 +60,8 @@ function proposalFor(session = SESSION, text = "look at notes.txt again", nonce 
 		message: endoInterventionMessageRefV0(KEY, text),
 		session,
 		attachment: "pi.default",
+		runner: RUNNER,
+		runStartId: RUN_START,
 		basis: { observationId: null, interpretationId: null },
 		nonce,
 	});
@@ -75,6 +79,8 @@ const gate = (
 		messageVerified: true,
 		currentSession: SESSION,
 		currentAttachment: "pi.default",
+		currentRunner: RUNNER,
+		currentRunStartId: RUN_START,
 		capability: { admitted: true },
 		sessionLive: true,
 		runActive: true,
@@ -82,6 +88,12 @@ const gate = (
 	});
 
 describe("the gate (default deny)", () => {
+	it("does not give historical unbound records the authority of the current runner", () => {
+		const { proposalId: _id, proposalDigest: _digest, runner: _runner, runStartId: _start, ...old } = proposalFor();
+		const legacy = endoInterventionProposalV0(old);
+		expect(gate(legacy, allow(legacy))).toMatchObject({ ok: false, reason: "runner-changed" });
+	});
+
 	it("passes only an allowed, matching, untampered proposal for this live session with an active run", () => {
 		const proposal = proposalFor();
 		expect(gate(proposal, allow(proposal))).toEqual({ ok: true });
@@ -221,6 +233,100 @@ function events(root: string): EndoEventV0[] {
 const interventions = (root: string) => events(root).filter((event) => event.kind.startsWith("intervention."));
 
 describe("the desk (fake Pi)", () => {
+	it.each(["reconnect", "reopen", "next-run", "reidentify"] as const)(
+		"refuses a recorded CLI STOP after %s without sending an abort",
+		async (transition) => {
+			const { root, session, desk, sinceNow, close } = await ready({ stepMs: 100 });
+			const before = session.piSessionId;
+			let server = await startEndoControlServerV0(root, desk);
+			cleanup.push(() => server.close());
+			const settled = session.waitForSettled(15_000);
+			await session.prompt("count to forty");
+			await untilStreaming(session);
+			const proposed = await endoControlRequestV0(root, { type: "propose", operation: "stop" });
+			const proposal = proposed.result as unknown as EndoInterventionProposalV0;
+			const authorized = await endoControlRequestV0(root, {
+				type: "authorize",
+				proposalId: proposal.proposalId,
+				confirmDigest: proposal.proposalDigest,
+			});
+			const authorization = authorized.result as unknown as EndoInterventionAuthorizationV0;
+			expect(authorization.decision).toBe("allow");
+			let current = session;
+			if (transition === "reopen") {
+				await server.close();
+				await close();
+				current = await session.owner.openSession();
+				cleanup.push(() => current.close());
+				server = await startEndoControlServerV0(root, new PiInterventionDeskV0(current, KEY));
+				cleanup.push(() => server.close());
+			} else if (transition === "reconnect") {
+				process.kill(session.pid!, "SIGKILL");
+				await session.exited();
+				await session.reconnect();
+			} else if (transition === "next-run") {
+				expect(await settled).toBe(true);
+			} else {
+				const reidentified = await session.owner.reidentify();
+				expect(reidentified.fingerprint?.id).not.toBe(session.fingerprint.id);
+			}
+			if (transition !== "reidentify") {
+				await current.prompt("count to forty again");
+				await untilStreaming(current);
+			}
+			expect(current.piSessionId).toBe(before);
+			expect(current.runActive).toBe(true);
+			const sent = sinceNow();
+			const applied = await endoControlRequestV0(root, {
+				type: "apply",
+				proposalId: proposal.proposalId,
+				authorizationId: authorization.authorizationId,
+			});
+			expect(applied.result).toMatchObject({
+				status: "refused",
+				requestId: null,
+				reason: transition === "next-run" ? "run-changed" : "runner-changed",
+			});
+			expect(sent()).not.toContain("abort");
+			expect(interventions(root).filter((event) => event.kind === "intervention.request")).toEqual([]);
+			const staleDecision = await endoControlRequestV0(root, {
+				type: "authorize",
+				proposalId: proposal.proposalId,
+				confirmDigest: proposal.proposalDigest,
+			});
+			expect(staleDecision.ok).toBe(false);
+			expect(interventions(root).filter((event) => event.kind === "intervention.authorization")).toHaveLength(1);
+		},
+		45_000,
+	);
+
+	it("revalidates the target after the control is recorded and immediately before Pi RPC", async () => {
+		const { session, desk, sinceNow } = await ready({ stepMs: 25 });
+		await session.prompt("count to forty");
+		await untilStreaming(session);
+		const proposal = desk.propose({ operation: "stop" });
+		const authorization = desk.authorize(proposal.proposalId, localOperatorAuthorityV0(proposal.proposalDigest));
+		const original = session.store.ingest.bind(session.store);
+		let reidentification: ReturnType<typeof session.owner.reidentify> | null = null;
+		const ingest = vi.spyOn(session.store, "ingest").mockImplementation((event) => {
+			const record = original(event);
+			if ((event as { kind: string }).kind === "control.requested") reidentification = session.owner.reidentify();
+			return record;
+		});
+		const sent = sinceNow();
+		try {
+			expect(await desk.apply(proposal.proposalId, authorization.authorizationId)).toMatchObject({
+				status: "refused",
+				reason: "runner-changed",
+			});
+			expect(reidentification).not.toBeNull();
+			expect(sent()).not.toContain("abort");
+		} finally {
+			ingest.mockRestore();
+			await reidentification;
+		}
+	}, 45_000);
+
 	it("records the whole chain, linked by id, with each record's source class; acceptance is Pi's reply", async () => {
 		const { root, session, desk, sinceNow, close } = await ready();
 		const settled = session.waitForSettled(10_000);
@@ -352,11 +458,14 @@ describe("the desk (fake Pi)", () => {
 			status: "refused",
 			reason: "no-active-run",
 		});
+		const again = desk.propose({ operation: "steer", message: "after exit" });
+		const allowed = desk.authorize(again.proposalId, localOperatorAuthorityV0(again.proposalDigest));
 		process.kill(session.pid!, "SIGKILL");
 		const deadline = Date.now() + 5_000;
 		while (session.live && Date.now() < deadline) await new Promise((done) => setTimeout(done, 10));
-		const again = desk.propose({ operation: "steer", message: "after exit" });
-		const allowed = desk.authorize(again.proposalId, localOperatorAuthorityV0(again.proposalDigest));
+		expect(() => desk.authorize(again.proposalId, localOperatorAuthorityV0(again.proposalDigest))).toThrow(
+			"the identified Pi runner changed",
+		);
 		expect(await desk.apply(again.proposalId, allowed.authorizationId)).toMatchObject({
 			status: "refused",
 			reason: "session-ended",

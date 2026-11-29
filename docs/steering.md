@@ -22,9 +22,9 @@ observation? → interpretation? → proposal → authorization → request → 
 | Record | Source class | What it is |
 | :--- | :--- | :--- |
 | `intervention.observation`, `.interpretation` | runtime fact, interpretation | optional: what the operator points at, and the operator's reading of it |
-| `intervention.proposal` | policy conclusion | an operation, its message (by keyed digest) and the session and attachment it is for; its id is derived from its sha256 digest |
-| `intervention.authorization` | authority decision | allow or deny, **bound to the exact proposal id and digest, the session and the attachment** |
-| `intervention.request` | runtime fact | Endophasia sent the operation, with the recording proxy's delivery point when there is one |
+| `intervention.proposal` | policy conclusion | an operation, its message (by keyed digest), the session and attachment, the identified runner and the observed run start; its id is derived from its SHA-256 digest |
+| `intervention.authorization` | authority decision | allow or deny, **bound to the exact proposal id and digest, the session and attachment, the runner instance and fingerprint observation, and the observed run start** |
+| `intervention.request` | runtime fact | Endophasia recorded a dispatch attempt, with the proxy's delivery point when there is one. A final target check can still refuse it before any RPC is sent. |
 | `intervention.accepted` / `.refused` | runtime fact | Pi's reply (a disposition), or the gate's or the runtime's refusal with its reason |
 | `intervention.consumed` | runtime fact | a later model request the recording proxy captured carries the message **one more time than the request before it** |
 | `intervention.consequence` | evaluation result | acceptance, consumption and effect, kept apart; its acceptance is `accepted`, `refused`, or `pending` when Pi had not replied yet |
@@ -59,7 +59,15 @@ evidence.
 `not-authorized`, `authorization-denied`, `authorization-for-another-proposal`, `proposal-tampered` (the content, or the
 stored message, no longer matches the digest), `authorization-for-another-session`, `proposal-for-another-session`,
 `authorization-for-another-attachment`, `authorization-expired`, `capability-unavailable`, `session-ended` and
-`no-active-run`.
+`no-active-run`, `runner-changed` and `run-changed`.
+
+**A persistent session is not authority to control its runner.** The desk binds new proposals and decisions
+to the attached process instance, its verified fingerprint observation, and the local run-start event. It
+checks that binding again at the Pi transport. Reconnecting, reopening the desk on a new runner, or
+re-identifying the runtime invalidates old decisions even when the Pi session ID is unchanged. Start with a
+fresh proposal and confirmation; old records without a binding are readable history, never current authority.
+In Studio, pair again from the terminal to grant the replacement runner control. Pi does not supply a run ID
+or a targeted abort, so this guards the locally observed run at dispatch, not the runtime's eventual effect.
 
 **An authorization expires.** It is for a decision made now, not a standing permission, so the desk refuses one older
 than 15 minutes by its recording time (or dated more than a minute in the future), whatever its proposal says. The limit
@@ -99,11 +107,13 @@ says `pending`, and the late acceptance is recorded after it.
 
 ## In scenarios, experiments and replay
 
-- **A scenario step** `prompt-intervene` applies one intervention once the recording proxy has relayed N chunks of a
-  given exchange (`cli/cassette-session.ts`). The proposal and its authorization (`confirmation: "scenario"`) are
-  recorded before the prompt; only the apply is timed by the delivery point.
+- **A scenario step** `prompt-intervene` arms the operator-approved intent before the prompt. Once the proxy has
+  relayed N chunks of the selected exchange and the run is observed, it proposes and authorizes the intervention for
+  that runner and run (`confirmation: "scenario"`), then applies it.
 - **An experiment condition** can carry `interventions` per task ([experiments.md](experiments.md)).
-- **A replay re-issues the intervention at the recorded point**, as STOP is ([replay.md](replay.md)), and reports it.
+- **A replay re-issues the intervention at the recorded point** with fresh runner- and run-bound authority.
+  Cassette driver `.4` compares the intent digest, not the grant; historical `.2` recordings remain readable
+  ([replay.md](replay.md)).
 
 ## A new prompt is not an intervention
 

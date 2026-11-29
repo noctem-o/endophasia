@@ -204,11 +204,11 @@ before the snapshot: its files under `<root>/env/`, then its fixed time on every
 reapplies the recorded variables to Pi's session environment. The files and times come back with the snapshot. A
 recording without `capture.environment` replays with none.
 
-**Interventions** (`prompt-intervene`, [steering.md](steering.md)) are replayed like STOP. A recording with an
-intervention is driver version `pi-cassette-driver.2` (every other stays `.1`, so existing cassettes are unchanged), and
-the replayer accepts both. The replay arms the pause at the recorded delivery point before the prompt. It then
-re-issues the intervention through an intervention desk on the replay's store, with the same session and nonce, so the
-same proposal digest, and only then resumes the cassette. A `steer` or `follow_up` is acknowledged by Pi at once, so
+**Interventions** (`prompt-intervene`, [steering.md](steering.md)) are replayed like STOP. New intervention
+recordings use driver version `pi-cassette-driver.4`; the replayer also accepts historical `.2` recordings. It arms the
+pause before the prompt, then makes a fresh proposal and authorization for the replay's identified runner and observed
+run at the recorded delivery point. The comparison checks a digest of the scenario intent, including its session and nonce;
+it excludes the runner and run binding and is never used to authorize an operation. A `steer` or `follow_up` is acknowledged by Pi at once, so
 it is awaited before the cassette resumes; Pi answers an `abort` only once idle, so a STOP is sent, the cassette
 resumed, and the answer awaited. The report lists each intervention re-issued: its operation, recorded and re-issued
 points, whether its digest matches the recording's, and what the desk answered. **A replayer meeting a driver step it

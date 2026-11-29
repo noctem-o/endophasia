@@ -603,7 +603,7 @@ describe("cassette sessions: record through the proxy, replay against the casset
 				const driverStep = readEndoCaptureEventsV0(recorded[name]!)
 					.filter((event) => event.kind === "capture.driver-step")
 					.map((event) => event.payload as { op: string; driver: string; at?: unknown });
-				expect(new Set(driverStep.map((entry) => entry.driver))).toEqual(new Set(["pi-cassette-driver.2"]));
+				expect(new Set(driverStep.map((entry) => entry.driver))).toEqual(new Set(["pi-cassette-driver.4"]));
 				expect(driverStep.map((entry) => entry.op)).toEqual(["open", "prompt", "intervene", "settled", "close"]);
 			},
 		);
@@ -667,7 +667,8 @@ describe("cassette sessions: record through the proxy, replay against the casset
 					},
 				]);
 				// The replay's own store records the re-issued chain, and no lifecycle anomaly.
-				const kinds = sessionEvents(out).map((event) => event.kind);
+				const replayEvents = sessionEvents(out);
+				const kinds = replayEvents.map((event) => event.kind);
 				expect(kinds.filter((kind) => kind.startsWith("intervention."))).toEqual([
 					"intervention.proposal",
 					"intervention.authorization",
@@ -675,6 +676,21 @@ describe("cassette sessions: record through the proxy, replay against the casset
 					"intervention.accepted",
 				]);
 				expect(kinds).not.toContain("lifecycle.anomaly");
+				const sourceProposal = sessionEvents(recorded[name]!).find(({ kind }) => kind === "intervention.proposal")!
+					.payload as { runner: { instanceId: string }; proposalDigest: string };
+				const replayProposal = replayEvents.find(({ kind }) => kind === "intervention.proposal")!.payload as {
+					runner: { instanceId: string; fingerprintId: string };
+					proposalDigest: string;
+					runStartId: string;
+				};
+				expect(sourceProposal.runner).toMatchObject({ instanceId: expect.any(String) });
+				expect(replayProposal.runner).toMatchObject({
+					instanceId: expect.any(String),
+					fingerprintId: expect.any(String),
+				});
+				expect(replayProposal.runner.instanceId).not.toBe(sourceProposal.runner.instanceId);
+				expect(replayProposal.proposalDigest).not.toBe(sourceProposal.proposalDigest);
+				expect(replayEvents.find(({ id }) => id === replayProposal.runStartId)?.kind).toBe("agent.run-started");
 			},
 		);
 
@@ -731,6 +747,44 @@ describe("cassette sessions: record through the proxy, replay against the casset
 				reason: "intervention-unverified",
 			});
 			expect(existsSync(join(out, "replay-artifacts", "checkpoint-candidate.json"))).toBe(false);
+		});
+
+		it("replays a legacy .2 intervention intent without reusing its proposal authority", async () => {
+			const dir = join(base, "fixture-steer-legacy-driver");
+			exportPiCassetteFixtureV0(recorded.steer!, dir);
+			const file = join(dir, "capture.events.jsonl");
+			const legacy = readFileSync(file, "utf8")
+				.trimEnd()
+				.split("\n")
+				.map((line) => {
+					const event = JSON.parse(line);
+					if (event.kind !== "capture.driver-step" || event.payload.driver !== "pi-cassette-driver.4") return line;
+					event.payload.driver = "pi-cassette-driver.2";
+					if (event.payload.op === "intervene") {
+						event.payload.proposalDigest = event.payload.intentDigest;
+						delete event.payload.intentDigest;
+					}
+					return JSON.stringify(event);
+				});
+			writeFileSync(file, `${legacy.join("\n")}\n`);
+			const store = materializePiCassetteFixtureV0(dir, join(base, "materialized-steer-legacy-driver"));
+			const out = join(base, "replay-steer-legacy-driver");
+			const report = await replayPiCassetteSessionV0({
+				store,
+				out,
+				pi: install.bin,
+				timing: "immediate",
+				keySource: { kind: "installation" },
+				timeoutMs: 20_000,
+				holdMs: 5_000,
+			});
+			expect(report.interventions).toEqual([
+				expect.objectContaining({ operation: "steer", proposalDigestMatches: true, result: "accepted" }),
+			]);
+			expect(sessionEvents(out).find(({ kind }) => kind === "intervention.proposal")?.payload).toMatchObject({
+				runner: { instanceId: expect.any(String), fingerprintId: expect.any(String) },
+				runStartId: expect.any(String),
+			});
 		});
 
 		it("a replayer meeting a driver step it does not know refuses, instead of skipping it", async () => {

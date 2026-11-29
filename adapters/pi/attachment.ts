@@ -28,6 +28,7 @@ import {
 } from "../../protocol/harness.ts";
 import type { EndoInterventionKindV0 } from "../../protocol/intervention.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
+import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import type { EndoWorkbenchKindV0 } from "../../protocol/workbench.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0 } from "../../runtime/contracts/keyed-digest.ts";
@@ -158,12 +159,28 @@ export class PiCapabilityNotAdmittedErrorV0 extends Error {
 	}
 }
 
+export class PiControlTargetChangedErrorV0 extends Error {
+	readonly reason: "runner-changed" | "run-changed";
+	constructor(reason: "runner-changed" | "run-changed") {
+		super(reason === "runner-changed" ? "the identified Pi runner changed" : "the observed Pi run changed");
+		this.name = "PiControlTargetChangedErrorV0";
+		this.reason = reason;
+	}
+}
+
+export interface PiControlTargetV0 {
+	readonly runner: EndoRunnerAuthorityV0;
+	readonly runStartId: string | null;
+}
+
 export class PiAttachmentV0 {
 	readonly options: PiAttachmentOptionsV0;
 	readonly attachment: string;
 	#registry: EndoHarnessRegistryV0 | undefined;
 	#fingerprint: EndoHarnessFingerprintRecordV0 | null = null;
 	#identified = false;
+	#identification = 0;
+	#opened = false;
 
 	constructor(options: PiAttachmentOptionsV0) {
 		this.options = options;
@@ -207,6 +224,8 @@ export class PiAttachmentV0 {
 
 	/** Fingerprint the selected Pi, compare with the last observation, and record the result. Never throws on failure. */
 	async identify(): Promise<PiIdentificationV0> {
+		const identification = ++this.#identification;
+		this.#fingerprint = null;
 		prepareEndoEventStoreFormatV0(this.options.root);
 		let current: EndoHarnessFingerprintRecordV0 | null = null;
 		let failure: string | undefined;
@@ -232,8 +251,10 @@ export class PiAttachmentV0 {
 		this.registry.appendIfMissing("change", change);
 		const notification = piNotificationV0(change);
 		if (notification !== null) this.registry.appendIfMissing("notification", notification);
-		this.#fingerprint = current;
-		this.#identified = true;
+		if (identification === this.#identification) {
+			this.#fingerprint = current;
+			this.#identified = true;
+		}
 		return { fingerprint: current, change, notification };
 	}
 
@@ -424,12 +445,14 @@ export class PiAttachmentV0 {
 		const writer = attachPiWriter(this.options.root, this.attachment);
 		let session: PiSessionAttachmentV0;
 		try {
+			const before = this.#identification;
 			await beforeConnect?.();
-			if (!this.#identified) await this.identify();
+			if (!this.#identified || (this.#opened && before === this.#identification)) await this.identify();
 			if (signal?.aborted) throw new Error("Pi session startup cancelled");
 			const fingerprint = this.#fingerprint;
 			if (fingerprint === null) throw new TypeError("the Pi runtime could not be identified; no session is opened");
 			session = new PiSessionAttachmentV0(this, fingerprint, this.state(), writer);
+			this.#opened = true;
 		} catch (error) {
 			writer.close();
 			throw error;
@@ -603,6 +626,8 @@ export class PiSessionAttachmentV0 {
 	readonly #leaf = new Map<string, string | null>();
 	#sequence = 0;
 	#client: PiRpcClientV0 | null = null;
+	#readyClient: PiRpcClientV0 | null = null;
+	#starting: Promise<void> | null = null;
 	// Retain shutdown ownership after the leader exits: its stdout and owned descendants may still be draining.
 	#ownedClient: PiRpcClientV0 | null = null;
 	#context: PiMappingContextV0 | null = null;
@@ -708,6 +733,24 @@ export class PiSessionAttachmentV0 {
 		return this.#lifecycle.run !== null;
 	}
 
+	get runStartId(): string | null {
+		return this.#lifecycle.run?.observedStartId ?? null;
+	}
+
+	get controlRunner(): EndoRunnerAuthorityV0 | null {
+		const instanceId = this.connectionInstance;
+		if (
+			!this.live ||
+			this.#closing !== null ||
+			this.#readyClient !== this.#client ||
+			instanceId === null ||
+			this.#fingerprint !== this.owner.fingerprint ||
+			this.#capabilityState.fingerprintId !== this.#fingerprint.id
+		)
+			return null;
+		return { instanceId, fingerprintId: this.#fingerprint.id };
+	}
+
 	/** Whether this attachment is open and its Pi process is running: something can receive a control. */
 	get live(): boolean {
 		return !this.#closed && this.#client !== null && this.#client.connection.state === "running";
@@ -810,10 +853,20 @@ export class PiSessionAttachmentV0 {
 		this.#ingest(mapAttachmentEventV0(this.#context, kind, payload));
 	}
 
-	/** Start (or restart) Pi on the attachment's persistent session and catch up. */
-	async connect(): Promise<void> {
-		if (this.#closed) throw new TypeError("the session attachment is closed");
-		if (this.#client !== null && this.#client.connection.state === "running") return;
+	/** Start (or re-identify and restart) Pi on the attachment's persistent session and catch up. */
+	connect(): Promise<void> {
+		if (this.#closed || this.#closing !== null)
+			return Promise.reject(new TypeError("the session attachment is closed"));
+		if (this.#starting !== null) return this.#starting;
+		if (this.live) return Promise.resolve();
+		this.#starting = (this.#context === null ? this.#connect() : this.#reconnect()).finally(() => {
+			this.#starting = null;
+		});
+		return this.#starting;
+	}
+
+	async #connect(): Promise<void> {
+		if (this.#closed || this.#closing !== null) throw new TypeError("the session attachment is closed");
 		const options = this.owner.options;
 		const persistent = options.isolatedSession === undefined ? this.owner.sessionConfig() : null;
 		if (persistent !== null) mkdirSync(persistent.sessionDir, { recursive: true });
@@ -927,6 +980,7 @@ export class PiSessionAttachmentV0 {
 			});
 		}
 		await this.catchUp();
+		if (this.#client === client) this.#readyClient = client;
 	}
 
 	/**
@@ -935,8 +989,11 @@ export class PiSessionAttachmentV0 {
 	 * admitted for the old runtime are not offered for the new one), and observation continues on the new runtime. An
 	 * unidentifiable runtime is not launched.
 	 */
-	async reconnect(): Promise<void> {
-		if (this.#client !== null && this.#client.connection.state === "running") return;
+	reconnect(): Promise<void> {
+		return this.connect();
+	}
+
+	async #reconnect(): Promise<void> {
 		this.counters.reconnects += 1;
 		this.#client = null;
 		const { fingerprint, state } = await this.owner.reidentify();
@@ -956,7 +1013,7 @@ export class PiSessionAttachmentV0 {
 		}
 		this.#fingerprint = fingerprint;
 		this.#capabilityState = state;
-		await this.connect();
+		await this.#connect();
 	}
 
 	/**
@@ -1137,12 +1194,26 @@ export class PiSessionAttachmentV0 {
 		if (!piCapabilityV0(capability).control) throw new PiCapabilityNotAdmittedErrorV0(capability, "not a control");
 	}
 
-	async #control<T>(capability: string, action: string, run: (client: PiRpcClientV0) => Promise<T>): Promise<T> {
+	#requireControlTarget(client: PiRpcClientV0, target: PiControlTargetV0 | undefined): void {
+		if (target === undefined) return;
+		if (client !== this.#client || !endoSameRunnerAuthorityV0(target.runner, this.controlRunner))
+			throw new PiControlTargetChangedErrorV0("runner-changed");
+		if (target.runStartId !== this.runStartId) throw new PiControlTargetChangedErrorV0("run-changed");
+	}
+
+	async #control<T>(
+		capability: string,
+		action: string,
+		run: (client: PiRpcClientV0) => Promise<T>,
+		target?: PiControlTargetV0,
+	): Promise<T> {
 		this.#admit(capability);
 		const client = this.#client;
 		if (client === null) throw new TypeError("Pi is not running; reconnect first");
+		this.#requireControlTarget(client, target);
 		this.#attachmentEvent("control.requested", { capability, action });
 		try {
+			this.#requireControlTarget(client, target);
 			const value = await run(client);
 			// Acceptance only: whatever effect follows is recorded from Pi's later events and entries, not inferred here.
 			this.#attachmentEvent("control.accepted", {
@@ -1162,26 +1233,28 @@ export class PiSessionAttachmentV0 {
 	}
 
 	/** Send a prompt. This starts agent work; it is the operator's explicit action, not a capability check. */
-	async prompt(message: string): Promise<string> {
+	async prompt(message: string, target?: PiControlTargetV0): Promise<string> {
 		const client = this.#client;
 		if (client === null) throw new TypeError("Pi is not running; reconnect first");
+		this.#requireControlTarget(client, target);
 		this.#attachmentEvent("control.requested", { capability: "session.prompt", action: "prompt" });
+		this.#requireControlTarget(client, target);
 		const disposition = await client.prompt(message);
 		this.#attachmentEvent("control.accepted", { capability: "session.prompt", action: "prompt", disposition });
 		return disposition;
 	}
 
-	steer(message: string): Promise<string> {
-		return this.#control("steering.steer", "steer", (client) => client.steer(message));
+	steer(message: string, target?: PiControlTargetV0): Promise<string> {
+		return this.#control("steering.steer", "steer", (client) => client.steer(message), target);
 	}
 
-	followUp(message: string): Promise<string> {
-		return this.#control("steering.follow-up", "follow_up", (client) => client.followUp(message));
+	followUp(message: string, target?: PiControlTargetV0): Promise<string> {
+		return this.#control("steering.follow-up", "follow_up", (client) => client.followUp(message), target);
 	}
 
 	/** Untargeted: Pi aborts whatever is current (steering.stop is at most PARTIAL for this reason). */
-	stop(): Promise<void> {
-		return this.#control("steering.stop", "abort", (client) => client.abort());
+	stop(target?: PiControlTargetV0): Promise<void> {
+		return this.#control("steering.stop", "abort", (client) => client.abort(), target);
 	}
 
 	setModel(provider: string, modelId: string) {

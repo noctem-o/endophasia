@@ -118,6 +118,7 @@ A separate object from the pairing grant, held only in the broker's memory (`run
 | holder | the pairing grant token of the page that redeemed the control-carrying code | every use, constant time |
 | `launchId` | this broker's | every use |
 | `session`, `attachment` | the exact `endo.session.pi.<id>` and attachment connected at issue | every use, against what is connected now |
+| `runner` | connection instance and verified runtime fingerprint observation | every use; a replacement or re-identification requires a fresh terminal grant |
 | `workspaceRoot` | the canonical (real) path of the launch directory | every use, against the broker's and against the root the protection reports confining |
 | `operations` | a subset of `prompt`, `steer`, `queue`, `stop` | every use |
 | `issuedAtMs`, `expiresAtMs` | fixed at issue; **30 minutes**, never extended | every use |
@@ -131,7 +132,7 @@ There is no route that issues, extends or describes a grant.
 
 **End.** A grant ends permanently, with a recorded reason, on: expiry; the budget reaching zero; `revoke` typed on the terminal; the
 page's own `session-control/revoke`; any new pairing (the holder is replaced); the connected session or attachment differing from the
-grant's; the workspace differing; the protection no longer observed as enforced, or weaker, or for another session or root; the session
+grant's; the runner instance or fingerprint observation changing; the workspace differing; the protection no longer observed as enforced, or weaker, or for another session or root; the session
 closing or the broker being disposed. An ended grant is never revived: **re-pairing with a plain code yields a paired page with no
 control**, a reload loses the holder token (page memory) and so the control, and a restarted process has no grants at all.
 
@@ -158,7 +159,7 @@ happen within one request, and each is still recorded as its own event, in order
 | :-- | :-- |
 | `workbench.prompt-authorized` | `confirmation` is `terminal` (the phrase, as today), or `session-grant` with a `sessionGrant` member naming the grant. Never `terminal` for a send nobody typed |
 | `intervention.authorization` | `authority.confirmation` gains `session-grant` (with the grant's id) beside `terminal-phrase` |
-| `workbench.session-control-granted` (new, authority-decision) | the grant: id, session, attachment, launch, mode, operations, the workspace root **as a keyed digest**, the protection's level and mechanism, issue and expiry times, budget, and that it was issued on a terminal pairing code |
+| `workbench.session-control-granted` (new, authority-decision) | the grant: id, session, attachment, launch, runner instance and fingerprint observation, mode, operations, the workspace root **as a keyed digest**, the protection's level and mechanism, issue and expiry times, budget, and that it was issued on a terminal pairing code |
 | `workbench.session-control-ended` (new, policy-conclusion) | the grant's id, a closed reason, the time and the number of sends it authorised |
 
 No record holds a prompt's text, a path in clear, a pairing code, a grant token or a credential. No record says "verified", "approved by

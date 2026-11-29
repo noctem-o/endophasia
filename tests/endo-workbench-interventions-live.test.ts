@@ -139,6 +139,28 @@ function events(root: string): EndoEventV0[] {
 }
 
 describe("the broker on the real desk (fake Pi)", () => {
+	it("refuses an approval left open across runtime re-identification", async () => {
+		const t = await ready({ stepMs: 200 });
+		await t.session.prompt("count to forty");
+		await untilStreaming(t.session);
+		const before = t.commands().length;
+		const proposed = await t.call("POST", "intervention/propose", { operation: "stop" }, t.grant);
+		expect(proposed.status).toBe(202);
+		const { proposalId } = proposed.body as { proposalId: string };
+		await t.approval.waitForRequest();
+		const reidentified = await t.session.owner.reidentify();
+		expect(reidentified.fingerprint?.id).not.toBe(t.session.fingerprint.id);
+		expect(t.session.runActive).toBe(true);
+		t.approval.answer("allow");
+		await t.until(
+			"decided",
+			async () => !["awaiting-approval", "dispatching"].includes((await t.view(proposalId)).state),
+		);
+		expect(await t.view(proposalId)).toMatchObject({ state: "refused" });
+		expect(t.commands().slice(before)).not.toContain("abort");
+		expect(events(t.root).filter((event) => event.kind === "intervention.request")).toEqual([]);
+	});
+
 	it("steers an open run: the whole existing chain, bound to the terminal approval, with the text outside the evidence", async () => {
 		const t = await ready();
 		const settled = t.session.waitForSettled(20_000);

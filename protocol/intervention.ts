@@ -32,6 +32,7 @@
 
 import { isEndoIdentifierV0 } from "./identity.ts";
 import { isPlainJsonObjectV0, type JsonValueV0 } from "./primitives.ts";
+import { type EndoRunnerAuthorityV0, isEndoRunnerAuthorityV0 } from "./runner-authority.ts";
 
 export const ENDO_INTERVENTION_SCHEMA_V0 = "endo.intervention.v0";
 
@@ -80,6 +81,8 @@ export interface EndoInterventionProposalContentV0 {
 	/** `endo.session.*` */
 	session: string;
 	attachment: string;
+	runner?: EndoRunnerAuthorityV0 | null;
+	runStartId?: string | null;
 	basis: { observationId: string | null; interpretationId: string | null };
 	/** A caller-chosen nonce, so the same operation can be proposed twice as two proposals. */
 	nonce: string;
@@ -112,6 +115,8 @@ export interface EndoInterventionAuthorizationV0 {
 	proposalDigest: string;
 	session: string;
 	attachment: string;
+	runner?: EndoRunnerAuthorityV0 | null;
+	runStartId?: string | null;
 	authority: EndoInterventionAuthorityV0;
 	decision: "allow" | "deny";
 	reason: string | null;
@@ -144,6 +149,8 @@ export type EndoInterventionRefusalReasonV0 =
 	| "authorization-for-another-session"
 	| "authorization-for-another-attachment"
 	| "authorization-expired"
+	| "runner-changed"
+	| "run-changed"
 	| "proposal-tampered"
 	| "proposal-for-another-session"
 	| "capability-unavailable"
@@ -159,6 +166,8 @@ export const ENDO_INTERVENTION_REFUSAL_REASONS_V0: readonly EndoInterventionRefu
 	"authorization-for-another-session",
 	"authorization-for-another-attachment",
 	"authorization-expired",
+	"runner-changed",
+	"run-changed",
 	"proposal-tampered",
 	"proposal-for-another-session",
 	"capability-unavailable",
@@ -235,6 +244,15 @@ export type EndoInterventionKindV0 = keyof typeof ENDO_INTERVENTION_KINDS_V0;
 const HEX64 = /^[0-9a-f]{64}$/;
 const NONCE = /^[A-Za-z0-9._-]{1,128}$/;
 
+function bindingProblem(value: Record<string, unknown>): string | null {
+	if (!("runner" in value) && !("runStartId" in value)) return null;
+	if (value.runner !== null && !isEndoRunnerAuthorityV0(value.runner)) return "invalid runner binding";
+	return value.runStartId === null ||
+		(typeof value.runStartId === "string" && isEndoIdentifierV0(value.runStartId, "event"))
+		? null
+		: "invalid observed run start";
+}
+
 function messageRef(value: unknown): value is EndoInterventionMessageRefV0 {
 	if (typeof value !== "object" || value === null || !isPlainJsonObjectV0(value)) return false;
 	const v = value as Record<string, unknown>;
@@ -259,7 +277,18 @@ function messageRef(value: unknown): value is EndoInterventionMessageRefV0 {
 export function endoInterventionProposalContentProblemV0(value: unknown): string | null {
 	if (typeof value !== "object" || value === null || !isPlainJsonObjectV0(value)) return "not an object";
 	const v = value as Record<string, unknown>;
-	const keys = ["attachment", "basis", "message", "nonce", "operation", "origin", "schemaVersion", "session"];
+	const keys = [
+		"attachment",
+		"basis",
+		"message",
+		"nonce",
+		"operation",
+		"origin",
+		"runner",
+		"runStartId",
+		"schemaVersion",
+		"session",
+	];
 	for (const key of Object.keys(v)) if (!keys.includes(key)) return `unknown field ${key}`;
 	if (v.schemaVersion !== ENDO_INTERVENTION_SCHEMA_V0) return "wrong schemaVersion";
 	if (v.origin !== "operator-cli" && v.origin !== "operator-scenario" && v.origin !== "operator-workbench")
@@ -283,7 +312,7 @@ export function endoInterventionProposalContentProblemV0(value: unknown): string
 	)
 		return "basis must name an observation and an interpretation id, or null";
 	if (typeof v.nonce !== "string" || !NONCE.test(v.nonce)) return "nonce must be 1-128 of [A-Za-z0-9._-]";
-	return null;
+	return bindingProblem(v);
 }
 
 /** Validate a record's payload by its kind. Returns null when valid, or the problem. */
@@ -305,7 +334,7 @@ export function endoInterventionPayloadProblemV0(kind: string, payload: JsonValu
 			if (!id("authorizationId") || !id("proposalId")) return "authorizationId and proposalId are required";
 			if (p.decision !== "allow" && p.decision !== "deny") return "decision must be allow or deny";
 			if (typeof p.proposalDigest !== "string" || !HEX64.test(p.proposalDigest)) return "proposalDigest is required";
-			return null;
+			return bindingProblem(p);
 		case "intervention.request":
 			return id("requestId") && id("proposalId") && id("authorizationId") ? null : "request ids are required";
 		case "intervention.accepted":

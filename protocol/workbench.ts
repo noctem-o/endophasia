@@ -29,6 +29,7 @@
 
 import { isEndoIdentifierV0 } from "./identity.ts";
 import { isPlainJsonObjectV0, type JsonValueV0 } from "./primitives.ts";
+import { isEndoRunnerAuthorityV0 } from "./runner-authority.ts";
 
 const SESSION_GRANT_ID = /^endo\.evidence\.workbench-session-grant-[0-9a-f]{32}$/;
 /** How a prompt's authorisation was confirmed. */
@@ -42,6 +43,7 @@ export const ENDO_WORKBENCH_GRANT_END_REASONS_V0 = [
 	"revoked-by-page",
 	"re-paired",
 	"session-changed",
+	"runner-changed",
 	"workspace-changed",
 	"protection-lost",
 	"closing",
@@ -90,6 +92,7 @@ export const ENDO_WORKBENCH_REFUSAL_REASONS_V0 = [
 	"approval-timed-out",
 	"authorization-expired",
 	"session-ended",
+	"runner-changed",
 	"run-active",
 	"capability-unavailable",
 	"duplicate",
@@ -146,11 +149,13 @@ export function endoWorkbenchPayloadProblemV0(kind: string, payload: JsonValueV0
 	if (kind === "workbench.session-control-granted" || kind === "workbench.session-control-ended")
 		return sessionControlProblem(kind, p);
 	if (!isEndoWorkbenchProposalIdV0(p.proposalId)) return "proposalId must be endo.evidence.workbench-prompt-<32 hex>";
+	const runner = "runner" in p ? ["runner"] : [];
+	if (runner.length && !isEndoRunnerAuthorityV0(p.runner)) return "invalid runner binding";
 	const keys = (...names: string[]) =>
 		Object.keys(p).sort().join() === ["proposalId", "schemaVersion", ...names].sort().join();
 	switch (kind as EndoWorkbenchKindV0) {
 		case "workbench.prompt-proposed":
-			if (!keys("session", "attachment", "message", "proposalDigest", "origin", "proposedAt"))
+			if (!keys("session", "attachment", "message", "proposalDigest", "origin", "proposedAt", ...runner))
 				return "unexpected members";
 			if (typeof p.session !== "string" || !isEndoIdentifierV0(p.session, "session"))
 				return "session must be an endo session";
@@ -169,12 +174,13 @@ export function endoWorkbenchPayloadProblemV0(kind: string, payload: JsonValueV0
 			// A grant-authorised send names its grant and is always an allow (a grant never denies: a request it does not cover goes to the
 			// terminal); a terminal confirmation names none.
 			if (p.confirmation === "session-grant") {
-				if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", "sessionGrant"))
+				if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", "sessionGrant", ...runner))
 					return "unexpected members";
 				if (typeof p.sessionGrant !== "string" || !SESSION_GRANT_ID.test(p.sessionGrant))
 					return "sessionGrant must name a session-control grant";
 				if (p.decision !== "allow") return "a session grant only allows";
-			} else if (!keys("decision", "confirmation", "proposalDigest", "decidedAt")) return "unexpected members";
+			} else if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", ...runner))
+				return "unexpected members";
 			if (p.decision !== "allow" && p.decision !== "deny") return "decision must be allow or deny";
 			if (typeof p.proposalDigest !== "string" || !HEX64.test(p.proposalDigest)) return "proposalDigest is required";
 			return typeof p.decidedAt === "string" && !Number.isNaN(Date.parse(p.decidedAt))
@@ -212,6 +218,8 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 		if (typeof p.sends !== "number" || !Number.isSafeInteger(p.sends) || p.sends < 0) return "sends must be a count";
 		return isDate(p.endedAt) ? null : "endedAt must be a date";
 	}
+	const runner = "runner" in p ? ["runner"] : [];
+	if (runner.length && !isEndoRunnerAuthorityV0(p.runner)) return "invalid runner binding";
 	if (
 		!keys(
 			"session",
@@ -225,6 +233,7 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 			"issuedAt",
 			"expiresAt",
 			"maxSends",
+			...runner,
 		)
 	)
 		return "unexpected members";

@@ -59,6 +59,7 @@ function proposalDigestOf(p: Record<string, unknown>): string | null {
 			canonicalEndoJsonV0({
 				session: p.session,
 				attachment: p.attachment,
+				...("runner" in p ? { runner: p.runner } : {}),
 				message: p.message,
 				origin: p.origin,
 				proposedAt: p.proposedAt,
@@ -179,6 +180,7 @@ function findingFromLog(
 		!forProposal(authorization) ||
 		a.decision !== "allow" ||
 		a.proposalDigest !== record.proposalDigest ||
+		(("runner" in p || "runner" in a) && !sameJson(p.runner, a.runner)) ||
 		!authorization.derivedFrom.includes(proposal.id)
 	)
 		return none("not-attributable");
@@ -194,6 +196,12 @@ function findingFromLog(
 		return log.state === "partial" ? none("evidence-unavailable") : none("no-send-recorded");
 	}
 	const dispatch = events[dispatchAt] as EndoEventV0;
+	if (
+		refused !== undefined &&
+		(refusal === "runner-changed" || refusal === "run-active") &&
+		refused.derivedFrom.includes(dispatch.id)
+	)
+		return { ...none("not-sent"), refusal };
 	// Pi refused it, so no run is this one's; otherwise the first run in the window after the send (see runAfter).
 	const runtimeRefused =
 		refused !== undefined && refusal === "runtime-refused" && refused.derivedFrom.includes(dispatch.id);

@@ -82,6 +82,7 @@ const SESSION_CONTROL_END_WORDS: Readonly<Record<string, string>> = {
 	"revoked-by-page": "given up by the page",
 	"re-paired": "a page was paired again, so the page that held it is no longer the paired one",
 	"session-changed": "the connected session is not the one it was granted for",
+	"runner-changed": "the identified runner is not the one it was granted for",
 	"workspace-changed": "the workspace is not the one it was granted for",
 	"protection-lost": "the agent's execution boundary is no longer observed as enforced",
 	closing: "the session is closing",

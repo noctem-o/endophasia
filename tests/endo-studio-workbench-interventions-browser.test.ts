@@ -123,6 +123,23 @@ const refresh = async (page: Page) => {
 const card = (page: Page, op: string) => page.text(`[data-testid=intervention-card][data-op=${op}]`);
 
 suite("steer, queue and stop in the DEVELOP workbench", () => {
+	it("requires fresh pairing after re-identification and refuses the old terminal approval", async () => {
+		const { page, broker, session, approval, desk } = await open();
+		await pairWith(page, broker);
+		await page.click("[data-testid=stop]");
+		await approval.waitForRequest();
+		session.fingerprint = { ...session.fingerprint!, id: "endo.evidence.fake-pi-fp.new-observation" };
+		approval.answer("allow");
+		await settle();
+		expect(desk.applyCalls).toEqual([]);
+		expect(desk.refusals).toEqual([expect.objectContaining({ reason: "runner-changed" })]);
+		await refresh(page);
+		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
+		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(true);
+		await pairWith(page, broker);
+		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(false);
+	});
+
 	it("tells the three modes apart, shows each one's delivery semantics, and keeps the draft when the mode changes", async () => {
 		const { page, broker, session } = await open(1440, 900, { running: false });
 		await pairWith(page, broker);

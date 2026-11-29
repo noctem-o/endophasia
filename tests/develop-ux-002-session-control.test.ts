@@ -41,6 +41,7 @@ import { FakeDesk, FakeSession, settle } from "./workbench-fixtures.ts";
 
 const SECRET = "CANARY-prompt-5c1a-do-not-record";
 const WORKSPACE = "/work/CANARY-workspace-path";
+const RUNNER = { instanceId: "a".repeat(16), fingerprintId: "endo.evidence.fake-pi-fp" };
 const SESSION = "endo.session.pi.fake-session-1";
 const MINUTE = 60_000;
 
@@ -418,6 +419,7 @@ describe("3. Wrong session or attachment", () => {
 				launchId: "a".repeat(16),
 				session: SESSION,
 				attachment: "pi.default",
+				runner: RUNNER,
 				workspaceRoot: WORKSPACE,
 			}),
 			closed: () => false,
@@ -456,6 +458,7 @@ describe("3. Wrong session or attachment", () => {
 				launchId: "a".repeat(16),
 				session: SESSION as string | null,
 				attachment: "pi.default",
+				runner: RUNNER,
 				workspaceRoot: WORKSPACE,
 			};
 			const endings: string[] = [];
@@ -482,6 +485,26 @@ describe("3. Wrong session or attachment", () => {
 });
 
 describe("4. Wrong workspace or scope", () => {
+	it.each(["instance", "fingerprint"] as const)(
+		"revokes browser control when the %s changes, even within one session",
+		async (change) => {
+			const w = setup();
+			const grant = await w.pair(true);
+			const oldCode = w.broker.issuePairingCode({ control: true }).code;
+			if (change === "instance") w.session.connectionInstance = "b".repeat(16);
+			else w.session.fingerprint = { ...w.session.fingerprint!, id: "endo.evidence.fake-pi-fp.reidentified" };
+			expect((await w.prompt(grant, "not for this runner")).status).toBe(401);
+			expect(w.session.promptCalls).toEqual([]);
+			expect(w.ended()).toEqual(["runner-changed"]);
+			expect((await w.call("POST", "pair", { code: oldCode })).status).toBe(401);
+			if (change === "fingerprint") w.session.connectionInstance = "b".repeat(16);
+			const fresh = await w.pair(true);
+			expect((await w.prompt(fresh, "approved for this runner")).status).toBe(202);
+			await settle();
+			expect(w.session.promptCalls).toEqual(["approved for this runner"]);
+		},
+	);
+
 	it("ends the grant when the boundary is observed around another workspace", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
@@ -496,6 +519,7 @@ describe("4. Wrong workspace or scope", () => {
 			launchId: "a".repeat(16),
 			session: SESSION,
 			attachment: "pi.default",
+			runner: RUNNER,
 			workspaceRoot: WORKSPACE,
 		};
 		const boundary = new Boundary();
@@ -839,6 +863,7 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 				launchId: "a".repeat(16),
 				session: SESSION,
 				attachment: "pi.default",
+				runner: RUNNER,
 				workspaceRoot: WORKSPACE,
 			}),
 			closed: () => false,
@@ -1063,6 +1088,7 @@ describe("9. A compromised page cannot widen its authority", () => {
 				launchId: "a".repeat(16),
 				session: SESSION,
 				attachment: "pi.default",
+				runner: RUNNER,
 				workspaceRoot: WORKSPACE,
 			}),
 			closed: () => false,
@@ -1089,7 +1115,7 @@ describe("9. A compromised page cannot widen its authority", () => {
 					mode: "everyday",
 					operations: ["prompt", "attempt" as never],
 					now: () => 0,
-					subject: () => ({ launchId: "", session: null, attachment: "", workspaceRoot: "" }),
+					subject: () => ({ launchId: "", session: null, attachment: "", runner: null, workspaceRoot: "" }),
 					closed: () => false,
 					onGranted: () => true,
 					onEnded: () => {},
@@ -1192,6 +1218,7 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 				launchId: "a".repeat(16),
 				session: SESSION,
 				attachment: "pi.default",
+				runner: RUNNER,
 				workspaceRoot: WORKSPACE,
 			}),
 			closed: () => false,
@@ -1303,6 +1330,7 @@ describe("12. Evidence and privacy", () => {
 			"mode",
 			"operations",
 			"protection",
+			"runner",
 			"schemaVersion",
 			"session",
 			"workspace",

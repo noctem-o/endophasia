@@ -85,6 +85,7 @@ const FAKE_PI_FINGERPRINT: EndoHarnessFingerprintRecordV0 = (() => {
 
 export class FakeSession implements WorkbenchSessionV0 {
 	piSessionId: string | null = "fake-session-1";
+	connectionInstance = "a".repeat(16);
 	fingerprint: EndoHarnessFingerprintRecordV0 | undefined = FAKE_PI_FINGERPRINT;
 	live = true;
 	runActive = false;
@@ -93,6 +94,14 @@ export class FakeSession implements WorkbenchSessionV0 {
 	promptResult: () => Promise<string> = async () => "started";
 	failRecording = false;
 	onLiveEvent: ((event: RpcEventV0) => void) | null = null;
+	get controlRunner() {
+		return this.live && this.fingerprint !== undefined
+			? { instanceId: this.connectionInstance, fingerprintId: this.fingerprint.id }
+			: null;
+	}
+	get runStartId(): string | null {
+		return this.runActive ? "endo.event.fake.run-start" : null;
+	}
 	async prompt(message: string): Promise<string> {
 		this.promptCalls.push(message);
 		return this.promptResult();
@@ -186,6 +195,8 @@ export class FakeDesk implements WorkbenchDeskV0 {
 			message: input.message === undefined ? null : endoInterventionMessageRefV0(OTHER_KEY, input.message),
 			session: `endo.session.pi.${this.session.piSessionId}`,
 			attachment: "pi.default",
+			runner: this.session.controlRunner,
+			runStartId: this.session.runStartId,
 			basis: { observationId: null, interpretationId: null },
 			nonce: input.nonce ?? "n",
 		});

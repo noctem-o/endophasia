@@ -26,9 +26,12 @@ import type { AddressInfo, Socket } from "node:net";
 import { GitRevisionObserverV0 } from "../adapters/git/revision-observer.ts";
 import {
 	canonicalEndoJsonV0,
+	cockpitStreamMode,
+	cockpitStreamsInventory,
 	ENDO_COCKPIT_PAGE_MAX_LIMIT_V0,
 	type EndoDigestKeyV0,
 	endoCockpitDigestKeyAdmittedV0,
+	isCockpitStreamKey,
 	isEndoCockpitCandidateSelectorV0,
 	isEndoCockpitDevelopSelectorV0,
 	isEndoCockpitSourceKindAdmittedV0,
@@ -36,18 +39,13 @@ import {
 	parseEndoCockpitCandidateCursorV0,
 	parseEndoCockpitDevelopActivityCursorV0,
 	parseEndoCockpitDevelopSessionsCursorV0,
+	readCockpitStreams,
+	readCockpitStreamWindow,
 	readEndoCockpitRecordV0,
 	readEndoCockpitRuntimeV0,
 	readEndoCockpitSnapshotV0,
 	readEndoCockpitTimelineV0,
 } from "../cockpit/index.ts";
-import { readCockpitStreamWindow } from "../cockpit/snapshot.ts";
-import {
-	cockpitStreamMode,
-	cockpitStreamsInventory,
-	isCockpitStreamKey,
-	readCockpitStreams,
-} from "../cockpit/streams.ts";
 import {
 	ENDO_OBSERVE_REPRESENTATION_SELECTOR_PATTERN_V0,
 	ENDO_OBSERVE_REPRESENTATIONS_ABSENT_V0,

@@ -56,4 +56,10 @@ export {
 	readEndoCockpitVerifiedEventsV0,
 } from "./reader.ts";
 export type { EndoCockpitSnapshotOptionsV0 } from "./snapshot.ts";
-export { readEndoCockpitRuntimeV0, readEndoCockpitSnapshotV0, readEndoCockpitTimelineV0 } from "./snapshot.ts";
+export {
+	readCockpitStreamWindow,
+	readEndoCockpitRuntimeV0,
+	readEndoCockpitSnapshotV0,
+	readEndoCockpitTimelineV0,
+} from "./snapshot.ts";
+export { cockpitStreamMode, cockpitStreamsInventory, isCockpitStreamKey, readCockpitStreams } from "./streams.ts";

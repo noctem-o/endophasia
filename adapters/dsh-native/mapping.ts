@@ -13,6 +13,7 @@
 // A DSH `tool/call` is a REQUEST (the model asked); the event is `dsh.tool-requested`, never `tool.started`, because the log says
 // nothing about when, or whether, execution began.
 
+import { DSH_NATIVE_RECORDING_ID_PREFIX_V0 } from "../../protocol/dsh-import.ts";
 import { type EndoEventV0, validateEndoEventV0 } from "../../protocol/event.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
@@ -41,7 +42,7 @@ export function dshEndoSessionIdV0(dshSessionId: string): string {
 
 /** The id of the recorded event of one row: stable across processes, so a re-import deduplicates by id. */
 export function dshRecordedEventIdV0(dshSessionId: string, dshSeq: number): string {
-	return `endo.event.dsh-native.${sha256HexV0(`${dshSessionId}\u0000${dshSeq}`).slice(0, 48)}`;
+	return `${DSH_NATIVE_RECORDING_ID_PREFIX_V0}${sha256HexV0(`${dshSessionId}\u0000${dshSeq}`).slice(0, 48)}`;
 }
 
 /** The id of the one header event of a session. */

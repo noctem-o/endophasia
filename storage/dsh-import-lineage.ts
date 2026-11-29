@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
 	DSH_NATIVE_CHECKPOINT_PRODUCER_V0,
 	DSH_NATIVE_LIFECYCLE_PRODUCER_V0,
+	DSH_NATIVE_RECORDING_ID_PREFIX_V0,
 	DSH_NATIVE_RECORDING_PRODUCER_V0,
 } from "../protocol/dsh-import.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
@@ -31,7 +32,7 @@ function claimsLineage(event: EndoEventV0, parent: EndoEventV0): boolean {
 		parent.source === "runtime-fact" &&
 		parent.derivedFrom.length === 0 &&
 		parent.kind !== "dsh.session-imported" &&
-		parent.id.startsWith("endo.event.dsh-native.")
+		parent.id.startsWith(DSH_NATIVE_RECORDING_ID_PREFIX_V0)
 	);
 }
 

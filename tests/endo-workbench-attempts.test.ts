@@ -509,9 +509,20 @@ describe("the broker: the paired page requests an attempt; the terminal still ap
 		// A session with no connection: not offered either.
 		const gone = await paged();
 		gone.session.piSessionId = null;
-		expect((await gone.call("POST", "attempt/propose", { attemptId: gone.attempt.id }, gone.grant)).status).toBe(409);
+		const body = { attemptId: gone.attempt.id };
+		expect(await gone.call("POST", "attempt/propose", body, gone.grant)).toMatchObject({
+			status: 401,
+			body: { error: "grant-required" },
+		});
+		const fresh = await gone.call("POST", "pair", { code: gone.broker.issuePairingCode().code });
+		expect(fresh.status).toBe(200);
+		expect(await gone.call("POST", "attempt/propose", body, (fresh.body as { grant: string }).grant)).toMatchObject({
+			status: 409,
+			body: { error: "not-offered" },
+		});
 		expect(busy.session.records).toEqual([]);
 		expect(gone.session.records).toEqual([]);
+		expect(gone.session.promptCalls).toEqual([]);
 	});
 
 	it("a lost reply after the send is shown as unknown, bound, and never asked again", async () => {

@@ -421,14 +421,16 @@ describe("a session reference is explicit, attributed and scoped to its launch",
 		const grant = await w.pair();
 		const task = view(await w.call("POST", "workspace/tasks/create", { title: "t" }, grant)).tasks[0]!;
 		w.session.piSessionId = null;
-		const reply = await w.call(
-			"POST",
-			"workspace/tasks/link-session",
-			{ taskId: task.id, expectedRevision: 0 },
-			grant,
-		);
+		const before = fileOf(w.root);
+		const body = { taskId: task.id, expectedRevision: 0 };
+		const stale = await w.call("POST", "workspace/tasks/link-session", body, grant);
+		expect([stale.status, stale.body]).toEqual([401, { error: "grant-required" }]);
+		expect((await w.call("GET", "workspace", null, grant)).status).toBe(401);
+		const fresh = await w.pair();
+		const reply = await w.call("POST", "workspace/tasks/link-session", body, fresh);
 		expect([reply.status, reply.body]).toEqual([409, { error: "no-session" }]);
-		expect(view(await w.call("GET", "workspace", null, grant)).linkable).toBe(false);
+		expect(view(await w.call("GET", "workspace", null, fresh)).linkable).toBe(false);
+		expect(fileOf(w.root)).toBe(before);
 	});
 
 	it("two sessions with the same alias are two references; the alias links nothing", async () => {

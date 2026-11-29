@@ -46,6 +46,7 @@ import {
 	readEndoCockpitSnapshotV0,
 	readEndoCockpitTimelineV0,
 } from "../cockpit/index.ts";
+import { isEndoCockpitPublicIdV0 } from "../protocol/cockpit-fields.ts";
 import {
 	ENDO_OBSERVE_REPRESENTATION_SELECTOR_PATTERN_V0,
 	ENDO_OBSERVE_REPRESENTATIONS_ABSENT_V0,
@@ -76,6 +77,7 @@ const LOOPBACK = "127.0.0.1";
 const API = "api/v0";
 const MAX_PATH_CHARS = 512;
 const MAX_QUERY_CHARS = 96;
+const MAX_STREAM_QUERY_CHARS = 384;
 const MAX_CONNECTIONS = 32;
 /**
  * The longest `Retry-After` the server sends. A read budget with a very small duty could owe far more; the answer is then "an hour
@@ -217,7 +219,7 @@ const MAX_WORKBENCH_BODY = 40 * 1024;
 /** The only statuses a workbench handler may answer with. */
 const WORKBENCH_STATUSES: readonly number[] = [200, 202, 400, 401, 403, 404, 409, 429, 503];
 
-type Query = { afterSequence?: number; limit?: number };
+type Query = { afterSequence?: number; firstStorageSequence?: number; limit?: number };
 
 class Refused extends Error {
 	readonly refusal: Refusal;
@@ -454,21 +456,32 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				}
 			}
 			if (segments.length !== 5 || (surface !== "timeline" && surface !== "snapshot")) return refuse("not-found");
+			if (rawQuery.length > MAX_STREAM_QUERY_CHARS) return refuse("bad-request");
 			const parts = rawQuery === "" ? [] : rawQuery.split("&");
 			const cursorPart = parts.find((part) => part.startsWith("cursor="));
 			const cursor = cursorPart?.slice("cursor=".length);
+			const sessionPart = parts.find((part) => part.startsWith("session="));
+			const session = sessionPart?.slice("session=".length);
 			if (
-				rawQuery.length > MAX_QUERY_CHARS ||
+				(session === undefined && rawQuery.length > MAX_QUERY_CHARS) ||
 				parts.includes("") ||
-				(cursor !== undefined && !/^e1-(0|[1-9][0-9]{0,15})-[a-f0-9]{64}$/.test(cursor))
+				(cursor !== undefined && !/^e1-(0|[1-9][0-9]{0,15})-[a-f0-9]{64}$/.test(cursor)) ||
+				(session !== undefined && (cursor !== undefined || !isEndoCockpitPublicIdV0(session, "session")))
 			)
 				return refuse("bad-request");
-			const { limit } = parseQuery(
-				parts.filter((part, index) => cursorPart !== part || index !== parts.indexOf(cursorPart)).join("&"),
-				["limit"],
+			const specialIndex = parts.indexOf(cursorPart ?? sessionPart ?? "");
+			const { limit, firstStorageSequence } = parseQuery(
+				parts.filter((_, index) => index !== specialIndex).join("&"),
+				session === undefined ? ["limit"] : ["limit", "firstStorageSequence"],
 			);
+			if (firstStorageSequence === 0) return refuse("bad-request");
 			admit();
-			const result = readCockpitStreamWindow(root, stream, surface, { digestKey, limit, cursor });
+			const result = readCockpitStreamWindow(root, stream, surface, {
+				digestKey,
+				limit,
+				cursor,
+				handoff: session === undefined ? undefined : { session, firstStorageSequence },
+			});
 			if (result.state !== "ok") return refuse(result.state === "unavailable" ? "source-unopenable" : result.state);
 			return {
 				records: [result.record],

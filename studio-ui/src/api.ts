@@ -2,7 +2,13 @@
 // Requests use document.baseURI without printing or persisting its per-launch capability.
 // Every outcome becomes a classified reply with fixed failure text; raw exceptions and URLs never reach the page.
 
-import type { CockpitStream, CockpitStreamKey, CockpitStreams } from "../../cockpit/stream-contract.ts";
+import type {
+	CockpitStream,
+	CockpitStreamHandoffPosition,
+	CockpitStreamKey,
+	CockpitStreams,
+} from "../../cockpit/stream-contract.ts";
+import { isEndoCockpitPublicIdV0 } from "../../protocol/cockpit-fields.ts";
 import type { EndoObserveRepresentationSceneV0 } from "../../protocol/observe-representation.ts";
 import type { EndoOmpSessionV0 } from "../../protocol/omp-observation.ts";
 import {
@@ -981,13 +987,27 @@ export async function fetchCockpitStreams(signal: AbortSignal): Promise<CockpitS
 		: null;
 }
 
-export async function fetchCockpitStreamPage(key: CockpitStreamKey, signal: AbortSignal, cursor?: string) {
+export async function fetchCockpitStreamPage(
+	key: CockpitStreamKey,
+	signal: AbortSignal,
+	cursor?: string,
+	handoff?: CockpitStreamHandoffPosition,
+) {
 	const cursorPattern = /^e1-(0|[1-9][0-9]{0,15})-[a-f0-9]{64}$/;
-	if (!streamKey(key) || (cursor !== undefined && !cursorPattern.test(cursor))) return { status: 0, page: null };
-	const { status, body } = await fetchStreamsJson(
-		`/${key}/snapshot?limit=100${cursor === undefined ? "" : `&cursor=${cursor}`}`,
-		signal,
-	);
+	if (
+		!streamKey(key) ||
+		(cursor !== undefined && !cursorPattern.test(cursor)) ||
+		(handoff !== undefined && (cursor !== undefined || !isEndoCockpitPublicIdV0(handoff.session, "session")))
+	)
+		return { status: 0, page: null };
+	const query = new URLSearchParams({ limit: "100" });
+	if (cursor !== undefined) query.set("cursor", cursor);
+	if (handoff !== undefined) {
+		query.set("session", handoff.session);
+		if (handoff.firstStorageSequence !== undefined)
+			query.set("firstStorageSequence", String(handoff.firstStorageSequence));
+	}
+	const { status, body } = await fetchStreamsJson(`/${key}/snapshot?${query}`, signal);
 	if (body?.schemaVersion !== "endo.cockpit-stream-page.v0" || !streamStanding(body.stream) || body.stream.key !== key)
 		return { status, page: null };
 	const checked = classifyReply(200, null, "application/json; charset=utf-8", JSON.stringify(body.record));
@@ -995,6 +1015,10 @@ export async function fetchCockpitStreamPage(key: CockpitStreamKey, signal: Abor
 	if (
 		checked.kind !== "snapshot" ||
 		(next !== null && (typeof next !== "string" || !cursorPattern.test(next))) ||
+		(handoff !== undefined &&
+			(checked.snapshot.timeline.entries[0]?.sessionId !== handoff.session ||
+				(handoff.firstStorageSequence !== undefined &&
+					checked.snapshot.timeline.entries[0]?.storageSequence !== handoff.firstStorageSequence))) ||
 		(key !== "legacy" &&
 			(checked.snapshot.runtimes.length !== 1 ||
 				checked.snapshot.runtimes[0]?.identity.source.attachment !== key.slice(11)))

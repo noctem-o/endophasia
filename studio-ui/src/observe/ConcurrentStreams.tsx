@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react";
-import type { CockpitStream, CockpitStreamKey, CockpitStreams } from "../../../cockpit/stream-contract.ts";
+import type {
+	CockpitStream,
+	CockpitStreamHandoffPosition,
+	CockpitStreamKey,
+	CockpitStreams,
+} from "../../../cockpit/stream-contract.ts";
 import { fetchCockpitStreamPage, fetchCockpitStreams } from "../api.ts";
 import { Panel } from "../ui/Panel.tsx";
 import { Note } from "../ui/text.tsx";
 
 const STALE_MS = 5 * 60_000;
 const formatTime = (epoch: number) => new Date(epoch).toISOString();
+
+export interface ObserveHandoff {
+	stream: CockpitStreamKey | null;
+	position: CockpitStreamHandoffPosition | null;
+}
+
+const handoffUnavailable =
+	"Handoff unavailable. The requested session or position could not be verified in this stream.";
 
 function Standing({ row, readAt }: { row: CockpitStream; readAt: number }) {
 	const last = row.newestEventAtMs;
@@ -34,9 +47,21 @@ function Standing({ row, readAt }: { row: CockpitStream; readAt: number }) {
 	);
 }
 
-function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey; refresh: number; readAt: number }) {
+function StreamTimeline({
+	stream,
+	refresh,
+	readAt,
+	handoff,
+	browse,
+}: {
+	stream: CockpitStreamKey;
+	refresh: number;
+	readAt: number;
+	handoff?: CockpitStreamHandoffPosition;
+	browse?(): void;
+}) {
 	const [cursor, setCursor] = useState<string | undefined>();
-	const [session, setSession] = useState("");
+	const [session, setSession] = useState(handoff?.session ?? "");
 	const [result, setResult] = useState<{
 		refresh: number;
 		cursor: string | undefined;
@@ -44,13 +69,17 @@ function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey;
 	} | null>(null);
 	useEffect(() => {
 		const abort = new AbortController();
-		void fetchCockpitStreamPage(stream, abort.signal, cursor).then((reply) => {
-			if (!abort.signal.aborted) setResult({ refresh, cursor, reply });
-		});
+		void fetchCockpitStreamPage(stream, abort.signal, cursor, cursor === undefined ? handoff : undefined).then(
+			(reply) => {
+				if (!abort.signal.aborted) setResult({ refresh, cursor, reply });
+			},
+		);
 		return () => abort.abort();
-	}, [stream, refresh, cursor]);
+	}, [stream, refresh, cursor, handoff]);
 	const loaded = result?.refresh === refresh && result.cursor === cursor ? result.reply : null;
 	const page = loaded?.page;
+	const entries =
+		page?.snapshot.timeline.entries.filter((entry) => session === "" || entry.sessionId === session) ?? [];
 	return (
 		<Panel
 			id="stream-timeline"
@@ -62,9 +91,11 @@ function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey;
 				<output>Reading selected stream…</output>
 			) : page == null ? (
 				<Note tone="warn">
-					{loaded.status === 409
-						? "The stream prefix changed. This cursor is no longer valid."
-						: "Selected stream unavailable."}
+					{handoff !== undefined && cursor === undefined
+						? handoffUnavailable
+						: loaded.status === 409
+							? "The stream prefix changed. This cursor is no longer valid."
+							: "Selected stream unavailable."}
 				</Note>
 			) : (
 				<>
@@ -91,15 +122,12 @@ function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey;
 						<>
 							<label>
 								Session in this window{" "}
-								<select
-									value={
-										page.snapshot.timeline.sessions.some(({ sessionId }) => sessionId === session)
-											? session
-											: ""
-									}
-									onChange={(event) => setSession(event.target.value)}
-								>
+								<select value={session} onChange={(event) => setSession(event.target.value)}>
 									<option value="">All recorded sessions</option>
+									{session !== "" &&
+									!page.snapshot.timeline.sessions.some(({ sessionId }) => sessionId === session) ? (
+										<option value={session}>{session} (not in this window)</option>
+									) : null}
 									{page.snapshot.timeline.sessions.map(({ sessionId }) => (
 										<option value={sessionId} key={sessionId}>
 											{sessionId}
@@ -107,35 +135,37 @@ function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey;
 									))}
 								</select>
 							</label>
-							<ol className="stream-events">
-								{page.snapshot.timeline.entries
-									.filter(
-										({ sessionId }) =>
-											session === "" ||
-											sessionId === session ||
-											!page.snapshot.timeline.sessions.some((row) => row.sessionId === session),
-									)
-									.map((entry) => (
+							{entries.length === 0 ? (
+								<p>No verified entries for the selected session in this window.</p>
+							) : (
+								<ol className="stream-events">
+									{entries.map((entry) => (
 										<li key={entry.storageSequence}>
 											<code>#{entry.storageSequence}</code> <strong>{entry.kind}</strong>
 											<span>{entry.sessionId ?? "No session coordinate"}</span>
 											<time dateTime={entry.recordedAt}>{entry.recordedAt}</time>
 										</li>
 									))}
-							</ol>
+								</ol>
+							)}
 						</>
 					)}
 				</>
+			)}
+			{browse === undefined ? null : (
+				<button type="button" onClick={browse}>
+					Browse from first page
+				</button>
 			)}
 			{cursor === undefined ? null : (
 				<button
 					type="button"
 					onClick={() => {
 						setCursor(undefined);
-						setSession("");
+						setSession(handoff?.session ?? "");
 					}}
 				>
-					First page
+					{handoff === undefined ? "First page" : "Handoff start"}
 				</button>
 			)}
 			{page?.next ? (
@@ -147,8 +177,9 @@ function StreamTimeline({ stream, refresh, readAt }: { stream: CockpitStreamKey;
 	);
 }
 
-export function ConcurrentStreams({ refresh, preferred }: { refresh: number; preferred: CockpitStreamKey | null }) {
-	const [selected, setSelected] = useState<CockpitStreamKey | null>(preferred);
+export function ConcurrentStreams({ refresh, handoff }: { refresh: number; handoff: ObserveHandoff | null }) {
+	const [selected, setSelected] = useState<CockpitStreamKey | null>(handoff?.stream ?? null);
+	const [focused, setFocused] = useState(handoff !== null);
 	const [result, setResult] = useState<{ refresh: number; inventory: CockpitStreams | null } | null>(null);
 	useEffect(() => {
 		const abort = new AbortController();
@@ -158,6 +189,12 @@ export function ConcurrentStreams({ refresh, preferred }: { refresh: number; pre
 		return () => abort.abort();
 	}, [refresh]);
 	const current = result?.refresh === refresh ? result.inventory : undefined;
+	const streamAvailable =
+		current != null &&
+		current.mode !== "unavailable" &&
+		selected !== null &&
+		current.streams.some(({ key }) => key === selected);
+	const position = focused ? handoff?.position : null;
 	return (
 		<div className="observe-streams">
 			<Panel id="stream-discovery" title="Attachment streams" subtitle="Independent histories · no global order">
@@ -179,7 +216,10 @@ export function ConcurrentStreams({ refresh, preferred }: { refresh: number; pre
 										<button
 											type="button"
 											aria-pressed={selected === row.key}
-											onClick={() => setSelected(row.key)}
+											onClick={() => {
+												setSelected(row.key);
+												setFocused(false);
+											}}
 										>
 											{row.key === "legacy" ? "Legacy" : row.key.slice(11)}
 										</button>
@@ -194,11 +234,17 @@ export function ConcurrentStreams({ refresh, preferred }: { refresh: number; pre
 					</>
 				)}
 			</Panel>
-			{current != null &&
-			current.mode !== "unavailable" &&
-			selected !== null &&
-			current.streams.some(({ key }) => key === selected) ? (
-				<StreamTimeline key={selected} stream={selected} refresh={refresh} readAt={current.readAtMs} />
+			{streamAvailable && selected !== null && (!focused || position != null) ? (
+				<StreamTimeline
+					key={`${selected}:${focused}`}
+					stream={selected}
+					refresh={refresh}
+					readAt={current.readAtMs}
+					handoff={position ?? undefined}
+					browse={focused ? () => setFocused(false) : undefined}
+				/>
+			) : focused && current !== undefined ? (
+				<Note tone="warn">{handoffUnavailable} Choose an attachment to browse it without a handoff.</Note>
 			) : current != null && current.mode !== "unavailable" ? (
 				<p>Select an attachment stream to inspect its runtime and timeline.</p>
 			) : null}

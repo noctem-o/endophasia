@@ -1,7 +1,6 @@
 // The Observe workspace: the loaded window of the event log, its overview, its table, and the inspector, with the runtime, capability
 // and source context beside them. It is a reader of the one state in use-observe.ts and draws only what toObserveViewModel returns.
 import { type ReactElement, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CockpitStreamKey } from "../../../cockpit/stream-contract.ts";
 import { toObserveViewModel } from "../model/observe.ts";
 import { filtersWithout } from "../model/timeline.ts";
 import type { EventKey } from "../model/types.ts";
@@ -11,7 +10,7 @@ import { useNarrow } from "../ui/use-narrow.ts";
 import type { Observe } from "../use-observe.ts";
 import type { RepresentationsApi } from "../use-representations.ts";
 import { Attention } from "./Attention.tsx";
-import { ConcurrentStreams } from "./ConcurrentStreams.tsx";
+import { ConcurrentStreams, type ObserveHandoff } from "./ConcurrentStreams.tsx";
 import { EventTable, revealRow } from "./EventTable.tsx";
 import { InspectorBody } from "./Inspector.tsx";
 import { Overview } from "./Overview.tsx";
@@ -97,13 +96,13 @@ export function ObserveWorkspace({
 	view,
 	onViewChange,
 	representations,
-	preferredStream,
+	handoff,
 }: {
 	observe: Observe;
 	view: "timeline" | "representations";
 	onViewChange(view: "timeline" | "representations"): void;
 	representations: RepresentationsApi;
-	preferredStream?: CockpitStreamKey | null;
+	handoff: ObserveHandoff | null;
 }): ReactElement {
 	const { state, dispatch, locked, goTo, setPageSize } = observe;
 	const [hovered, setHovered] = useState<number | null>(null);
@@ -176,7 +175,7 @@ export function ObserveWorkspace({
 		return (
 			<div className="observe" data-testid="observe">
 				{modeBar}
-				<ConcurrentStreams refresh={state.attempts} preferred={preferredStream ?? null} />
+				<ConcurrentStreams refresh={state.attempts} handoff={handoff} />
 			</div>
 		);
 	}

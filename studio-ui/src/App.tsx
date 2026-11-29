@@ -15,6 +15,7 @@ import { attentionOf } from "./model/observe.ts";
 import { type Atmosphere, DEFAULT_ATMOSPHERE } from "./model/weather.ts";
 import { Attention } from "./observe/Attention.tsx";
 import { Banner, readStatusText } from "./observe/Chrome.tsx";
+import type { ObserveHandoff } from "./observe/ConcurrentStreams.tsx";
 import { ObserveWorkspace } from "./observe/ObserveWorkspace.tsx";
 import { PanelBoundary } from "./ui/Panel.tsx";
 import { Note } from "./ui/text.tsx";
@@ -51,7 +52,7 @@ export function App(): ReactElement {
 		document.documentElement.dataset.start === "develop" ? "develop" : "observe",
 	);
 	const [observeView, setObserveView] = useState<"timeline" | "representations">("timeline");
-	const [observeAttachment, setObserveAttachment] = useState<string | null>(null);
+	const [observeHandoff, setObserveHandoff] = useState<ObserveHandoff | null>(null);
 	const representations = useRepresentations(workspace === "observe" && observeView === "representations");
 	// How DEVELOP is drawn: Instrument (the default) or Field. Only the drawing differs; every hook above and below is the same, so a
 	// switch keeps the draft, the selection and the file being read. Memory only (the page keeps no storage): a reload is Instrument.
@@ -130,27 +131,28 @@ export function App(): ReactElement {
 	const observeBlocked = observeHandoffBlock(observe.locked);
 	const showObserve = (row: EndoCockpitDevelopSessionRowV0, attachment: string | null) => {
 		if (observeBlocked !== null) return;
-		setObserveAttachment(develop.stream?.startsWith("attachment:") ? develop.stream.slice(11) : attachment);
+		setObserveHandoff({
+			stream: develop.stream ?? "legacy",
+			position: { session: row.session, firstStorageSequence: row.firstStorageSequence },
+		});
 		observe.dispatch({ type: "set-filters", filters: { ...NO_FILTERS, session: row.session } });
 		if (attachment !== null) observe.dispatch({ type: "want-attachment", name: attachment });
 		setObserveView("timeline");
 		setWorkspace("observe");
 		// One explicit read, starting just before the session's first event; Observe shows its own window and may need paging.
 		if (observe.streams === "legacy") observe.goTo(Math.max(0, row.firstStorageSequence - 1));
-		else observe.refresh();
 	};
-	// The live session has no recorded first position to start from: Observe is asked for its latest window, filtered to the session.
 	const showObserveLive = (alias: string | null, attachment: string | null) => {
 		if (observeBlocked !== null) return;
-		setObserveAttachment(attachment);
+		setObserveHandoff({
+			stream: attachment === null ? null : `attachment:${attachment}`,
+			position: alias === null ? null : { session: alias },
+		});
 		if (alias !== null) observe.dispatch({ type: "set-filters", filters: { ...NO_FILTERS, session: alias } });
 		if (attachment !== null) observe.dispatch({ type: "want-attachment", name: attachment });
 		setObserveView("timeline");
 		setWorkspace("observe");
-		if (observe.streams !== "legacy") {
-			observe.refresh();
-			return;
-		}
+		if (observe.streams !== "legacy") return;
 		// One explicit read of a window that contains the live session (its recorded row, else the latest window), never the old window.
 		const start = liveObserveStart(
 			alias,
@@ -349,7 +351,7 @@ export function App(): ReactElement {
 							view={observeView}
 							onViewChange={setObserveView}
 							representations={representations}
-							preferredStream={observeAttachment === null ? null : `attachment:${observeAttachment}`}
+							handoff={observeHandoff}
 						/>
 					) : workspace === "compare" ? (
 						<>
@@ -363,6 +365,11 @@ export function App(): ReactElement {
 						</>
 					) : workspace === "develop" ? (
 						<>
+							{observe.streams === "per-attachment" && develop.streamInventoryProblem !== null ? (
+								<div className="develop-stream-picker">
+									<Note tone="warn">{develop.streamInventoryProblem}</Note>
+								</div>
+							) : null}
 							{observe.streams === "per-attachment" && develop.availableStreams.length > 0 ? (
 								<div className="develop-stream-picker">
 									<label>

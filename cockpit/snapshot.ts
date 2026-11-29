@@ -21,7 +21,7 @@ import {
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { endoEventStreamCursorV0 } from "../storage/event-store-read.ts";
 import { projectEndoCockpitCapabilityStateV0 } from "./projections/capability-state.ts";
-import { cockpitTokenV0, requireAdmittedKeyV0 } from "./projections/common.ts";
+import { cockpitAliasesV0, cockpitTokenV0, requireAdmittedKeyV0 } from "./projections/common.ts";
 import { projectEndoCockpitRuntimeIdentityV0 } from "./projections/runtime-identity.ts";
 import { projectEndoCockpitSessionTimelineV0 } from "./projections/session-timeline.ts";
 import {
@@ -33,7 +33,7 @@ import {
 	readEndoCockpitEventLogV0,
 	readEndoCockpitRegistryV0,
 } from "./reader.ts";
-import type { CockpitStreamKey } from "./stream-contract.ts";
+import type { CockpitStreamHandoffPosition, CockpitStreamKey } from "./stream-contract.ts";
 import {
 	cockpitStreamMode,
 	cockpitStreamObservation,
@@ -142,7 +142,10 @@ export function readCockpitStreamWindow(
 	root: string,
 	stream: CockpitStreamKey,
 	surface: "timeline" | "snapshot",
-	options: Omit<EndoCockpitEventLogReadOptionsV0, "afterSequence"> & { cursor?: string },
+	options: Omit<EndoCockpitEventLogReadOptionsV0, "afterSequence"> & {
+		cursor?: string;
+		handoff?: CockpitStreamHandoffPosition;
+	},
 ) {
 	const key = requireAdmittedKeyV0(options.digestKey);
 	const store = readCockpitStreams(root, stream);
@@ -154,7 +157,7 @@ export function readCockpitStreamWindow(
 		const cursor = endoEventStreamCursorV0(read, position);
 		return `e1-${position}-${cockpitTokenV0(key, "endo.cockpit.stream-page.v0", { ...cursor })}`;
 	};
-	const afterSequence = Number(options.cursor?.split("-")[1] ?? 0);
+	let afterSequence = Number(options.cursor?.split("-")[1] ?? 0);
 	if (
 		options.cursor !== undefined &&
 		(observation.source.watermark === null ||
@@ -164,6 +167,19 @@ export function readCockpitStreamWindow(
 			options.cursor !== cursorAt(afterSequence))
 	)
 		return { state: "continuation-invalid" } as const;
+	if (options.handoff !== undefined) {
+		const { session, firstStorageSequence } = options.handoff;
+		const alias = cockpitAliasesV0(key).id;
+		const seen = new Set<string>();
+		const first = observation.events.findIndex(({ coordinates: { sessionId } }) => {
+			if (typeof sessionId !== "string" || seen.has(sessionId)) return false;
+			seen.add(sessionId);
+			return alias(sessionId) === session;
+		});
+		if (first < 0 || (firstStorageSequence !== undefined && first + 1 !== firstStorageSequence))
+			return { state: "unavailable" } as const;
+		afterSequence = first;
+	}
 	const timeline = windowOf(observation, { ...options, afterSequence });
 	const names = stream === "legacy" ? listEndoCockpitAttachmentsV0(root) : [stream.slice("attachment:".length)];
 	const record = surface === "timeline" ? timeline : snapshotOf(root, timeline, names, key);

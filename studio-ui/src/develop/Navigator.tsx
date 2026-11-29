@@ -213,12 +213,16 @@ export function Navigator({
 					{inventory.page.total === 0 ? (
 						<div className="develop-empty" data-testid="develop-empty">
 							<h3>
-								{inventory.source.condition.state === "absent" ? "No event store here" : "No recorded sessions"}
+								{inventory.source.condition.state === "unopenable"
+									? "Recorded sessions unavailable"
+									: inventory.source.condition.state === "absent"
+										? "No event store here"
+										: "No recorded sessions"}
 							</h3>
 							<p>
-								Sessions appear here once a Pi attachment or a DSH import has recorded them in the store this
-								page reads. An empty list is not evidence that nothing ran: it says only that this store holds
-								no such recording.
+								{inventory.source.condition.state === "unopenable"
+									? "Reload the list to try again."
+									: "An empty list means no Pi or DSH recording was found in the source as read, not that nothing ran."}
 							</p>
 							<p>This page only reads. It cannot start, attach to or steer an agent.</p>
 						</div>

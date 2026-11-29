@@ -1,5 +1,10 @@
 export type CockpitStreamKey = "legacy" | `attachment:${string}`;
 
+export interface CockpitStreamHandoffPosition {
+	session: string;
+	firstStorageSequence?: number;
+}
+
 export type CockpitStreamStanding =
 	| "absent"
 	| "complete"

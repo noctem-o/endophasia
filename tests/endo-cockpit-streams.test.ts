@@ -56,6 +56,39 @@ it("preserves the legacy window in mixed stores and binds each cursor to its own
 	expect((await get(server, `${base}/attachment:pi.alpha/timeline?cursor=${wrongPrefix}`)).status).toBe(409);
 });
 
+it("anchors a named stream by its presented session and confirms any requested first position", async () => {
+	const root = tempRoot();
+	initEndoEventStoreV0(root);
+	const writer = attachEndoEventStoreWriterV0(root, "pi.alpha");
+	try {
+		writer.store.ingest(concurrentEvent("pi.alpha", 1));
+		writer.store.ingest({
+			...concurrentEvent("pi.alpha", 2),
+			coordinates: { sessionId: "endo.session.Withheld" },
+		});
+		writer.store.ingest(concurrentEvent("pi.alpha", 3));
+	} finally {
+		writer.close();
+	}
+	write(root, "pi.beta", 1);
+	const server = await serve(root);
+	const alpha = "/api/v0/streams/attachment:pi.alpha/timeline";
+	const beta = "/api/v0/streams/attachment:pi.beta/timeline";
+	const { sessionId } = JSON.parse((await get(server, alpha)).body).record.entries[1];
+	expect(sessionId).toMatch(/^endo\.session\.withheld-[a-f0-9]{32}$/);
+	const focus = `session=${sessionId}&firstStorageSequence=2`;
+	const reply = await get(server, `${alpha}?limit=1&${focus}`);
+	expect(reply.status).toBe(200);
+	const page = JSON.parse(reply.body);
+	expect(page.record.entries).toEqual([expect.objectContaining({ sessionId, storageSequence: 2 })]);
+	expect((await get(server, `${alpha}?cursor=${page.nextCursor}`)).status).toBe(200);
+	expect((await get(server, `${beta}?${focus}`)).status).toBe(503);
+	expect((await get(server, `${alpha}?session=${sessionId}&firstStorageSequence=1`)).status).toBe(503);
+	expect((await get(server, `${alpha}?session=endo.session.Withheld`)).status).toBe(400);
+	expect((await get(server, `${alpha}?firstStorageSequence=2`)).status).toBe(400);
+	expect((await get(server, `${alpha}?${focus}&cursor=${page.nextCursor}`)).status).toBe(400);
+});
+
 it("separates verified prefixes and structural counts, then exposes no inventory or timeline on a broken barrier", async () => {
 	const root = tempRoot();
 	initEndoEventStoreV0(root);

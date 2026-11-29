@@ -80,7 +80,7 @@ export const rowOf = (state: DevelopState, selector: string | null): EndoCockpit
 export const paced = (state: DevelopState, now: number): boolean => now < state.holdUntil;
 
 /** What a read replaced or kept, in words; used only where a read changed what was held. */
-const GONE = "The previously selected session is not in the sessions now read. Select a session again.";
+const GONE = "The previously selected version is not in the sessions now read. Select a session again.";
 
 export function reduceDevelop(state: DevelopState, action: DevelopAction): DevelopState {
 	switch (action.type) {

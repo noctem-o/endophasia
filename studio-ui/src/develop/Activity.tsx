@@ -60,6 +60,7 @@ export function Activity({
 		setFilter({ owner: state.selected, categories: next, flaggedOnly });
 	const setFlaggedOnly = (next: boolean) => setFilter({ owner: state.selected, categories, flaggedOnly: next });
 	const reading = state.request !== null;
+	const sourceUnavailable = state.inventory?.source.condition.state === "unopenable";
 	const body = (() => {
 		if (state.selected === null)
 			return (
@@ -67,16 +68,20 @@ export function Activity({
 					<h3>
 						{state.inventory === null
 							? "Nothing read yet"
-							: state.inventory.page.total === 0
-								? "No session to open"
-								: "Select a recorded session"}
+							: sourceUnavailable
+								? "Recorded sessions unavailable"
+								: state.inventory.page.total === 0
+									? "No session to open"
+									: "Select a recorded session"}
 					</h3>
 					<p>
 						{state.inventory === null
 							? "Sessions are read from the store when you open DEVELOP or press Read sessions."
-							: state.inventory.page.total === 0
-								? "This store holds no Pi or DSH recording, so there is no activity to show."
-								: "Choose an inspectable session in the list to see what it recorded: its lifecycle, its events in storage order, and what each of them can and cannot establish."}
+							: sourceUnavailable
+								? "This source could not be read. Reload the list to try again."
+								: state.inventory.page.total === 0
+									? "There is no activity to show from the source as read."
+									: "Choose an inspectable session in the list to see what it recorded: its lifecycle, its events in storage order, and what each of them can and cannot establish."}
 					</p>
 					<p>This page only reads recordings. It cannot start, attach to, prompt or steer an agent.</p>
 				</div>

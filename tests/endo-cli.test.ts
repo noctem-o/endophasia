@@ -23,6 +23,7 @@ import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
 import { initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
@@ -59,7 +60,7 @@ function event(id: string, sequence: number): EndoEventV0 {
 		sequence,
 		at: "2026-10-03T09:00:00Z",
 		coordinates: { sessionId: "endo.session.s1", runId: "endo.run.r1" },
-		producer: "endo.tool.observatory",
+		producer: "endo.ingest",
 		derivedFrom: [],
 		payload: { lane: "main" },
 	};
@@ -231,6 +232,57 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
 			format: "mixed",
 			eventStreams: [{ key: "legacy" }, { key: "attachment:endo.selected" }],
+		});
+	});
+
+	it("continues default event paging on the sealed legacy stream after migration", () => {
+		const root = tempDir("endo-cli-migrated-events-");
+		seedEvents(root, 2);
+		migrateEndoEventStoreV0(root, true);
+		const dir = tempDir("endo-cli-migrated-event-file-");
+		const file = writeJson(dir, "event.json", { ...event("endo.event.new", 3), producer: "endo.ingest" });
+		run(ingestCommand, root, file);
+		const before = readEventLogBytesV0(root);
+		const page = JSON.parse(run(eventsCommand, root, "--after", "1", "--limit", "1"));
+		const explicit = JSON.parse(run(eventsCommand, root, "--stream", "legacy", "--after", "1", "--limit", "1"));
+		expect(page).toMatchObject({
+			schemaVersion: "endo.record-page.v0",
+			order: "ascending",
+			events: explicit.events,
+			nextAfterSequence: explicit.next.afterSequence,
+			standing: { key: "legacy" },
+		});
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c2"]);
+		expect(page.coverage.verification).toBe("local");
+		expect(JSON.parse(run(eventsCommand, root, "--after", "100"))).toMatchObject({
+			events: [],
+			nextAfterSequence: 100,
+			standing: { key: "legacy" },
+		});
+		expect(readEventLogBytesV0(root)).toEqual(before);
+	});
+
+	it.each([
+		"pi-rpc-adapter:pi.other",
+		"pi-lifecycle:pi.other",
+		"codex-app-server:codex.other",
+		"codex-lifecycle:codex.other",
+		"acp-adapter:acp.other",
+		"acp-lifecycle:acp.other",
+		"dsh-native-import.1",
+		"endo.tool.observatory",
+	])("refuses to ingest a record claiming foreign producer %s without poisoning its stream", (producer) => {
+		const root = tempDir("endo-cli-ingest-owner-");
+		const dir = tempDir("endo-cli-ingest-owner-file-");
+		initEndoEventStoreV0(root);
+		const own = writeJson(dir, "own.json", { ...event("endo.event.own", 1), producer: "endo.ingest" });
+		run(ingestCommand, root, own);
+		const before = readEventLogBytesV0(root);
+		const foreign = writeJson(dir, "foreign.json", { ...event("endo.event.foreign", 2), producer });
+		expect(() => run(ingestCommand, root, foreign)).toThrow(/requires producer endo.ingest/);
+		expect(readEventLogBytesV0(root)).toEqual(before);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			eventStreams: [{ key: "attachment:endo.ingest", completeness: "complete", evidenceLength: 1 }],
 		});
 	});
 

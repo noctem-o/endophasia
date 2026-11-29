@@ -40,6 +40,7 @@ Read-only inspection (create no store, directory or key):
   doctor [--root dir] [--pi path] [--json]   first-run diagnosis: Node, Pi discovery, store/key locations, recorded evidence
   status <root>                      summarise a durable store
   events <root> [--stream legacy|attachment:<id>] [--limit n] [--after sequence]
+                                     defaults to legacy; pages from a migrated root carry stream standing and coverage
   ledger <root>
   artifacts <root>
   harness status <root>              recorded runtime identity and capability state
@@ -63,7 +64,7 @@ Interactive, writes only DEVELOP task metadata, and only from a paired page (lon
                                      anything. "endo workspace open --help" for details (docs/designs/workspace-host.md).
 
 Commands that write to a store:
-  ingest <root> <file> [--attachment id]   append an event to an existing store
+  ingest <root> <file> [--attachment id]   append an event with producer endo.ingest to an existing store
   store status [--root dir]         inspect store format and legacy seal (read-only)
   store migrate --root dir --to per-attachment-v1 [--commit]
   store init --root dir --format per-attachment-v1

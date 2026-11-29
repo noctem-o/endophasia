@@ -44,7 +44,10 @@ beforeAll(() => {
 	writeFileSync(join(area, "fixture", "session.events.jsonl"), JSON.stringify(concurrentEvent("pi.default")));
 	writeFileSync(join(area, "fixture", "capture.events.jsonl"), "");
 	writeFileSync(join(area, "fixture", "evidence.jsonl"), "");
-	writeFileSync(join(area, "event.json"), JSON.stringify(concurrentEvent("endo.ingest")));
+	writeFileSync(
+		join(area, "event.json"),
+		JSON.stringify({ ...concurrentEvent("endo.ingest"), producer: "endo.ingest" }),
+	);
 });
 afterAll(() => {
 	if (area !== undefined) rmSync(area, { recursive: true, force: true });

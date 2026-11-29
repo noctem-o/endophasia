@@ -27,12 +27,13 @@ import { piVersionStandingV0 } from "../adapters/pi/version.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../protocol/develop-tasks.ts";
 import type { EndoHarnessNotificationV0 } from "../protocol/harness.ts";
+import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { endoObserveProtectionV0, endoProtectionAtLeastV0 } from "../runtime/contracts/execution-protection.ts";
 import { ENDO_WORKBENCH_MODES_V0, type EndoWorkbenchModeV0 } from "../runtime/contracts/session-control.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
-import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { type EndoControlServerV0, startEndoControlServerV0 } from "./control.ts";
@@ -156,6 +157,7 @@ export async function harnessStatusCommand(argv: readonly string[]): Promise<voi
 export async function harnessOverviewCommand(argv: readonly string[]): Promise<void> {
 	const parsed = parse(argv, "usage: endo harness overview [<root> | --root dir] [--attachment a]");
 	const attachment = parsed.flags.get("--attachment") ?? "pi.default";
+	if (!isWellFormedKindV0(attachment)) throw new TypeError("attachment must be a well-formed dotted kind");
 	const producer = `pi-lifecycle:${attachment}`;
 	const format = inspectEndoStoreBarrierV0(parsed.root);
 	if (format.state === "legacy-only" || format.state === "absent" || format.state === "legacy-uninitialised") {
@@ -173,20 +175,52 @@ export async function harnessOverviewCommand(argv: readonly string[]): Promise<v
 		print({ overview: reduceEndoSessionOverviewV0(events), recovery });
 		return;
 	}
-	const read = readEndoEventStoreV0(parsed.root, {
-		only: [{ kind: "legacy" }, { kind: "attachment", attachmentId: attachment }],
-	});
+	const key = `attachment:${attachment}` as const;
+	const read = readEndoEventStoreV0(parsed.root, { priority: ["legacy", key], maxBytes: 16 * 1024 * 1024 });
 	if (!read.evidence) {
-		print({ overview: null, unavailable: { reason: read.reason, barrierFinding: read.barrierFinding } });
+		print({
+			overview: null,
+			unavailable: { reason: read.reason, barrierFinding: read.barrierFinding },
+			coverage: read.coverage,
+		});
 		return;
 	}
-	const events = read.streams.flatMap((stream) =>
-		stream.events.slice(0, stream.standing.watermark?.length ?? 0).filter((event) => event.producer === producer),
-	);
+	const route = endoRouteAttemptEvidenceV0(read, attachment);
+	const streams = read.streams.filter(({ standing }) => standing.key === "legacy" || standing.key === key);
+	const proven =
+		route.ok &&
+		read.coverage.verification === "global" &&
+		read.legacySealVerified === true &&
+		route.streams.every(({ standing }) => standing.completeness === "complete");
 	print({
-		overview: reduceEndoSessionOverviewV0(events),
-		recovery: read.streams.find((stream) => stream.standing.key === "legacy")?.standing.recovery ?? null,
-		eventStreams: read.streams.map((stream) => stream.standing),
+		...(proven
+			? {
+					overview: reduceEndoSessionOverviewV0(
+						route.streams.flatMap(({ events, evidenceLength }) =>
+							events.slice(0, evidenceLength).filter((event) => event.producer === producer),
+						),
+					),
+				}
+			: {
+					overview: null,
+					unavailable: { reason: "insufficient-verified-lifecycle" },
+					localObservation: {
+						verification: "local",
+						streams: streams.map(({ standing, events, localLength }) => {
+							const observed = events
+								.slice(0, localLength)
+								.filter((event) => event.producer === producer && event.kind.startsWith("lifecycle."));
+							const last = observed.at(-1);
+							return {
+								key: standing.key,
+								observedLifecycleRecords: observed.length,
+								lastObserved: last === undefined ? null : { eventId: last.id, kind: last.kind, at: last.at },
+							};
+						}),
+					},
+				}),
+		recovery: streams.find((stream) => stream.standing.key === "legacy")?.standing.recovery ?? null,
+		eventStreams: streams.map((stream) => stream.standing),
 		coverage: read.coverage,
 	});
 }

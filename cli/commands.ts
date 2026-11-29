@@ -14,6 +14,7 @@
  * a live writer cannot change what that writer is appending to.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { validateEndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
@@ -145,7 +146,12 @@ export function eventsCommand(argv: readonly string[]): void {
 	}
 	announceEndoRootV0(taken);
 	const format = inspectEndoStoreBarrierV0(root);
-	if (stream !== undefined && (stream !== "legacy" || hasEndoStoreSentinelV0(format))) {
+	if (
+		hasEndoStoreSentinelV0(format) ||
+		format.state === "format-barrier-broken" ||
+		format.state === "initialising" ||
+		(stream !== undefined && stream !== "legacy")
+	) {
 		const id =
 			stream === undefined || stream === "legacy"
 				? { kind: "legacy" as const }
@@ -155,12 +161,28 @@ export function eventsCommand(argv: readonly string[]): void {
 			throw new TypeError(`event streams are unavailable: ${read.reason}; nothing was read as evidence`);
 		const selected = read.streams[0];
 		if (selected === undefined) throw new TypeError(`unknown event stream ${stream}`);
-		const page = pageEndoEventStreamV0(
-			selected,
-			afterSequence === undefined ? undefined : endoEventStreamCursorV0(selected, afterSequence),
-			limit,
+		const watermark = selected.standing.watermark;
+		if (stream === undefined && (watermark === null || read.legacySealVerified !== true))
+			throw new TypeError(
+				"no verified legacy stream is available; select an attachment with --stream attachment:<id>",
+			);
+		const offset = afterSequence ?? 0;
+		const position = stream === undefined && watermark !== null ? Math.min(offset, watermark.length) : offset;
+		const page = pageEndoEventStreamV0(selected, endoEventStreamCursorV0(selected, position), limit);
+		console.log(
+			canonicalEndoJsonV0(
+				stream === undefined
+					? {
+							schemaVersion: "endo.record-page.v0",
+							order: "ascending",
+							events: page.events,
+							nextAfterSequence: offset + page.events.length,
+							standing: page.standing,
+							coverage: read.coverage,
+						}
+					: { ...page, coverage: read.coverage },
+			),
 		);
-		console.log(canonicalEndoJsonV0({ ...page, coverage: read.coverage }));
 		return;
 	}
 	const store = createEndoDurableEventStoreV0(root, READ_ONLY);
@@ -189,7 +211,9 @@ export function ingestCommand(argv: readonly string[]): void {
 	}
 	if (file === undefined) throw new TypeError("usage: endo ingest [<root> | --root dir] [--attachment id] <file>");
 	announceEndoRootV0(taken);
-	const value = readJsonValueV0(file);
+	const value = validateEndoEventV0(readJsonValueV0(file));
+	if (value === null) throw new TypeError("ingest requires a valid endo.event.v0 record");
+	if (value.producer !== "endo.ingest") throw new TypeError("ingest requires producer endo.ingest");
 	const writer = attachEndoEventStoreWriterV0(root, attachment, { onAbsent: "refuse" });
 	try {
 		console.log(canonicalEndoJsonV0(writer.store.ingest(value)));

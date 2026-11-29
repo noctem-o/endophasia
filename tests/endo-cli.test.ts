@@ -2,7 +2,17 @@
 // command functions directly (no subprocess), captures the single canonical-JSON stdout
 // line, and pins it exactly. Misuse is a TypeError with an operator-readable message;
 // sealed stores, missing files, and invalid records are refused, never repaired.
-import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +22,7 @@ import type { EndoArtifactV0, EndoExperimentRecordV0 } from "../protocol/evoluti
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
+import { initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const dirs: string[] = [];
@@ -171,6 +182,7 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 
 	it("ingest appends one event file and prints the stored event canonically", () => {
 		const root = tempDir("endo-cli-ingest-");
+		mkdirSync(join(root, "events"));
 		const dir = tempDir("endo-cli-ingest-files-");
 		const file = writeJson(dir, "one.json", event("endo.event.c1", 1));
 		const out = run(ingestCommand, root, file);
@@ -181,6 +193,7 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 
 	it("ingest refuses a missing file, a non-JSON file, and a duplicate id", () => {
 		const root = tempDir("endo-cli-ingest-bad-");
+		mkdirSync(join(root, "events"));
 		const dir = tempDir("endo-cli-ingest-bad-files-");
 		expect(() => run(ingestCommand, root, join(dir, "absent.json"))).toThrow(/cannot read/);
 		const notJson = join(dir, "not-json.json");
@@ -198,6 +211,41 @@ describe("cli/commands.ts — the thin commands over the durable substrate", () 
 		const dir = tempDir("endo-cli-ingest-sealed-files-");
 		const file = writeJson(dir, "three.json", event("endo.event.c3", 3));
 		expect(() => run(ingestCommand, root, file)).toThrow(/sealed/);
+	});
+
+	it("labels a selected attachment page as local and leaves the legacy cursor independent", () => {
+		const root = tempDir("endo-cli-streams-");
+		seedEvents(root, 1);
+		migrateEndoEventStoreV0(root, true);
+		const dir = tempDir("endo-cli-streams-files-");
+		for (const n of [2, 3]) {
+			const file = writeJson(dir, `${n}.json`, event(`endo.event.c${n}`, n));
+			run(ingestCommand, root, file, "--attachment", "endo.selected");
+		}
+		const page = JSON.parse(run(eventsCommand, root, "--stream", "attachment:endo.selected", "--after", "1"));
+		expect(page.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c3"]);
+		expect(page.coverage).toMatchObject({ scope: "selected", verification: "local" });
+		expect(page.next).toMatchObject({ stream: "attachment:endo.selected", afterSequence: 2 });
+		const legacy = JSON.parse(run(eventsCommand, root, "--stream", "legacy"));
+		expect(legacy.events.map(({ id }: EndoEventV0) => id)).toEqual(["endo.event.c1"]);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			format: "mixed",
+			eventStreams: [{ key: "legacy" }, { key: "attachment:endo.selected" }],
+		});
+	});
+
+	it("refuses absent ingest and defaults an initialized destination to endo.ingest", () => {
+		const root = tempDir("endo-cli-ingest-init-");
+		const dir = tempDir("endo-cli-ingest-init-files-");
+		const file = writeJson(dir, "one.json", event("endo.event.c1", 1));
+		expect(() => run(ingestCommand, root, file)).toThrow(/endo store init/);
+		expect(readdirSync(root)).toEqual([]);
+		initEndoEventStoreV0(root);
+		run(ingestCommand, root, file);
+		expect(JSON.parse(run(statusCommand, root))).toMatchObject({
+			format: "e4-sentinel-only",
+			eventStreams: [{ key: "attachment:endo.ingest", evidenceLength: 1 }],
+		});
 	});
 
 	it("ledger refuses a root with no ledger and reports the seeded one exactly", () => {

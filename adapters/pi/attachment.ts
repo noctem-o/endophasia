@@ -33,13 +33,15 @@ import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canoni
 import type { EndoDigestKeyV0 } from "../../runtime/contracts/keyed-digest.ts";
 import { createEndoArtifactStoreV0 } from "../../storage/artifacts.ts";
 import { endoDigestKeyFromEnvironmentV0 } from "../../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
+import type { EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
+import { readEndoAttachmentResumeV0 } from "../../storage/event-store-read.ts";
 import { type EndoHarnessRegistryV0, openEndoHarnessRegistryV0 } from "../../storage/harness-registry.ts";
 import {
-	acquireEndoLegacyWriterLockV0,
-	type EndoLegacyWriterLockV0,
-	EndoStoreLockedErrorV0,
-} from "../../storage/writer-lock.ts";
+	attachEndoEventStoreWriterV0,
+	type EndoEventStoreWriterV0,
+	prepareEndoEventStoreFormatV0,
+} from "../../storage/store-format-write.ts";
+import { EndoStoreLockedErrorV0 } from "../../storage/writer-lock.ts";
 import type { ProcessCleanupV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	type RpcDiagnosticV0,
@@ -105,6 +107,7 @@ export interface PiAttachmentOptionsV0 {
 	readonly governedToolFree?: boolean;
 	/** Where the attachment's persistent Pi session is stored. Default: `<root>/pi-sessions/<attachment>`. */
 	readonly sessionDir?: string;
+	readonly replaySessionId?: string;
 	readonly now?: () => Date;
 	/** Bounds on, and a test seam in, the runtime-content walk of each identification (adapters/pi/runtime-content.ts). */
 	readonly runtimeContent?: PiFingerprintOptionsV0["runtimeContent"];
@@ -158,14 +161,18 @@ export class PiCapabilityNotAdmittedErrorV0 extends Error {
 export class PiAttachmentV0 {
 	readonly options: PiAttachmentOptionsV0;
 	readonly attachment: string;
-	readonly registry: EndoHarnessRegistryV0;
+	#registry: EndoHarnessRegistryV0 | undefined;
 	#fingerprint: EndoHarnessFingerprintRecordV0 | null = null;
 	#identified = false;
 
 	constructor(options: PiAttachmentOptionsV0) {
 		this.options = options;
 		this.attachment = options.attachment ?? "pi.default";
-		this.registry = openEndoHarnessRegistryV0(options.root, this.attachment);
+	}
+
+	get registry(): EndoHarnessRegistryV0 {
+		this.#registry ??= openEndoHarnessRegistryV0(this.options.root, this.attachment);
+		return this.#registry;
 	}
 
 	#now(): string {
@@ -200,7 +207,7 @@ export class PiAttachmentV0 {
 
 	/** Fingerprint the selected Pi, compare with the last observation, and record the result. Never throws on failure. */
 	async identify(): Promise<PiIdentificationV0> {
-		const previous = this.registry.last("fingerprint");
+		prepareEndoEventStoreFormatV0(this.options.root);
 		let current: EndoHarnessFingerprintRecordV0 | null = null;
 		let failure: string | undefined;
 		try {
@@ -209,6 +216,9 @@ export class PiAttachmentV0 {
 			failure =
 				error instanceof PiFingerprintErrorV0 ? error.message : `fingerprint collection failed: ${String(error)}`;
 		}
+		const previous = openEndoHarnessRegistryV0(this.options.root, this.attachment, { readOnly: true }).last(
+			"fingerprint",
+		);
 		const change = piChangeV0({
 			attachment: this.attachment,
 			previous,
@@ -218,11 +228,10 @@ export class PiAttachmentV0 {
 		});
 		// Every observation is its own fingerprint record, unchanged or not: evidence recorded under a reduced identity
 		// applies only to the observation it was recorded against, so observations must stay distinguishable.
-		if (current !== null && !this.registry.has(current.id)) this.registry.append("fingerprint", current);
-		if (!this.registry.has(change.id)) this.registry.append("change", change);
+		if (current !== null) this.registry.appendIfMissing("fingerprint", current);
+		this.registry.appendIfMissing("change", change);
 		const notification = piNotificationV0(change);
-		if (notification !== null && !this.registry.has(notification.id))
-			this.registry.append("notification", notification);
+		if (notification !== null) this.registry.appendIfMissing("notification", notification);
 		this.#fingerprint = current;
 		this.#identified = true;
 		return { fingerprint: current, change, notification };
@@ -283,7 +292,7 @@ export class PiAttachmentV0 {
 			definitions: PI_CHECK_DEFINITIONS_V0,
 			configurationDigest: this.#configurationDigest,
 		});
-		this.registry.append("state", state);
+		this.registry.appendIfMissing("state", state);
 		return state;
 	}
 
@@ -311,7 +320,7 @@ export class PiAttachmentV0 {
 				limitations: [...result.limitations],
 				at: this.#now(),
 			});
-			if (!this.registry.has(evidence.id)) this.registry.append("evidence", evidence);
+			this.registry.appendIfMissing("evidence", evidence);
 			recorded.push(evidence);
 		}
 		return recorded;
@@ -409,14 +418,22 @@ export class PiAttachmentV0 {
 		return this.#failedStartCleanup;
 	}
 
-	async openSession(signal?: AbortSignal): Promise<PiSessionAttachmentV0> {
+	async openSession(signal?: AbortSignal, beforeConnect?: () => Promise<void>): Promise<PiSessionAttachmentV0> {
 		this.#failedStartCleanup = null;
 		if (signal?.aborted) throw new Error("Pi session startup cancelled");
-		if (!this.#identified) await this.identify();
-		if (signal?.aborted) throw new Error("Pi session startup cancelled");
-		const fingerprint = this.#fingerprint;
-		if (fingerprint === null) throw new TypeError("the Pi runtime could not be identified; no session is opened");
-		const session = new PiSessionAttachmentV0(this, fingerprint, this.state());
+		const writer = attachPiWriter(this.options.root, this.attachment);
+		let session: PiSessionAttachmentV0;
+		try {
+			await beforeConnect?.();
+			if (!this.#identified) await this.identify();
+			if (signal?.aborted) throw new Error("Pi session startup cancelled");
+			const fingerprint = this.#fingerprint;
+			if (fingerprint === null) throw new TypeError("the Pi runtime could not be identified; no session is opened");
+			session = new PiSessionAttachmentV0(this, fingerprint, this.state(), writer);
+		} catch (error) {
+			writer.close();
+			throw error;
+		}
 		let stopping: Promise<void> | null = null;
 		const abort = () => {
 			stopping ??= session.terminate();
@@ -451,13 +468,17 @@ export class PiAttachmentV0 {
 		if (existsSync(file)) {
 			const parsed = JSON.parse(readFileSync(file, "utf8")) as { sessionDir?: unknown; sessionId?: unknown };
 			if (typeof parsed.sessionDir === "string" && typeof parsed.sessionId === "string") {
+				if (this.options.replaySessionId !== undefined && parsed.sessionId !== this.options.replaySessionId)
+					throw new TypeError("replay destination is bound to another Pi session");
 				return { sessionDir: parsed.sessionDir, sessionId: parsed.sessionId };
 			}
 			throw new TypeError(`${file} is not a valid Pi session configuration`);
 		}
 		const config = {
 			sessionDir: this.options.sessionDir ?? join(this.options.root, "pi-sessions", this.attachment),
-			sessionId: `endo-${this.attachment.replace(/[^A-Za-z0-9]/g, "-")}-${randomBytes(6).toString("hex")}`,
+			sessionId:
+				this.options.replaySessionId ??
+				`endo-${this.attachment.replace(/[^A-Za-z0-9]/g, "-")}-${randomBytes(6).toString("hex")}`,
 		};
 		mkdirSync(directory, { recursive: true });
 		writeFileSync(`${file}.tmp`, `${JSON.stringify(config, null, 2)}\n`);
@@ -524,13 +545,9 @@ export class PiStoreLockedErrorV0 extends EndoStoreLockedErrorV0 {
 	}
 }
 
-/**
- * Take the store root's writer lock: one session attachment per root at a time, shared across Pi and Codex so two
- * writers cannot concurrently extend the event log. Delegates to `storage/writer-lock.ts`.
- */
-function acquireWriterLock(root: string, attachment: string): EndoLegacyWriterLockV0 {
+function attachPiWriter(root: string, attachment: string): EndoEventStoreWriterV0 {
 	try {
-		return acquireEndoLegacyWriterLockV0(root, attachment);
+		return attachEndoEventStoreWriterV0(root, attachment);
 	} catch (error) {
 		if (error instanceof EndoStoreLockedErrorV0) {
 			throw new PiStoreLockedErrorV0(error.path, error.holder, error.recoveryHint);
@@ -566,7 +583,7 @@ export class PiSessionAttachmentV0 {
 	readonly store: EndoDurableEventStoreV0;
 	#fingerprint: EndoHarnessFingerprintRecordV0;
 	#capabilityState: EndoCapabilityStateV0;
-	readonly #releaseLock: () => void;
+	readonly #writer: EndoEventStoreWriterV0;
 	readonly counters: PiSessionCountersV0 = {
 		ingested: 0,
 		duplicatesSkipped: 0,
@@ -600,48 +617,41 @@ export class PiSessionAttachmentV0 {
 	readonly #cleanups: Promise<ProcessCleanupV0>[] = [];
 	readonly #exitWaiters = new Set<() => void>();
 
-	constructor(owner: PiAttachmentV0, fingerprint: EndoHarnessFingerprintRecordV0, state: EndoCapabilityStateV0) {
+	constructor(
+		owner: PiAttachmentV0,
+		fingerprint: EndoHarnessFingerprintRecordV0,
+		state: EndoCapabilityStateV0,
+		writer: EndoEventStoreWriterV0 = attachPiWriter(owner.options.root, owner.attachment),
+	) {
 		this.owner = owner;
 		this.#fingerprint = fingerprint;
 		this.#capabilityState = state;
-		const lock = acquireWriterLock(owner.options.root, owner.attachment);
-		this.#releaseLock = lock.release;
-		try {
-			this.store = createEndoDurableEventStoreV0(owner.options.root, { writerLock: lock });
-		} catch (error) {
-			this.#releaseLock();
-			throw error;
-		}
+		this.#writer = writer;
+		this.store = writer.store;
 		this.#producer = `pi-rpc-adapter:${owner.attachment}`;
 		this.#lifecycle = piLifecycleInitialStateV0(owner.attachment);
 		// Rebuild the dedupe set, the cursors, the producer sequence and the lifecycle state from what the store already
 		// holds. A lifecycle event the fold implies but the store lacks (the process died between storing a recorded
 		// event and storing what it implies) is stored now: its id is deterministic, so this never duplicates one.
 		const missing: EndoEventV0[] = [];
-		let after = 0;
-		for (;;) {
-			const page = this.store.page({ afterSequence: after, limit: 10_000 });
-			for (const event of page.events) this.#index(event);
-			for (const event of page.events) {
-				const step = piLifecycleStepV0(this.#lifecycle, event);
-				this.#lifecycle = step.state;
-				missing.push(...step.events);
-			}
-			if (page.events.length === 0) break;
-			after = page.nextAfterSequence;
+		const seed = readEndoAttachmentResumeV0(
+			owner.options.root,
+			writer,
+			(event) => event.producer === this.#producer || event.producer === `pi-lifecycle:${owner.attachment}`,
+		);
+		for (const event of [...seed.legacy, ...seed.own]) {
+			this.#index(event);
+			const step = piLifecycleStepV0(this.#lifecycle, event);
+			this.#lifecycle = step.state;
+			missing.push(...step.events);
 		}
+		for (const id of seed.legacySeenIds) this.#seen.add(id);
 		// A sealed store refuses every write; the attachment's first write reports that, as before.
 		if (!this.store.recovery().sealed) {
-			try {
-				for (const event of missing) {
-					if (this.#seen.has(event.id)) continue;
-					this.#store(event);
-					this.counters.lifecycleRepaired += 1;
-				}
-			} catch (error) {
-				this.store.close();
-				this.#releaseLock();
-				throw error;
+			for (const event of missing) {
+				if (this.#seen.has(event.id)) continue;
+				this.#store(event);
+				this.counters.lifecycleRepaired += 1;
 			}
 		}
 	}
@@ -1239,11 +1249,7 @@ export class PiSessionAttachmentV0 {
 			}
 		} finally {
 			this.#storeClosed = true;
-			try {
-				this.store.close();
-			} finally {
-				this.#releaseLock();
-			}
+			this.#writer.close();
 		}
 	}
 }

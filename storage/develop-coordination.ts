@@ -121,6 +121,7 @@ import {
 	type EndoNumberedLockHooksV0,
 	endoNumberedLockPatternsV0,
 } from "./numbered-lock.ts";
+import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
 
 export const ENDO_DEVELOP_COORDINATION_FILE_V0 = "coordination.json";
 export const ENDO_DEVELOP_COORDINATION_LOCK_V0 = "coordination.lock";
@@ -349,6 +350,7 @@ export class DevelopCoordinationStoreV0 {
 	// ---- the one write path ----------------------------------------------------------------------------------------------------------
 
 	#ensureDirectory(): boolean {
+		prepareEndoEventStoreFormatV0(dirname(this.#dir), { onAbsent: "legacy" });
 		try {
 			const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
 			if (existing === undefined) {

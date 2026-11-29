@@ -7,14 +7,14 @@
  * - Single explicitly owned fresh thread created via `thread/start` (never silently adopting external desktop/CLI threads).
  * - Verifies effective `ThreadStartResponse` policy (`approvalPolicy !== "never"`, `approvalsReviewer === "user"`,
  *   `sandbox.type !== "dangerFullAccess"`) and fails closed on permissive inheritance.
- * - Shares `<root>/events/session-attachment.lock` with Pi (`storage/writer-lock.ts`) so Codex and Pi never write
- *   `<root>/events/events.log` concurrently; event-log path is injectable for future E4 per-attachment logs.
+ * - Shares event-store writer admission with Pi so they never write the same stream concurrently.
  * - Enforces single-use operator authorization proofs (no replay), exact `(threadId, turnId)` targeting for `turn/interrupt`
  *   (and `turn/steer` when explicitly backed by capability evidence), fail-closed bidirectional `ServerRequest` approvals,
  *   reasoning-summary vs raw-reasoning provenance, nullable/unavailable usage (never 0), and honest `ProcessCleanupV0`.
  */
 
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import {
 	ENDO_DEVELOP_ADAPTER_DESCRIPTOR_SCHEMA_V0,
 	ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0,
@@ -55,8 +55,9 @@ import {
 	endoEvaluateDevelopAdmissionV0,
 	endoEvaluateNativeApprovalV0,
 } from "../../runtime/contracts/develop-adapter.ts";
-import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
-import { acquireEndoLegacyWriterLockV0 } from "../../storage/writer-lock.ts";
+import type { EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
+import { readEndoAttachmentResumeV0 } from "../../storage/event-store-read.ts";
+import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../../storage/store-format-write.ts";
 import type { ProcessCleanupV0, ProcessExitV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	CodexAppServerClientV0,
@@ -171,7 +172,7 @@ export type CodexNativeApprovalHandlerV0 = (
 ) => Promise<EndoDevelopNativeApprovalDecisionV0 | null>;
 
 export interface CodexDevelopAdapterOptionsV0 {
-	/** Store root directory (for event store `<root>/events/events.log` and shared writer lock). */
+	/** Store root directory for this attachment's event store. */
 	readonly root: string;
 	/** Attachment identifier (well-formed dotted kind, e.g. `codex.default`). */
 	readonly attachmentId: string;
@@ -207,10 +208,6 @@ export interface CodexDevelopAdapterOptionsV0 {
 	readonly staleEvidenceReason?: () => string | null;
 	/** Optional interactive operator native-approval handler; if omitted, all native approvals decline fail-closed. */
 	readonly onNativeApprovalRequest?: CodexNativeApprovalHandlerV0;
-	/** Optional override for event log path (injectable for future E4 per-attachment logs). */
-	readonly eventLogPath?: string;
-	/** Optional override for writer lock path. */
-	readonly writerLockPath?: string;
 	/** Per-request timeout ms. Default: 30_000. */
 	readonly requestTimeoutMs?: number;
 	/** Clock override for deterministic tests. */
@@ -364,7 +361,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#isolatedHome: PreparedCodexIsolatedHomeV0 | null = null;
 	#client: CodexAppServerClientV0 | null = null;
 	#store: EndoDurableEventStoreV0 | null = null;
-	#releaseLock: (() => void) | null = null;
+	#writer: EndoEventStoreWriterV0 | null = null;
 	#lifecycle: CodexLifecycleStateV0;
 	#eventSequence = 0;
 	#liveCounter = 0;
@@ -521,44 +518,43 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	/**
 	 * Open the live Codex App Server connection:
-	 * 1. Acquire the shared event-store writer lock (`<root>/events/session-attachment.lock`).
-	 * 2. Open the durable event store (`<root>/events/events.log` or injected `eventLogPath`).
-	 * 3. Spawn `codex app-server --listen stdio://` with conservative overrides.
-	 * 4. Run `initialize`, `initialized`, `config/read`, and `thread/start`.
-	 * 5. Verify effective policy (`approvalPolicy !== "never"`, `approvalsReviewer === "user"`, non-`dangerFullAccess`).
-	 * On ANY failure, clean up the process, close the store, and release the writer lock.
+	 * 1. Attach to the durable event stream under its writer lock.
+	 * 2. Spawn `codex app-server --listen stdio://` with conservative overrides.
+	 * 3. Run `initialize`, `initialized`, `config/read`, and `thread/start`.
+	 * 4. Verify effective policy (`approvalPolicy !== "never"`, `approvalsReviewer === "user"`, non-`dangerFullAccess`).
+	 * A supplied writer remains the caller's responsibility, including on failure.
 	 */
-	async open(): Promise<{
+	async open(writer?: EndoEventStoreWriterV0): Promise<{
 		threadId: string;
 		sessionTreeId: string | null;
 		initialize: CodexInitializeResultV0;
 		effectivePolicy: CodexEffectivePolicyV0;
 	}> {
 		if (this.#closed) throw new Error("CodexDevelopAdapterV0 is closed and cannot be reopened.");
-		if (this.#connected) {
+		if (this.#connected || this.#store !== null) {
 			throw new Error("CodexDevelopAdapterV0 is already open.");
 		}
 
-		// Step 1: Acquire shared single-writer event-store lock BEFORE touching the store or spawning Codex.
-		const writerLock = acquireEndoLegacyWriterLockV0(this.#o.root, this.#o.attachmentId, {
-			...(this.#o.writerLockPath === undefined ? {} : { lockPath: this.#o.writerLockPath }),
-			now: () => new Date(this.#now()),
-		});
-		this.#releaseLock = writerLock.release;
-
+		if (
+			writer !== undefined &&
+			(writer.root !== resolve(this.#o.root) || writer.attachment !== this.#o.attachmentId)
+		) {
+			throw new TypeError("Codex event writer must match the adapter's store root and attachment.");
+		}
+		if (writer === undefined) {
+			writer = attachEndoEventStoreWriterV0(this.#o.root, this.#o.attachmentId);
+			this.#writer = writer;
+		}
 		try {
-			// Step 2: Open durable event store; fail closed immediately if sealed (never run with silent audit bypass).
-			this.#store = createEndoDurableEventStoreV0(this.#o.root, {
-				writerLock,
-				...(this.#o.eventLogPath === undefined ? {} : { logPath: this.#o.eventLogPath }),
-			});
+			// Fail closed immediately if sealed (never run with silent audit bypass).
+			this.#store = writer.store;
 			const rec = this.#store.recovery();
 			if (rec.sealed) {
 				throw new Error(
 					`Event store is sealed (frame ${String(rec.corruptAt)} failed verification); refusing to open a live Codex session without durable recording.`,
 				);
 			}
-			this.#seedSequenceFromStore();
+			this.#seedSequenceFromStore(writer);
 
 			// Step 3: Establish an isolated conservative `CODEX_HOME` BEFORE spawning Codex App Server.
 			this.#unexpectedMcpStartups.clear();
@@ -725,16 +721,13 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 			this.#isolatedHome?.cleanup();
 			this.#isolatedHome = null;
-			if (this.#store !== null) {
-				try {
-					this.#store.close();
-				} catch {
-					// Ignore close error during open failure.
-				}
-				this.#store = null;
+			try {
+				this.#writer?.close();
+			} catch {
+				// Ignore close error during open failure.
 			}
-			this.#releaseLock?.();
-			this.#releaseLock = null;
+			this.#store = null;
+			this.#writer = null;
 			this.#connected = false;
 			this.#disconnectedReason = error instanceof Error ? error.message : "Failed to open Codex session.";
 			throw error;
@@ -1314,7 +1307,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		};
 	}
 
-	/** Orderly teardown: unsubscribe owned thread, close transport, record detach/cleanup, close store, release lock. */
+	/** Orderly teardown: unsubscribe owned thread, close transport, record detach/cleanup and close any owned writer. */
 	close(): Promise<EndoDevelopCloseOutcomeV0> {
 		if (this.#closing !== null) return this.#closing;
 		this.#closed = true;
@@ -1366,15 +1359,14 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						// Never mask cleanup if store is dead.
 					}
 				}
-				try {
-					this.#store.close();
-				} catch {
-					// Ignore store close errors.
-				}
 				this.#store = null;
 			}
-			this.#releaseLock?.();
-			this.#releaseLock = null;
+			try {
+				this.#writer?.close();
+			} catch {
+				// Ignore store close errors.
+			}
+			this.#writer = null;
 
 			this.#emitObservation(
 				{
@@ -2339,21 +2331,16 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		};
 	}
 
-	#seedSequenceFromStore(): void {
-		if (this.#store === null) return;
+	#seedSequenceFromStore(writer: EndoEventStoreWriterV0): void {
 		const producer = `codex-app-server:${this.#o.attachmentId}`;
-		let after = 0;
-		for (;;) {
-			const page = this.#store.page({ afterSequence: after, limit: 10_000 });
-			for (const ev of page.events) {
-				if (ev.producer === producer && ev.sequence > this.#eventSequence) {
-					this.#eventSequence = ev.sequence;
-				}
-				const step = codexLifecycleStepV0(this.#lifecycle, ev);
-				this.#lifecycle = step.state;
-			}
-			if (page.events.length === 0) break;
-			after = page.nextAfterSequence;
+		const seed = readEndoAttachmentResumeV0(
+			this.#o.root,
+			writer,
+			(ev) => ev.producer === producer || ev.producer === `codex-lifecycle:${this.#o.attachmentId}`,
+		);
+		for (const ev of [...seed.legacy, ...seed.own]) {
+			if (ev.producer === producer && ev.sequence > this.#eventSequence) this.#eventSequence = ev.sequence;
+			this.#lifecycle = codexLifecycleStepV0(this.#lifecycle, ev).state;
 		}
 	}
 

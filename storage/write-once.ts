@@ -25,8 +25,9 @@ import {
 	readSync,
 	rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { writeExactSyncV0 } from "./log.ts";
+import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
 
 /** The name of a temporary file a writer makes before linking it. A reader skips these. */
 export const WRITE_ONCE_TEMPORARY_V0 = /^\.tmp-[0-9]+-[0-9a-f]{12}$/;
@@ -72,6 +73,7 @@ export function checkDirectoriesSyncV0(dirs: readonly string[]): "ok" | "missing
  * make the same directory at once.
  */
 export function ensureDirectoriesSyncV0(dirs: readonly string[]): boolean {
+	if (dirs[0] !== undefined) prepareEndoEventStoreFormatV0(dirname(dirs[0]), { onAbsent: "legacy" });
 	try {
 		for (const [index, dir] of dirs.entries()) {
 			const existing = lstatSync(dir, { throwIfNoEntry: false });

@@ -11,7 +11,7 @@
 // scripts/record-lifecycle-fixture.ts against their own Pi and a model they serve. Each is checked against the version
 // directory it sits in, and a recording made with the fake Pi is refused. Until one exists, a skipped block says so.
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,6 +96,7 @@ function replays(directory: string, name: string, provenance: ProvenanceV0): End
 	expect(canonicalEndoJsonV0(reduceEndoSessionOverviewV0(JSON.parse(JSON.stringify(events))))).toBe(first);
 	const root = mkdtempSync(join(tmpdir(), "endo-lifecycle-replay-"));
 	dirs.push(root);
+	mkdirSync(join(root, "events"));
 	const store = openTestLegacyStoreV0(root);
 	for (const event of events) store.ingest(event);
 	store.close();

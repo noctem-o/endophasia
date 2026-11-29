@@ -28,7 +28,9 @@ import { encodeFrames, encodeRaw } from "../research/dsh-native/synthetic.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import * as storeModule from "../storage/event-store.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { createEndoFrameLogV0 } from "../storage/log.ts";
+import { initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -195,6 +197,7 @@ describe("native DSH CLI import", () => {
 				extra.XDG_DATA_HOME = undefined;
 				dest = join(root, "home", ".local", "share", "endophasia", "store");
 			}
+			mkdirSync(join(dest, "events"), { recursive: true });
 			const first = attempt(root, args, extra);
 			report(first, "imported", 0);
 			expect(existsSync(join(root, "key"))).toBe(true);
@@ -211,6 +214,7 @@ describe("native DSH CLI import", () => {
 		const root = scratch(),
 			dir = source(root),
 			extra: Record<string, string | undefined> = { ENDO_DIGEST_KEY_FILE: undefined };
+		mkdirSync(join(root, "store", "events"), { recursive: true });
 		if (kind === "home") extra.XDG_DATA_HOME = undefined;
 		report(attempt(root, ["dsh", "import", join(root, "store"), dir], extra), "imported", 0);
 		const key =
@@ -227,6 +231,7 @@ describe("native DSH CLI import", () => {
 		const dir = source(root, "tool-read", encodeRaw(read.header!, read.events.slice(0, 10))),
 			dest = join(root, "store"),
 			one = join(root, "one-shot");
+		for (const path of [dest, one]) mkdirSync(join(path, "events"), { recursive: true });
 		report(attempt(root, ["dsh", "import", dest, dir]), "imported", 0);
 		writeFileSync(join(dir, "session.v4.jsonl"), bytes);
 		report(attempt(root, ["dsh", "import", dest, dir]), "imported", 0);
@@ -252,6 +257,7 @@ describe("native DSH CLI import", () => {
 				dir = source(root),
 				dest = join(root, "store"),
 				args = ["dsh", "import", dest, dir];
+			mkdirSync(join(dest, "events"), { recursive: true });
 			report(attempt(root, args), "imported", 0);
 			if (kind === "domain") writeFileSync(join(root, "key"), keyFile("77"));
 			if (kind === "history" || kind === "shorter") {
@@ -284,7 +290,7 @@ describe("native DSH CLI import", () => {
 		},
 	);
 	it.each(["new-generation", "malformed", "invalid-utf8", "infinite-seq"])(
-		"emits a structured refusal for %s and creates no destination",
+		"emits a structured refusal for %s and creates no event log",
 		(kind) => {
 			const root = scratch(),
 				dir = source(root),
@@ -297,14 +303,16 @@ describe("native DSH CLI import", () => {
 					join(dir, "session.v4.jsonl"),
 					readFileSync(join(dir, "session.v4.jsonl"), "utf8").replace('"seq":0', '"seq":1e999'),
 				);
+			mkdirSync(join(dest, "events"), { recursive: true });
 			const r = report(attempt(root, ["dsh", "import", dest, dir]), "refused", 1);
 			expect(r.refusals.length).toBeGreaterThan(0);
-			expect(existsSync(dest)).toBe(false);
+			expect(readdirSync(join(dest, "events"))).toEqual([]);
 		},
 	);
 	it("reports a torn source row without repairing it or losing the complete prefix", () => {
 		const root = scratch(),
 			dir = source(root);
+		mkdirSync(join(root, "store", "events"), { recursive: true });
 		appendFileSync(join(dir, "session.v4.jsonl"), '{"cut":');
 		const r = report(attempt(root, ["dsh", "import", join(root, "store"), dir]), "imported", 0);
 		expect(r.tail.kind).toBe("torn-row");
@@ -340,7 +348,7 @@ describe("native DSH CLI import", () => {
 		const root = scratch(),
 			dir = source(root),
 			dest = join(root, "store");
-		mkdirSync(dest);
+		mkdirSync(join(dest, "develop"), { recursive: true });
 		chmodSync(dest, 0o500);
 		try {
 			const result = attempt(root, ["dsh", "import", dest, dir]);
@@ -356,6 +364,7 @@ describe("native DSH CLI import", () => {
 			dir = source(root),
 			dest = join(root, "store"),
 			args = ["dsh", "import", dest, dir];
+		mkdirSync(join(dest, "events"), { recursive: true });
 		report(attempt(root, args), "imported", 0);
 		if (kind === "torn") appendFileSync(logPath(root), Buffer.from([1, 2, 3]));
 		else {
@@ -404,6 +413,7 @@ describe("native DSH CLI privacy and destination isolation", () => {
 			const dir = source(root, "tool-read", bytes),
 				dest = join(root, "store"),
 				args = ["dsh", "import", dest, dir];
+			mkdirSync(join(dest, "events"), { recursive: true });
 			if (kind === "stored-mapping") {
 				report(attempt(root, args), "imported", 0);
 				const all = JSON.parse(JSON.stringify(events(dest)));
@@ -444,12 +454,13 @@ describe("native DSH CLI privacy and destination isolation", () => {
 					})
 				: canary,
 		);
+		mkdirSync(join(root, "store", "events"), { recursive: true });
 		const result = attempt(root, ["dsh", "import", join(root, "store"), dir], { ENDO_DIGEST_KEY_FILE: key });
 		expect(result.status).toBe(1);
 		expect(result.stdout).toBe("");
 		expect(result.stderr).not.toContain(canary);
 		expect(result.stderr).not.toContain(key);
-		expect(existsSync(join(root, "store"))).toBe(false);
+		expect(readdirSync(join(root, "store", "events"))).toEqual([]);
 	});
 	it.each([
 		"same",
@@ -501,6 +512,7 @@ describe("DSH CLI acquired-store lifecycle", () => {
 		const root = scratch(),
 			dir = source(root),
 			dest = join(root, "store");
+		mkdirSync(join(dest, "events"), { recursive: true });
 		if (kind === "refusal") writeFileSync(join(dir, "session.v5.jsonl"), "unsupported");
 		for (const [name, value] of Object.entries(env(root))) vi.stubEnv(name, value);
 		const actual = storeModule.createEndoDurableEventStoreV0;
@@ -520,7 +532,8 @@ describe("DSH CLI acquired-store lifecycle", () => {
 		expect(opened).toHaveLength(kind === "refusal" ? 1 : 2);
 		for (const store of opened) expect(() => store.page()).toThrow("closed");
 		if (kind === "throw") expect(output).not.toHaveBeenCalled();
-		expect(existsSync(dest)).toBe(kind !== "refusal");
+		expect(existsSync(join(dest, "events", "events.log"))).toBe(kind === "success");
+		expect(existsSync(join(dest, "events", "session-attachment.lock"))).toBe(false);
 	});
 });
 
@@ -530,6 +543,7 @@ describe("compressed and read-only source directories", () => {
 			read = readDshLog(readFileSync(join(FIXTURES, "tool-read.events.jsonl")));
 		const frames = encodeFrames(read.header!, read.events, 3);
 		const dir = source(root, "tool-read", torn ? frames.subarray(0, frames.length - 5) : frames);
+		mkdirSync(join(root, "store", "events"), { recursive: true });
 		renameSync(join(dir, "session.v4.jsonl"), join(dir, "session.v4.jsonl.zstd"));
 		const result = report(attempt(root, ["dsh", "import", join(root, "store"), dir]), "imported", 0);
 		expect(result.tail.kind).toBe(torn ? "torn-frame" : "clean");
@@ -537,6 +551,7 @@ describe("compressed and read-only source directories", () => {
 	it("needs only read/search permission on source, not write permission", () => {
 		const root = scratch(),
 			dir = source(root);
+		mkdirSync(join(root, "store", "events"), { recursive: true });
 		for (const name of readdirSync(dir)) chmodSync(join(dir, name), 0o400);
 		chmodSync(dir, 0o500);
 		try {
@@ -561,3 +576,45 @@ it.each([["-x"], ["--root", "-x"]])(
 		expect(readdirSync(root).sort()).toEqual(before);
 	},
 );
+
+it("refuses an absent destination without making the store or key", () => {
+	const root = scratch();
+	const dir = source(root);
+	const dest = join(root, "store");
+	const result = attempt(root, ["dsh", "import", dest, dir]);
+	expect(result.status).toBe(1);
+	expect(result.stdout).toBe("");
+	expect(result.stderr).toContain("endo store init");
+	expect(existsSync(dest)).toBe(false);
+	expect(existsSync(join(root, "key"))).toBe(false);
+});
+
+it.each(["dsh.import", "dsh.override"])("imports into %s without a legacy append", (attachment) => {
+	const root = scratch();
+	const dir = source(root);
+	const dest = join(root, "store");
+	initEndoEventStoreV0(dest);
+	const args = ["dsh", "import", dest, dir, ...(attachment === "dsh.import" ? [] : ["--attachment", attachment])];
+	report(attempt(root, args), "imported", 0);
+	report(attempt(root, args), "unchanged", 0);
+	const read = readEndoEventStoreV0(dest);
+	expect(read.evidence).toBe(true);
+	if (!read.evidence) throw new Error("expected an established store");
+	expect(read.streams.map(({ standing }) => standing.key)).toEqual([`attachment:${attachment}`]);
+	expect(read.streams[0]?.events.length).toBeGreaterThan(0);
+	expect(existsSync(logPath(root))).toBe(false);
+});
+
+it("reimports a sealed legacy prefix idempotently after migration", () => {
+	const root = scratch();
+	const dir = source(root);
+	const dest = join(root, "store");
+	mkdirSync(join(dest, "events"), { recursive: true });
+	const args = ["dsh", "import", dest, dir];
+	report(attempt(root, args), "imported", 0);
+	const before = readFileSync(logPath(root));
+	migrateEndoEventStoreV0(dest, true);
+	report(attempt(root, args), "unchanged", 0);
+	expect(readFileSync(logPath(root))).toEqual(before);
+	expect(existsSync(join(dest, "events", "attachments", "dsh.import", "events.log"))).toBe(false);
+});

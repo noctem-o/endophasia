@@ -17,8 +17,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { endoEventStreamCursorV0, pageEndoEventStreamV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
-import { acquireEndoLegacyStoreWriterV0 } from "../storage/store-format-write.ts";
+import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
 
 /** The open mode of every reporting command. */
@@ -52,10 +54,25 @@ export function statusCommand(argv: readonly string[]): void {
 	const root = taken.root;
 	if (taken.rest.length > 0) throw new TypeError("usage: endo status [<root> | --root dir]");
 	announceEndoRootV0(taken);
-	const events = createEndoDurableEventStoreV0(root, READ_ONLY);
-	const eventLength = events.length;
-	const recovery = events.recovery();
-	events.close();
+	const read = readEndoEventStoreV0(root);
+	const streamAware =
+		!read.evidence ||
+		(read.format !== "legacy-only" && read.format !== "absent" && read.format !== "legacy-uninitialised");
+	let legacyEvents: { length: number | null; recovery: unknown };
+	if (streamAware) {
+		const legacy = read.evidence ? read.streams.find(({ standing }) => standing.key === "legacy") : undefined;
+		legacyEvents = {
+			length: legacy?.standing.watermark?.length ?? null,
+			recovery: legacy?.standing.recovery ?? null,
+		};
+	} else {
+		const events = createEndoDurableEventStoreV0(root, READ_ONLY);
+		try {
+			legacyEvents = { length: events.length, recovery: events.recovery() };
+		} finally {
+			events.close();
+		}
+	}
 
 	const metaFile = `${root}/ledger/ledger.meta.json`;
 	let ledger: Record<string, unknown> | null = null;
@@ -69,29 +86,83 @@ export function statusCommand(argv: readonly string[]): void {
 	const artifacts = createEndoArtifactStoreV0(root, READ_ONLY).list();
 	console.log(
 		canonicalEndoJsonV0({
-			events: { length: eventLength, recovery },
+			events: legacyEvents,
+			...(!read.evidence
+				? {
+						format: read.format,
+						coverage: read.coverage,
+						aggregate: "unavailable",
+						unavailable: {
+							reason: read.reason,
+							barrierFinding: read.barrierFinding,
+							streamsPresent: read.streamsPresent,
+						},
+					}
+				: streamAware
+					? {
+							format: read.format,
+							coverage: read.coverage,
+							aggregate: read.aggregate,
+							discoveryComplete: read.discoveryComplete,
+							eventStreams: read.streams.map((stream) => ({
+								key: stream.standing.key,
+								completeness: stream.standing.completeness,
+								localCompleteness: stream.standing.localCompleteness,
+								verification: stream.standing.verification,
+								evidenceLength: stream.evidenceLength,
+								recovery: stream.standing.recovery,
+								watermark: stream.standing.watermark,
+								freshness: stream.standing.freshness,
+								reason: stream.standing.reason,
+								findings: stream.standing.findings,
+							})),
+							findings: read.findings,
+						}
+					: {}),
 			...(ledger === null ? {} : { ledger }),
 			artifacts,
 		}),
 	);
+	if (!read.evidence) process.exitCode = 2;
 }
 
 /** `events <root> [--limit n] [--after sequence]` — a forward page of the durable event log. */
 export function eventsCommand(argv: readonly string[]): void {
-	const taken = takeEndoRootV0(argv, 0, new Set(["--limit", "--after"]));
+	const taken = takeEndoRootV0(argv, 0, new Set(["--limit", "--after", "--stream"]));
 	const root = taken.root;
 	const args = taken.rest;
 	let limit: number | undefined;
 	let afterSequence: number | undefined;
+	let stream: string | undefined;
 	while (args.length > 0) {
 		const flag = args.shift()!;
 		const value = args.shift();
 		if (value === undefined) throw new TypeError(`the flag ${flag} needs a value`);
 		if (flag === "--limit") limit = intFlagV0(flag, value);
 		else if (flag === "--after") afterSequence = intFlagV0(flag, value);
+		else if (flag === "--stream") stream = value;
 		else throw new TypeError(`unknown flag ${flag}`);
 	}
 	announceEndoRootV0(taken);
+	const format = inspectEndoStoreBarrierV0(root);
+	if (stream !== undefined && (stream !== "legacy" || hasEndoStoreSentinelV0(format))) {
+		const id =
+			stream === undefined || stream === "legacy"
+				? { kind: "legacy" as const }
+				: { kind: "attachment" as const, attachmentId: stream.replace(/^attachment:/, "") };
+		const read = readEndoEventStoreV0(root, { only: [id] });
+		if (!read.evidence)
+			throw new TypeError(`event streams are unavailable: ${read.reason}; nothing was read as evidence`);
+		const selected = read.streams[0];
+		if (selected === undefined) throw new TypeError(`unknown event stream ${stream}`);
+		const page = pageEndoEventStreamV0(
+			selected,
+			afterSequence === undefined ? undefined : endoEventStreamCursorV0(selected, afterSequence),
+			limit,
+		);
+		console.log(canonicalEndoJsonV0({ ...page, coverage: read.coverage }));
+		return;
+	}
 	const store = createEndoDurableEventStoreV0(root, READ_ONLY);
 	const page = store.page({
 		...(limit === undefined ? {} : { limit }),
@@ -103,23 +174,27 @@ export function eventsCommand(argv: readonly string[]): void {
 
 /** `ingest <root> <file>` — ingest one endo.event.v0 from a JSON file; prints the stored event. */
 export function ingestCommand(argv: readonly string[]): void {
-	const taken = takeEndoRootV0(argv, 1);
+	const taken = takeEndoRootV0(argv, 1, new Set(["--attachment"]));
 	const root = taken.root;
-	const [file] = taken.rest;
-	if (typeof file !== "string" || taken.rest.length !== 1)
-		throw new TypeError("usage: endo ingest [<root> | --root dir] <file>");
+	let file: string | undefined;
+	let attachment = "endo.ingest";
+	for (let index = 0; index < taken.rest.length; index += 1) {
+		const arg = taken.rest[index]!;
+		if (arg === "--attachment") {
+			attachment = taken.rest[++index] ?? "";
+			if (attachment.length === 0 || attachment.startsWith("--")) throw new TypeError("--attachment needs a value");
+		} else if (arg.startsWith("--") || file !== undefined) {
+			throw new TypeError("usage: endo ingest [<root> | --root dir] [--attachment id] <file>");
+		} else file = arg;
+	}
+	if (file === undefined) throw new TypeError("usage: endo ingest [<root> | --root dir] [--attachment id] <file>");
 	announceEndoRootV0(taken);
 	const value = readJsonValueV0(file);
-	const lock = acquireEndoLegacyStoreWriterV0(root, "endo.ingest");
+	const writer = attachEndoEventStoreWriterV0(root, attachment, { onAbsent: "refuse" });
 	try {
-		const store = createEndoDurableEventStoreV0(root, { writerLock: lock });
-		try {
-			console.log(canonicalEndoJsonV0(store.ingest(value)));
-		} finally {
-			store.close();
-		}
+		console.log(canonicalEndoJsonV0(writer.store.ingest(value)));
 	} finally {
-		lock.release();
+		writer.close();
 	}
 }
 

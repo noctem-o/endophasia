@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import {
 	closeSync,
 	fsyncSync,
@@ -258,7 +259,7 @@ export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string)
 	try {
 		lock = acquireEndoLegacyWriterLockV0(root, attachment);
 	} catch (error) {
-		if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
+		if (!(error instanceof EndoStoreLockedErrorV0) || error.recoveryHint !== null) throw error;
 		assertEndoLegacyStoreWritableV0(root);
 		throw new EndoStoreLockedErrorV0(
 			error.path,
@@ -275,63 +276,63 @@ export function acquireEndoLegacyStoreWriterV0(root: string, attachment: string)
 	}
 }
 
-export type EndoEventStoreWriterV0 = { readonly store: EndoDurableEventStoreV0; close(): void } & (
-	| { readonly mode: "legacy" }
-	| { readonly mode: "attachment"; readonly lock: EndoAttachmentLockHandleV0 }
-);
+export type EndoEventStoreWriterV0 = {
+	readonly root: string;
+	readonly attachment: string;
+	readonly store: EndoDurableEventStoreV0;
+	close(): void;
+} & ({ readonly mode: "legacy" } | { readonly mode: "attachment"; readonly lock: EndoAttachmentLockHandleV0 });
 
-export function attachEndoEventStoreWriterV0(
+interface EndoStoreAdmissionOptions {
+	onAbsent?: "initialise" | "legacy" | "refuse";
+	announce?: (line: string) => void;
+	beforeOpen?: (mode: EndoEventStoreWriterV0["mode"]) => void;
+	testHooks?: { onInitialisationLock?: () => void; onInitialisationWait?: () => void; nowMs?: () => number };
+}
+
+/**
+ * Published once per decision of `prepareEndoEventStoreFormatV0`, before any write that decision admits. C31 subscribes to it to
+ * prove that no entry point writes under a store root before the format is decided; it carries no authority.
+ */
+export const ENDO_STORE_FORMAT_DECIDED_CHANNEL_V0 = "endo.store-format.decided";
+const decided = channel(ENDO_STORE_FORMAT_DECIDED_CHANNEL_V0);
+
+/**
+ * The single format decision for every writer of a store root. Returns the established state, initialising an absent root first
+ * unless the caller asked to keep it legacy-shaped or to refuse. Nothing under the root is written before this returns, except the
+ * initialisation it performs itself.
+ */
+export function prepareEndoEventStoreFormatV0(
 	root: string,
-	attachment: string,
-	options: {
-		announce?: (line: string) => void;
-		testHooks?: { onInitialisationLock?: () => void; onInitialisationWait?: () => void; nowMs?: () => number };
-	} = {},
-): EndoEventStoreWriterV0 {
-	if (!isWellFormedKindV0(attachment)) throw new TypeError("attachment must be a well-formed dotted kind");
+	options: EndoStoreAdmissionOptions = {},
+): EndoStoreBarrierV0 {
 	root = resolve(root);
+	const decide = (
+		state: EndoStoreBarrierV0,
+		action: "use" | "keep-absent" | "initialise" | "refuse",
+	): EndoStoreBarrierV0 => {
+		if (decided.hasSubscribers) decided.publish({ root, state: state.state, action });
+		return state;
+	};
 	const now = options.testHooks?.nowMs ?? (() => performance.now());
 	const deadline = now() + INIT_WAIT_MS;
 	for (;;) {
 		const state = inspectEndoStoreBarrierV0(root);
+		if (state.state === "format-barrier-broken") decide(state, "refuse");
 		refuseEndoStoreBarrierV0(root, state);
-		if (hasEndoStoreSentinelV0(state)) {
-			createWitness(root, state);
-			const lock = acquireEndoAttachmentLockV0(root, attachment);
-			try {
-				const store = openEndoAttachmentEventStreamV0(root, lock);
-				return {
-					mode: "attachment",
-					lock,
-					store,
-					close: () => {
-						store.close();
-						lock.release();
-					},
-				};
-			} catch (error) {
-				lock.release();
-				throw error;
-			}
+		if (hasEndoStoreSentinelV0(state) || state.state === "legacy-only" || state.state === "legacy-uninitialised")
+			return decide(state, "use");
+		if (state.state === "absent" && options.onAbsent === "legacy") return decide(state, "keep-absent");
+		if (state.state === "absent" && options.onAbsent === "refuse") {
+			decide(state, "refuse");
+			throw new TypeError(
+				`no event store at ${root}; create it with endo store init --root ${JSON.stringify(root)}`,
+			);
 		}
-		if (state.state === "legacy-only" || state.state === "legacy-uninitialised") {
-			const lock = acquireEndoLegacyStoreWriterV0(root, attachment);
-			try {
-				const store = createEndoDurableEventStoreV0(root, { writerLock: lock });
-				return {
-					mode: "legacy",
-					store,
-					close: () => {
-						store.close();
-						lock.release();
-					},
-				};
-			} catch (error) {
-				lock.release();
-				throw error;
-			}
-		}
+		if (state.state === "initialising" && options.onAbsent !== undefined && options.onAbsent !== "initialise")
+			throw new TypeError("store initialisation has not completed; nothing was changed");
 		if (state.state === "absent" || (state.state === "initialising" && !isEndoLockPidAliveV0(state.pid))) {
+			decide(state, "initialise");
 			try {
 				if (initialise(root, state, options.testHooks?.onInitialisationLock)) {
 					const announce = options.announce ?? ((line) => process.stderr.write(`${line}\n`));
@@ -349,6 +350,62 @@ export function attachEndoEventStoreWriterV0(
 			throw new TypeError(`store initialisation by pid ${state.pid} has not completed; nothing was changed`);
 		options.testHooks?.onInitialisationWait?.();
 		Atomics.wait(initWait, 0, 0, 10);
+	}
+}
+
+export function attachEndoEventStoreWriterV0(
+	root: string,
+	attachment: string,
+	options: EndoStoreAdmissionOptions = {},
+): EndoEventStoreWriterV0 {
+	if (!isWellFormedKindV0(attachment)) throw new TypeError("attachment must be a well-formed dotted kind");
+	root = resolve(root);
+	const state = prepareEndoEventStoreFormatV0(root, options);
+	if (hasEndoStoreSentinelV0(state)) {
+		createWitness(root, state);
+		const lock = acquireEndoAttachmentLockV0(root, attachment);
+		try {
+			options.beforeOpen?.("attachment");
+			const store = openEndoAttachmentEventStreamV0(root, lock);
+			return {
+				mode: "attachment",
+				root,
+				attachment,
+				lock,
+				store,
+				close() {
+					try {
+						store.close();
+					} finally {
+						lock.release();
+					}
+				},
+			};
+		} catch (error) {
+			lock.release();
+			throw error;
+		}
+	}
+	const lock = acquireEndoLegacyStoreWriterV0(root, attachment);
+	try {
+		options.beforeOpen?.("legacy");
+		const store = createEndoDurableEventStoreV0(root, { writerLock: lock });
+		return {
+			mode: "legacy",
+			root,
+			attachment,
+			store,
+			close() {
+				try {
+					store.close();
+				} finally {
+					lock.release();
+				}
+			},
+		};
+	} catch (error) {
+		lock.release();
+		throw error;
 	}
 }
 

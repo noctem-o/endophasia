@@ -54,13 +54,18 @@ export function prepareEverydayPiV0(options: PiAttachmentOptionsV0) {
 	let begun = false;
 	let disposal: Promise<void> | undefined;
 	let relay: Awaited<ReturnType<typeof startModelRelayV0>> | undefined;
+	let log: EndoCaptureLogV0 | undefined;
 	const store = join(scratch, "capture");
 	const key = endoDigestKeyV0(randomBytes(32), "installation");
 	const dispose = () => {
 		disposal ??= (async () => {
 			try {
+				try {
+					await relay?.close();
+				} finally {
+					await log?.close();
+				}
 				if (relay !== undefined) {
-					await relay.close();
 					const entries = loadEndoCassetteV0(store, key).exchanges;
 					const ok = entries.filter((entry) => entry.response?.status === 200).length;
 					process.stderr.write(
@@ -78,7 +83,7 @@ export function prepareEverydayPiV0(options: PiAttachmentOptionsV0) {
 		if (begun) throw new Error("This guarded workbench cannot replace its attested Pi process.");
 		begun = true;
 		try {
-			const log = new EndoCaptureLogV0(store, key, "record", { async: true });
+			log = new EndoCaptureLogV0(store, key, "record", { async: true });
 			relay = await startModelRelayV0({
 				runtimeDirectory: scratch,
 				upstream: UPSTREAM,

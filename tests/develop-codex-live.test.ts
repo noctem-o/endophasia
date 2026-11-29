@@ -12,10 +12,10 @@
  * 4. D3/D4 owned thread & governed controller: Strict-only authority, single-use proof anti-replay, targeted
  *    interruption (`turn/interrupt` with stale/wrong turnId and disconnect mid-dispatch), unsupported queue /
  *    native-command / resume, reasoning-summary provenance, missing usage (never 0), privacy boundary in
- *    `<root>/events/events.log`, and independent replay / session overview reduction.
+ *    the persisted event streams, and independent replay / session overview reduction.
  * 5. D5 bidirectional native approvals: commandExecution, fileChange, permissions (zero-grant fail-closed),
  *    unknown method (-32601), foreign-thread isolation, no policy/session broadening, pending cancellation.
- * 6. Event-store single-writer lock exclusivity across Pi and Codex (both directions, stale/malformed/race/cleanup).
+ * 6. Pi and Codex writer admission: legacy exclusion and E4 per-attachment concurrency and cleanup.
  * 7. Neutral DEVELOP presentation (`presentLiveCodex` + `developSurface`) and import-boundary source guards.
  */
 
@@ -52,8 +52,11 @@ import { type EndoDevelopObservationV0, endoAdapterSessionKeyV0 } from "../proto
 import { endoDevelopSessionProblemV0, endoDevelopSurfaceProblemV0 } from "../protocol/develop-session.ts";
 import { replayEndoEventRecordV0 } from "../runtime/contracts/event-replay.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { acquireEndoEventStoreWriterLockV0, EndoStoreLockedErrorV0 } from "../storage/writer-lock.ts";
 import { developSurface, presentLiveCodex } from "../studio-ui/src/model/develop-session.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -79,6 +82,7 @@ afterEach(() => {
 
 async function createCheckedFixture(
 	options: {
+		format?: "legacy" | "attachment";
 		scenario?: string;
 		attachmentId?: string;
 		onNativeApprovalRequest?: ConstructorParameters<typeof CodexDevelopAdapterV0>[0]["onNativeApprovalRequest"];
@@ -88,6 +92,7 @@ async function createCheckedFixture(
 	} = {},
 ) {
 	const root = makeTempDir("endo-codex-store-");
+	if (options.format === "legacy") mkdirSync(join(root, "events"));
 	const projectScope = makeTempDir("endo-codex-ws-");
 	const attachmentId = options.attachmentId ?? "codex.test";
 	const env: Record<string, string> = {
@@ -109,20 +114,31 @@ async function createCheckedFixture(
 		...(options.logFile === undefined ? {} : { FAKE_CODEX_LOG_FILE: options.logFile }),
 		...(options.triggerFile === undefined ? {} : { FAKE_CODEX_TRIGGER_FILE: options.triggerFile }),
 	};
-	const adapter = new CodexDevelopAdapterV0({
-		root,
-		attachmentId,
-		projectScope,
-		executable: FAKE_CODEX,
-		env: runtimeEnv,
-		fingerprint: check.fingerprint,
-		capabilityState: check.capabilityState,
-		...(options.onNativeApprovalRequest === undefined
-			? {}
-			: { onNativeApprovalRequest: options.onNativeApprovalRequest }),
-		...(options.maxRecordBytes === undefined ? {} : { maxRecordBytes: options.maxRecordBytes }),
-	});
-	return { root, projectScope, attachmentId, check, adapter };
+	const createAdapter = () =>
+		new CodexDevelopAdapterV0({
+			root,
+			attachmentId,
+			projectScope,
+			executable: FAKE_CODEX,
+			env: runtimeEnv,
+			fingerprint: check.fingerprint,
+			capabilityState: check.capabilityState,
+			...(options.onNativeApprovalRequest === undefined
+				? {}
+				: { onNativeApprovalRequest: options.onNativeApprovalRequest }),
+			...(options.maxRecordBytes === undefined ? {} : { maxRecordBytes: options.maxRecordBytes }),
+		});
+	const stream =
+		options.format === "legacy" ? ({ kind: "legacy" } as const) : ({ kind: "attachment", attachmentId } as const);
+	const lockPath =
+		stream.kind === "legacy"
+			? join(root, "events", "session-attachment.lock")
+			: attachmentLockPath(root, attachmentId);
+	return { root, projectScope, attachmentId, check, adapter: createAdapter(), createAdapter, stream, lockPath };
+}
+
+function attachmentLockPath(root: string, attachment: string): string {
+	return join(root, "events", "attachments", attachment, "attachment.lock");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -218,6 +234,11 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 		expect(check.fingerprint.gaps.some((g) => g.fact === "runtimeContent")).toBe(true);
 		expect(check.effectivePolicy.ok).toBe(true);
 		expect(check.effectivePolicy.effective.disabledMcpServers).toEqual(["legacy_mcp"]);
+		expect(readEndoEventStoreV0(root)).toMatchObject({
+			evidence: true,
+			format: "e4-sentinel-only",
+			streams: [],
+		});
 
 		// Same observation admits codex.turn.start (admitted-partial) and codex.turn.interrupt (admitted-partial),
 		// while codex.turn.steer stays unverified.
@@ -250,7 +271,7 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 		expect(CODEX_LOCAL_PROTOCOL_CHECK_DEF_V0.kind).toBe("local-protocol");
 	});
 
-	it.each([
+	const policyFailures = [
 		["permissive-approval-never", 'approvalPolicy is "never"'],
 		["permissive-approval-object", "is not the allowlisted"],
 		["permissive-auto-reviewer", 'approvalsReviewer is "auto_review"'],
@@ -261,20 +282,25 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 		["unsafe-mcp-name", "could not be safely disabled"],
 		["ignore-codex-home", "isolated startup home"],
 		["unexpected-mcp-startup", "unwanted MCP server"],
-	])("fails closed on open() when Codex returns %s and releases the writer lock", async (scenario, expectedMsg) => {
-		const fx = await createCheckedFixture({ scenario });
-		await expect(fx.adapter.open()).rejects.toThrow(CodexPolicyViolationErrorV0);
-		await expect(fx.adapter.open()).rejects.toThrow(expectedMsg);
-		// Writer lock must have been released after failed open!
-		expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(false);
-	});
+	] as const;
+	const formats = ["legacy", "attachment"] as const;
+	it.each(formats.flatMap((format) => policyFailures.map(([scenario, expected]) => ({ format, scenario, expected }))))(
+		"fails closed on open() when Codex returns $scenario and releases the $format writer lock",
+		async ({ format, scenario, expected }) => {
+			const fx = await createCheckedFixture({ scenario, format });
+			await expect(fx.adapter.open()).rejects.toThrow(CodexPolicyViolationErrorV0);
+			await expect(fx.adapter.open()).rejects.toThrow(expected);
+			// Writer lock must have been released after failed open!
+			expect(existsSync(fx.lockPath)).toBe(false);
+		},
+	);
 
-	it("fails closed on open() when the event store is sealed and validates reasoningEffort at runtime", async () => {
-		const fx = await createCheckedFixture();
+	it.each(formats)("refuses a sealed %s log and invalid reasoning effort", async (format) => {
+		const fx = await createCheckedFixture({ format });
 		// Write a valid event, then corrupt a byte inside the frame to seal the durable event log.
 		await fx.adapter.open();
 		await fx.adapter.close();
-		const logPath = join(fx.root, "events", "events.log");
+		const logPath = endoEventStreamPathV0(fx.root, fx.stream);
 		const buf = Buffer.from(readFileSync(logPath));
 		expect(buf.length).toBeGreaterThan(32);
 		buf[buf.length - 4] = buf[buf.length - 4]! ^ 0xff;
@@ -289,8 +315,8 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 			fingerprint: fx.check.fingerprint,
 			capabilityState: fx.check.capabilityState,
 		});
-		await expect(adapter2.open()).rejects.toThrow(/sealed/i);
-		expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(false);
+		await expect(adapter2.open()).rejects.toThrow(format === "legacy" ? /sealed/i : /committed|sealed/i);
+		expect(existsSync(fx.lockPath)).toBe(false);
 
 		expect(
 			() =>
@@ -476,14 +502,17 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 			// Even WITHOUT calling lateAdapter.close(), the late rogue MCP startup MUST stop the scope and release the lock!
 			await expect.poll(() => lateScopeStops, { timeout: 3_000 }).toBeGreaterThanOrEqual(1);
 			await expect
-				.poll(() => existsSync(join(lateRoot, "events", "session-attachment.lock")), { timeout: 3_000 })
+				.poll(() => existsSync(attachmentLockPath(lateRoot, "codex.late")), { timeout: 3_000 })
 				.toBe(false);
 			expect(lateAdapter.snapshot().connection.state).toBe("disconnected");
 			expect(await lateCtrl.requestPrompt("should fail after late rogue MCP")).toMatchObject({
 				status: "refused",
 				stage: "admission",
 			});
-			const roLateStore = createEndoDurableEventStoreV0(lateRoot, { readOnly: true });
+			const roLateStore = openEndoEventStreamReadOnlyV0(lateRoot, {
+				kind: "attachment",
+				attachmentId: "codex.late",
+			});
 			try {
 				const lateEvents = roLateStore.page({ limit: 1000 }).events;
 				const connLost = lateEvents.find((e) => e.kind === "codex.connection-lost");
@@ -549,9 +578,9 @@ describe("DEVELOP-CODEX-LIVE-001: D1 transport & D2 identity/policy", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy & replay", () => {
-	it("enforces Strict-only controller authority, single-use anti-replay, reasoning-summary provenance, privacy, and independent replay", async () => {
+	it.each(["legacy", "attachment"] as const)("preserves Strict authority and privacy in %s replay", async (format) => {
 		const logFile = join(makeTempDir(), "fake-codex-wire.json");
-		const fx = await createCheckedFixture({ scenario: "default", logFile });
+		const fx = await createCheckedFixture({ scenario: "default", logFile, format });
 		const observations: EndoDevelopObservationV0[] = [];
 		fx.adapter.subscribeObservations((o) => observations.push(o));
 		try {
@@ -650,7 +679,7 @@ describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy &
 			await fx.adapter.close();
 		}
 
-		// Independent read-only verification of `<root>/events/events.log`:
+		// Independent read-only verification of the on-disk event evidence:
 		const rawLog = readEventLogBytesV0(fx.root).toString("utf8");
 		expect(rawLog).not.toContain("PROMPT_PRIVATE_SECRET_TEXT");
 		expect(rawLog).not.toContain("ASSISTANT_PRIVATE_REPLY_PART1");
@@ -659,7 +688,7 @@ describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy &
 		// Unkeyed prompt/steer payloadDigest must NOT be persisted in canonical event logs.
 		expect(rawLog).not.toContain("payloadDigest");
 
-		const roStore = createEndoDurableEventStoreV0(fx.root, { readOnly: true });
+		const roStore = openEndoEventStreamReadOnlyV0(fx.root, fx.stream);
 		try {
 			const page = roStore.page({ limit: 1000 });
 			expect(page.events.length).toBeGreaterThan(0);
@@ -1286,16 +1315,120 @@ describe("DEVELOP-CODEX-LIVE-001: D5 fail-closed native approvals", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// 5. Event-store single-writer lock exclusivity across Pi and Codex
+// 5. Event-store writer admission across Pi and Codex
 // ---------------------------------------------------------------------------------------------------------------
 
-describe("DEVELOP-CODEX-LIVE-001: cross-harness single-writer event-store exclusivity", () => {
-	it("enforces mutual exclusion between Pi and Codex, handles stale/malformed/non-PID locks, and releases cleanly", async () => {
+describe("DEVELOP-CODEX-LIVE-001: cross-harness event-store writer admission", () => {
+	it("keeps Pi and Codex live in distinct E4 streams, refusing a second writer to the same attachment", async () => {
 		const fx = await createCheckedFixture();
+		const fakePi = installFakePi("1.0.0");
+		const writer = attachEndoEventStoreWriterV0(fx.root, fx.attachmentId);
+		const piOptions = {
+			root: fx.root,
+			cwd: fx.projectScope,
+			executable: fakePi.bin,
+			env: fakePiEnv({ FAKE_PI_STEP_MS: "10" }),
+		};
+		const pi = new PiAttachmentV0({ ...piOptions, attachment: "pi.test" });
+		const sameAttachment = new PiAttachmentV0({ ...piOptions, attachment: fx.attachmentId });
+		const piLock = attachmentLockPath(fx.root, pi.attachment);
+		try {
+			await fx.adapter.open(writer);
+			const piSession = await pi.openSession();
+			try {
+				expect(piSession.live).toBe(true);
+				expect(fx.adapter.snapshot().connection.state).toBe("connected");
+				expect(existsSync(fx.lockPath)).toBe(true);
+				expect(existsSync(piLock)).toBe(true);
+				await expect(sameAttachment.openSession()).rejects.toMatchObject({ path: fx.lockPath });
+				expect(piSession.live).toBe(true);
+				expect(fx.adapter.snapshot().connection.state).toBe("connected");
+
+				const read = readEndoEventStoreV0(fx.root);
+				expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
+				if (!read.evidence) throw new Error("expected E4 stream evidence");
+				expect(read.streams).toHaveLength(2);
+				for (const [attachment, producer] of [
+					[fx.attachmentId, "codex-app-server"],
+					[pi.attachment, "pi-rpc-adapter"],
+				]) {
+					const stream = read.streams.find((item) => item.standing.key === `attachment:${attachment}`);
+					expect(stream?.standing.completeness).toBe("complete");
+					expect(stream?.events.some((event) => event.producer === `${producer}:${attachment}`)).toBe(true);
+				}
+			} finally {
+				await piSession.close();
+			}
+			expect(existsSync(piLock)).toBe(false);
+			await fx.adapter.close();
+			expect(existsSync(fx.lockPath)).toBe(true);
+		} finally {
+			try {
+				await fx.adapter.close();
+			} finally {
+				writer.close();
+				fakePi.remove();
+			}
+		}
+		expect(existsSync(fx.lockPath)).toBe(false);
+		expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(true);
+	});
+
+	it("refuses a borrowed writer to a different root or attachment without releasing it", async () => {
+		const fx = await createCheckedFixture();
+		for (const [root, attachment] of [
+			[makeTempDir(), fx.attachmentId],
+			[fx.root, "codex.other"],
+		]) {
+			const writer = attachEndoEventStoreWriterV0(root, attachment);
+			try {
+				await expect(fx.adapter.open(writer)).rejects.toThrow(/must match the adapter's store root and attachment/);
+				expect(existsSync(attachmentLockPath(root, attachment))).toBe(true);
+			} finally {
+				writer.close();
+			}
+		}
+	});
+
+	it.each(["legacy", "attachment"] as const)("resumes %s event sequencing with a borrowed writer", async (format) => {
+		const fx = await createCheckedFixture({ format });
+		const producer = `codex-app-server:${fx.attachmentId}`;
+		try {
+			await fx.adapter.open();
+		} finally {
+			await fx.adapter.close();
+		}
+		const writer = attachEndoEventStoreWriterV0(fx.root, fx.attachmentId);
+		const resumed = fx.createAdapter();
+		try {
+			const previous = writer.store.page().events.filter((event) => event.producer === producer);
+			expect(previous.length).toBeGreaterThan(0);
+			await resumed.open(writer);
+			await resumed.close();
+			const all = writer.store.page().events.filter((event) => event.producer === producer);
+			expect(all.slice(0, previous.length)).toEqual(previous);
+			const appended = all.slice(previous.length);
+			expect(appended.length).toBeGreaterThan(0);
+			expect(appended[0]?.sequence).toBeGreaterThan(previous.at(-1)!.sequence);
+		} finally {
+			try {
+				await resumed.close();
+			} finally {
+				writer.close();
+			}
+		}
+	});
+
+	it("enforces mutual exclusion between Pi and Codex, handles stale/malformed/non-PID locks, and releases cleanly", async () => {
+		const fx = await createCheckedFixture({ format: "legacy" });
 		// 1. Live lock held by Pi -> Codex open() MUST fail closed with EndoStoreLockedErrorV0.
 		const releasePiLock = acquireEndoEventStoreWriterLockV0(fx.root, "pi.default");
-		await expect(fx.adapter.open()).rejects.toThrow(EndoStoreLockedErrorV0);
-		releasePiLock();
+		try {
+			await expect(fx.adapter.open()).rejects.toThrow(EndoStoreLockedErrorV0);
+			await expect(fx.adapter.open()).rejects.toThrow(/endo store migrate/);
+		} finally {
+			releasePiLock();
+		}
 
 		// 2. Real PiAttachmentV0.openSession() vs real CodexDevelopAdapterV0.open() mutual exclusion in BOTH directions!
 		const fakePi = installFakePi("1.0.0");
@@ -1314,6 +1447,7 @@ describe("DEVELOP-CODEX-LIVE-001: cross-harness single-writer event-store exclus
 			await fx.adapter.open();
 			expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(true);
 			await expect(pi.openSession()).rejects.toThrow(PiStoreLockedErrorV0);
+			await expect(pi.openSession()).rejects.toThrow(/endo store migrate/);
 			expect(new PiStoreLockedErrorV0("/tmp/lock", "codex.test")).toBeInstanceOf(EndoStoreLockedErrorV0);
 			await fx.adapter.close();
 			expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(false);
@@ -1331,6 +1465,7 @@ describe("DEVELOP-CODEX-LIVE-001: cross-harness single-writer event-store exclus
 			const piSession = await pi.openSession();
 			try {
 				await expect(codexAdapter2.open()).rejects.toThrow(EndoStoreLockedErrorV0);
+				await expect(codexAdapter2.open()).rejects.toThrow(/endo store migrate/);
 			} finally {
 				await piSession.close();
 			}

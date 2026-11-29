@@ -34,7 +34,8 @@ import {
 	type EndoFrameLogRecoveryV0,
 	endoFrameLogRecoveryV0,
 } from "./log.ts";
-import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0, refuseEndoStoreBarrierV0 } from "./store-format.ts";
+import { acquireEndoNumberedLockV0 } from "./numbered-lock.ts";
+import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
 
 /**
  * The record kinds the registry holds, each with the schema versions it may carry. A log is append-only and may hold
@@ -68,6 +69,11 @@ export interface EndoHarnessRegistryV0 {
 	 * the registry is open read-only.
 	 */
 	append<K extends EndoHarnessRegistryKindV0>(kind: K, record: EndoHarnessRegistryRecordsV0[K]): void;
+	appendIfMissing<K extends EndoHarnessRegistryKindV0>(kind: K, record: EndoHarnessRegistryRecordsV0[K]): void;
+	entries(): {
+		kind: EndoHarnessRegistryKindV0;
+		record: EndoHarnessRegistryRecordsV0[EndoHarnessRegistryKindV0];
+	}[];
 	/** Every record of one kind, in append order. */
 	list<K extends EndoHarnessRegistryKindV0>(kind: K): EndoHarnessRegistryRecordsV0[K][];
 	/** The last record of one kind, or null. */
@@ -93,20 +99,68 @@ export function openEndoHarnessRegistryV0(
 ): EndoHarnessRegistryV0 {
 	const readOnly = options.readOnly === true;
 	const directory = endoHarnessRegistryDirectoryV0(root, attachment);
-	const assertHeld = () => {
-		const state = inspectEndoStoreBarrierV0(root);
-		refuseEndoStoreBarrierV0(root, state);
-		if (state.state === "initialising") throw new TypeError("store initialisation has not completed");
-		if (hasEndoStoreSentinelV0(state) && options.lock === undefined)
-			throw new TypeError("a live attachment lock is required before writing this registry");
+	const guard = () => {
+		prepareEndoEventStoreFormatV0(root, { onAbsent: "legacy" });
 		if (options.lock !== undefined) assertEndoAttachmentLockV0(root, attachment, options.lock);
 	};
+	let current = registrySnapshot(directory, attachment, readOnly, false);
+	if (!readOnly && current.recovery().truncated) {
+		guard();
+		current = rewriteRegistry(directory, attachment);
+	}
+	const append = <K extends EndoHarnessRegistryKindV0>(
+		kind: K,
+		record: EndoHarnessRegistryRecordsV0[K],
+		ifMissing: boolean,
+	) => {
+		if (readOnly) throw new TypeError("the harness registry is open read-only");
+		if (current.recovery().sealed)
+			throw new TypeError(
+				`the harness registry is sealed: frame ${current.recovery().corruptAt} failed verification`,
+			);
+		guard();
+		current = rewriteRegistry(directory, attachment, { kind, record, ifMissing });
+	};
+	return {
+		attachment,
+		append: (kind, record) => append(kind, record, false),
+		appendIfMissing: (kind, record) => append(kind, record, true),
+		entries: () => current.entries(),
+		list: (kind) => current.list(kind),
+		last: (kind) => current.last(kind),
+		has: (id) => current.has(id),
+		recovery: () => current.recovery(),
+	};
+}
+
+function rewriteRegistry(
+	directory: string,
+	attachment: string,
+	append?: {
+		kind: EndoHarnessRegistryKindV0;
+		record: EndoHarnessRegistryRecordsV0[EndoHarnessRegistryKindV0];
+		ifMissing: boolean;
+	},
+) {
+	mkdirSync(directory, { recursive: true });
+	const release = acquireEndoNumberedLockV0(directory, "records.lock", { waitMs: 1_000 });
+	if (typeof release !== "function") throw new TypeError(`harness registry lock ${release}: ${directory}`);
+	try {
+		const current = registrySnapshot(directory, attachment, false);
+		if (append !== undefined) current.append(append.kind, append.record, append.ifMissing);
+		return current;
+	} finally {
+		release();
+	}
+}
+
+function registrySnapshot(directory: string, attachment: string, readOnly: boolean, recover = !readOnly) {
 	const log = createEndoFrameLogV0(`${directory}/records.log`, { readOnly });
 	const read = log.read();
 	const { frames } = read;
 
 	const records: { kind: EndoHarnessRegistryKindV0; record: { id?: string } }[] = [];
-	const ids = new Set<string>();
+	const ids = new Map<string, Uint8Array>();
 
 	const admit = (kind: unknown, record: unknown): { kind: EndoHarnessRegistryKindV0; record: { id?: string } } => {
 		if (typeof kind !== "string" || !Object.hasOwn(VERSIONS_OF_KIND, kind)) {
@@ -120,8 +174,6 @@ export function openEndoHarnessRegistryV0(
 			throw new TypeError(`a ${read.schemaVersion} record is not a ${kind} record`);
 		const validated = read.value as { attachment?: string; id?: string };
 		if (validated.attachment !== attachment) throw new TypeError(`the ${kind} record names another attachment`);
-		if (validated.id !== undefined && ids.has(validated.id))
-			throw new TypeError(`duplicate record id ${validated.id}`);
 		return { kind: kind as EndoHarnessRegistryKindV0, record: validated };
 	};
 
@@ -137,45 +189,52 @@ export function openEndoHarnessRegistryV0(
 			throw new TypeError("a harness registry frame is not exactly { kind, record }; the registry cannot be opened");
 		const { kind, record } = parsed as { kind?: unknown; record?: unknown };
 		const entry = admit(kind, record);
+		if (entry.record.id !== undefined && ids.has(entry.record.id))
+			throw new TypeError(`duplicate record id ${entry.record.id}`);
 		records.push(entry);
-		if (entry.record.id !== undefined) ids.add(entry.record.id);
+		if (entry.record.id !== undefined) ids.set(entry.record.id, frame);
 	}
 
 	// Only now, with every remaining frame validated, is a torn tail cut.
-	let discarded = null;
-	if (read.truncated && !readOnly) {
-		assertHeld();
-		discarded = log.truncateTo(frames.length);
-	}
+	const discarded = read.truncated && recover ? log.truncateTo(frames.length) : null;
 	const recovery = endoFrameLogRecoveryV0(read, readOnly, discarded);
 
 	return {
 		attachment,
-		append(kind, record) {
+		append<K extends EndoHarnessRegistryKindV0>(
+			kind: K,
+			record: EndoHarnessRegistryRecordsV0[K],
+			ifMissing: boolean,
+		) {
 			if (readOnly) throw new TypeError("the harness registry is open read-only");
-			assertHeld();
 			if (recovery.sealed) {
 				throw new TypeError(`the harness registry is sealed: frame ${recovery.corruptAt} failed verification`);
 			}
 			const entry = admit(kind, record);
+			const text = canonicalEndoJsonV0(entry);
+			const bytes = Buffer.from(text, "utf8");
+			const existing = entry.record.id === undefined ? undefined : ids.get(entry.record.id);
+			if (existing !== undefined) {
+				if (ifMissing && bytes.equals(existing)) return;
+				throw new TypeError(`duplicate record id ${entry.record.id}`);
+			}
 			// Stored as a plain JSON copy: later changes to the caller's object never reach the registry.
-			const copy = JSON.parse(canonicalEndoJsonV0(entry.record)) as { id?: string };
-			mkdirSync(directory, { recursive: true });
-			log.append(new TextEncoder().encode(canonicalEndoJsonV0({ kind, record: copy })));
-			records.push({ kind, record: copy });
-			if (copy.id !== undefined) ids.add(copy.id);
+			log.append(bytes);
+			records.push(JSON.parse(text));
+			if (entry.record.id !== undefined) ids.set(entry.record.id, bytes);
 		},
-		list(kind) {
+		entries: (): ReturnType<EndoHarnessRegistryV0["entries"]> => JSON.parse(JSON.stringify(records)),
+		list<K extends EndoHarnessRegistryKindV0>(kind: K): EndoHarnessRegistryRecordsV0[K][] {
 			return records.filter((entry) => entry.kind === kind).map((entry) => JSON.parse(JSON.stringify(entry.record)));
 		},
-		last(kind) {
+		last<K extends EndoHarnessRegistryKindV0>(kind: K): EndoHarnessRegistryRecordsV0[K] | null {
 			for (let index = records.length - 1; index >= 0; index -= 1) {
 				const entry = records[index]!;
 				if (entry.kind === kind) return JSON.parse(JSON.stringify(entry.record));
 			}
 			return null;
 		},
-		has(id) {
+		has(id: string) {
 			return ids.has(id);
 		},
 		recovery() {

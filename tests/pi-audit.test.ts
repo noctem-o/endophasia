@@ -16,10 +16,10 @@ import {
 	piDependenciesV0,
 	piEvidenceV0,
 } from "../adapters/pi/evidence.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoConformanceClassificationV0 } from "../protocol/evaluation.ts";
 import type { EndoHarnessFingerprintV0 } from "../protocol/harness.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
-import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -31,7 +31,7 @@ function setup(scenario = "", extraEnv: Record<string, string> = {}) {
 	if (scenario !== "") install.setScenario(scenario);
 	const root = mkdtempSync(join(tmpdir(), "endo-pi-audit-"));
 	const cwd = mkdtempSync(join(tmpdir(), "endo-pi-audit-cwd-"));
-	const agentDir = join(root, "pi-agent");
+	const agentDir = join(cwd, "pi-agent");
 	mkdirSync(agentDir, { recursive: true });
 	cleanup.push(() => {
 		install.remove();
@@ -232,25 +232,40 @@ describe("Pi boundary: the runtime and its configuration", () => {
 		expect(statusOf(session.capabilityState, "control.thinking")).toBe("unverified");
 		await expect(session.setThinkingLevel("low")).rejects.toBeInstanceOf(PiCapabilityNotAdmittedErrorV0);
 		await session.close();
-		const store = openTestLegacyStoreV0(root);
-		const kinds = store.page({ limit: 10_000 }).events.map((event) => event.kind);
-		store.close();
+		const kinds = readEndoStoreEventsForAttachmentV0(root, "pi.default").map((event) => event.kind);
 		expect(kinds).toContain("harness.runtime-changed");
 		expect(pi.registry.last("notification")?.title).toBe("Pi runtime changed");
 	});
 
-	it("refuses a second concurrent writer on the same store root, and replaces a dead writer's lock", async () => {
-		const { attach, root } = setup();
-		const first = await attach().openSession();
-		await expect(attach().openSession()).rejects.toBeInstanceOf(PiStoreLockedErrorV0);
-		await first.close();
-		writeFileSync(
-			join(root, "events", "session-attachment.lock"),
-			JSON.stringify({ pid: 2_147_483_000, attachment: "pi.default", at: "2026-10-03T00:00:00.000Z" }),
-		);
-		const second = await attach().openSession();
-		await second.close();
-	});
+	it.each(["legacy", "e4"] as const)(
+		"%s refuses a concurrent writer in the same lock scope and replaces a dead writer's lock",
+		async (format) => {
+			const { attach, root } = setup();
+			if (format === "legacy") mkdirSync(join(root, "events"));
+			const first = await attach().openSession();
+			try {
+				await expect(attach().openSession()).rejects.toBeInstanceOf(PiStoreLockedErrorV0);
+				if (format === "legacy") {
+					await expect(attach({ attachment: "pi.other" }).openSession()).rejects.toBeInstanceOf(
+						PiStoreLockedErrorV0,
+					);
+				} else {
+					const other = await attach({ attachment: "pi.other" }).openSession();
+					await other.close();
+				}
+			} finally {
+				await first.close();
+			}
+			writeFileSync(
+				format === "legacy"
+					? join(root, "events", "session-attachment.lock")
+					: join(root, "events", "attachments", "pi.default", "attachment.lock"),
+				JSON.stringify({ pid: 2_147_483_000, attachment: "pi.default", at: "2026-10-03T00:00:00.000Z" }),
+			);
+			const second = await attach().openSession();
+			await second.close();
+		},
+	);
 
 	it("an extension dialog that blocks Pi does not hang the local checks or the session", async () => {
 		const { attach } = setup("dialog-on-start");

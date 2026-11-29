@@ -64,6 +64,7 @@ import {
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { writeExactSyncV0 } from "./log.ts";
 import { acquireEndoNumberedLockV0 } from "./numbered-lock.ts";
+import { prepareEndoEventStoreFormatV0 } from "./store-format-write.ts";
 
 export const ENDO_DEVELOP_DIRECTORY_V0 = "develop";
 const FILE = "tasks.json";
@@ -206,6 +207,7 @@ export class DevelopTasksStoreV0 {
 
 	/** Make the directory (owner-only) and prove it is a plain directory, not a link someone put there. */
 	#ensureDirectory(): boolean {
+		prepareEndoEventStoreFormatV0(dirname(this.#dir), { onAbsent: "legacy" });
 		try {
 			const existing = lstatSync(this.#dir, { throwIfNoEntry: false });
 			if (existing === undefined) {

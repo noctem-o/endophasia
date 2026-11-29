@@ -37,6 +37,7 @@ import { fingerprintPiRuntimeV0 } from "../adapters/pi/identity.ts";
 import { hashPiRuntimeContentV1, piRuntimeContentScopeV1 } from "../adapters/pi/runtime-content.ts";
 import { endoDoctorV0, renderEndoDoctorV0 } from "../cli/doctor.ts";
 import { harnessStatusCommand } from "../cli/harness.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import { projectEndoCockpitRuntimeIdentityV0 } from "../cockpit/projections/runtime-identity.ts";
 import { readEndoCockpitRegistryV0 } from "../cockpit/reader.ts";
 import {
@@ -54,7 +55,6 @@ import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { TEST_KEY } from "./cockpit-keyed.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
-import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -696,15 +696,16 @@ describe("history: v0 records stay what they were", () => {
 		expect(renderEndoDoctorV0(after)).not.toMatch(/as RECORDED for the earlier identity/);
 	});
 
-	it("names the identity basis in the events a session records", async () => {
+	it.each(["legacy", "e4"] as const)("names the identity basis in the events a %s session records", async (format) => {
 		const fake = install();
 		const root = scratch("endo-rc-store-");
+		if (format === "legacy") mkdirSync(join(root, "events"));
 		const pi = attach(fake, root);
 		const session = await pi.openSession();
 		await session.close();
-		const store = openTestLegacyStoreV0(root);
-		const attached = store.page({ limit: 1000 }).events.filter((event) => event.kind === "harness.attached");
-		store.close();
+		const attached = readEndoStoreEventsForAttachmentV0(root, "pi.default").filter(
+			(event) => event.kind === "harness.attached",
+		);
 		expect(attached.length).toBeGreaterThan(0);
 		expect(attached[0]?.payload).toMatchObject({ identityBasis: "runtime-content.v1" });
 	});

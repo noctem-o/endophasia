@@ -6,19 +6,23 @@
  * Pi release; tests/pi-real-runtime.test.ts does that, opt-in, against an installed Pi.
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PiAttachmentV0, PiCapabilityNotAdmittedErrorV0 } from "../adapters/pi/attachment.ts";
 import { PI_NOT_MANAGED_LINE } from "../adapters/pi/evidence.ts";
 import { piEntryEventIdV0 } from "../adapters/pi/mapping.ts";
+import { PiRpcClientV0 } from "../adapters/pi/rpc.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { validateEndoCapabilityStateV0, validateEndoSourceEntryRefV0 } from "../protocol/harness.ts";
 import { replayEndoEventRecordV0 } from "../runtime/contracts/event-replay.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { type FakePiInstall, fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
-import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -50,10 +54,7 @@ function attachment(install: FakePiInstall, root: string, cwd: string, extra: Re
 }
 
 function allEvents(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	const events = store.page({ limit: 10_000 }).events;
-	store.close();
-	return events;
+	return readEndoStoreEventsForAttachmentV0(root, "pi.default", { requireExclusiveRun: true });
 }
 
 function hashTree(directory: string): string {
@@ -314,8 +315,9 @@ describe("session attachment", () => {
 			await session.terminate();
 		}
 	});
-	async function ready(scenario = "") {
+	async function ready(scenario = "", format: "legacy" | "e4" = "e4") {
 		const { install, root, cwd } = setup("1.0.0", scenario);
+		if (format === "legacy") mkdirSync(join(root, "events"));
 		const pi = attachment(install, root, cwd);
 		await pi.checkLocal();
 		await pi.studyLive({ authorized: true, stepTimeoutMs: 20_000 });
@@ -338,46 +340,52 @@ describe("session attachment", () => {
 		}
 	});
 
-	it("records a prompted run: lifecycle events, entries with opaque source refs, and no payload text", async () => {
-		const { root, pi } = await ready();
-		const session = await pi.openSession();
-		expect(await session.prompt("hello there")).toBe("started");
-		expect(await session.waitForSettled(10_000)).toBe(true);
-		const piSessionId = session.piSessionId!;
-		await session.close();
-		const events = allEvents(root);
-		const kinds = events.map((event) => event.kind);
-		expect(kinds).toContain("harness.attached");
-		for (const kind of [
-			"agent.run-started",
-			"agent.turn-started",
-			"message.completed",
-			"agent.run-ended",
-			"agent.settled",
-		])
-			expect(kinds).toContain(kind);
-		const entries = events.filter((event) => event.kind === "session.entry-observed");
-		expect(entries.length).toBeGreaterThanOrEqual(3);
-		for (const event of entries) {
-			const source = (event.payload as { source: unknown }).source;
-			expect(validateEndoSourceEntryRefV0(source)).not.toBeNull();
-			const { entryId } = source as { entryId: string };
-			expect(event.id).toBe(piEntryEventIdV0(piSessionId, entryId));
-			expect(event.coordinates).toEqual({ sessionId: `endo.session.pi.${piSessionId}` });
-		}
-		// Endophasia's sequence is its own: monotonic per producer, unrelated to Pi's entry ids.
-		const sequences = events
-			.filter((event) => event.producer === "pi-rpc-adapter:pi.default")
-			.map((event) => event.sequence);
-		expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
-		expect(new Set(sequences).size).toBe(sequences.length);
-		// No message text, prompt text or tool output is stored anywhere.
-		const serialized = JSON.stringify(events);
-		expect(serialized).not.toContain("hello there");
-		expect(serialized).not.toContain("fake reply");
-		// No run id is invented.
-		expect(events.every((event) => event.coordinates.runId === undefined)).toBe(true);
-	});
+	it.each(["legacy", "e4"] as const)(
+		"records a prompted run in %s: lifecycle events, opaque entry refs and no payload text",
+		async (format) => {
+			const { root, pi } = await ready("", format);
+			const session = await pi.openSession();
+			expect(await session.prompt("hello there")).toBe("started");
+			expect(await session.waitForSettled(10_000)).toBe(true);
+			const piSessionId = session.piSessionId!;
+			await session.close();
+			const events = allEvents(root);
+			const kinds = events.map((event) => event.kind);
+			expect(kinds).toContain("harness.attached");
+			for (const kind of [
+				"agent.run-started",
+				"agent.turn-started",
+				"message.completed",
+				"agent.run-ended",
+				"agent.settled",
+			])
+				expect(kinds).toContain(kind);
+			const entries = events.filter((event) => event.kind === "session.entry-observed");
+			expect(entries.length).toBeGreaterThanOrEqual(3);
+			for (const event of entries) {
+				const source = (event.payload as { source: unknown }).source;
+				expect(validateEndoSourceEntryRefV0(source)).not.toBeNull();
+				const { entryId } = source as { entryId: string };
+				expect(event.id).toBe(piEntryEventIdV0(piSessionId, entryId));
+				expect(event.coordinates).toEqual({ sessionId: `endo.session.pi.${piSessionId}` });
+			}
+			// Endophasia's sequence is its own: monotonic per producer, unrelated to Pi's entry ids.
+			const sequences = events
+				.filter((event) => event.producer === "pi-rpc-adapter:pi.default")
+				.map((event) => event.sequence);
+			expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+			expect(new Set(sequences).size).toBe(sequences.length);
+			// The canonical evidence does not contain the private text, including on disk.
+			const serialized = JSON.stringify(events);
+			expect(serialized).not.toContain("hello there");
+			expect(serialized).not.toContain("fake reply");
+			const bytes = readEventLogBytesV0(root);
+			expect(bytes.includes(Buffer.from("hello there"))).toBe(false);
+			expect(bytes.includes(Buffer.from("fake reply"))).toBe(false);
+			// No run id is invented.
+			expect(events.every((event) => event.coordinates.runId === undefined)).toBe(true);
+		},
+	);
 
 	it("recovers from a crashed Pi: records the exit, reconnects, catches up from the opaque cursor without duplicates", async () => {
 		const { root, pi } = await ready();
@@ -420,6 +428,99 @@ describe("session attachment", () => {
 		expect(new Set(entries.map((event) => event.id)).size).toBe(entries.length);
 	});
 
+	it("C23: resumes a migrated legacy Pi session from legacy then its own stream, ignoring sibling cursors", async () => {
+		const { install, root, cwd } = setup();
+		mkdirSync(join(root, "events"));
+		const pi = attachment(install, root, cwd);
+		const legacy = await pi.openSession();
+		try {
+			await legacy.prompt("commit the original cursor");
+			expect(await legacy.waitForSettled(10_000)).toBe(true);
+		} finally {
+			await legacy.close();
+		}
+		const { sessionId, sessionDir } = pi.sessionConfig();
+		expect(legacy.piSessionId).toBe(sessionId);
+		const legacyLog = join(root, "events", "events.log");
+		const legacyBytes = readFileSync(legacyLog);
+		const legacyEvents = allEvents(root);
+		const producer = "pi-rpc-adapter:pi.default";
+		expect(legacyEvents.some((event) => event.kind === "session.entry-observed")).toBe(true);
+		const lastLegacyFact = legacyEvents.findLast((event) => event.producer === producer)!;
+		expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
+
+		// Give the sibling a separate archive with the same opaque session id. Its cursor is foreign to Pi's own archive.
+		const siblingDir = join(root, "harness", "pi.zz");
+		mkdirSync(siblingDir);
+		writeFileSync(
+			join(siblingDir, "pi-session.json"),
+			JSON.stringify({ sessionId, sessionDir: join(root, "pi-sessions", "pi.zz") }),
+		);
+		const sibling = await attachment(install, root, cwd, { attachment: "pi.zz" }).openSession();
+		try {
+			expect(sibling.piSessionId).toBe(sessionId);
+			await sibling.prompt("a different archive");
+			expect(await sibling.waitForSettled(10_000)).toBe(true);
+		} finally {
+			await sibling.close();
+		}
+
+		async function addUnobservedEntry(level: "high" | "low") {
+			const rpc = new PiRpcClientV0({
+				executable: install.bin,
+				cwd,
+				env: fakePiEnv(),
+				session: { kind: "persistent", sessionId, sessionDir },
+			});
+			try {
+				const before = (await rpc.getEntries()).leafId!;
+				await rpc.setThinkingLevel(level);
+				const { entries } = await rpc.getEntries(before);
+				expect(entries).toHaveLength(1);
+				return piEntryEventIdV0(sessionId, entries[0]!.id);
+			} finally {
+				await rpc.close();
+			}
+		}
+
+		for (const level of ["high", "low"] as const) {
+			const entryId = await addUnobservedEntry(level);
+			const resumed = await attachment(install, root, cwd).openSession();
+			try {
+				expect(resumed.piSessionId).toBe(sessionId);
+				expect(resumed.counters.duplicatesSkipped).toBe(0);
+				expect(resumed.counters.lifecycleRepaired).toBe(0);
+				const own = resumed.store.page({ limit: 10_000 }).events;
+				expect(own.findLast((event) => event.kind === "session.entry-observed")?.id).toBe(entryId);
+				expect(own.findLast((event) => event.kind === "harness.catch-up")?.payload).toEqual({
+					mode: "since",
+					piSessionId: sessionId,
+					received: 1,
+					added: 1,
+				});
+			} finally {
+				await resumed.close();
+			}
+		}
+
+		expect(readFileSync(legacyLog)).toEqual(legacyBytes);
+		const read = readEndoEventStoreV0(root);
+		if (!read.evidence) throw new Error(read.reason);
+		expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
+		expect(read.aggregate).toBe("complete");
+		expect(read.findings).toEqual([]);
+		expect(new Set(read.streams.map(({ standing }) => standing.key))).toEqual(
+			new Set(["legacy", "attachment:pi.default", "attachment:pi.zz"]),
+		);
+		const ids = read.streams.flatMap(({ events }) => events.map(({ id }) => id));
+		expect(new Set(ids).size).toBe(ids.length);
+		const own = read.streams.find(({ standing }) => standing.key === "attachment:pi.default")!.events;
+		expect(own.filter((event) => event.kind === "session.entry-observed")).toHaveLength(2);
+		expect(own.find((event) => event.kind === "lifecycle.session-resumed")).toBeDefined();
+		const firstOwnFact = own.find((event) => event.producer === producer)!;
+		expect(firstOwnFact.sequence).toBe(lastLegacyFact.sequence + 1);
+	});
+
 	it("records malformed records and unknown events as faults, never as observations", async () => {
 		const { root, pi } = await ready("garbage,fragment");
 		const session = await pi.openSession();
@@ -455,16 +556,20 @@ describe("session attachment", () => {
 		);
 	});
 
-	it("replays the recorded stream deterministically", async () => {
-		const { root, pi } = await ready();
+	it.each(["legacy", "e4"] as const)("replays the %s recorded stream deterministically", async (format) => {
+		const { root, pi } = await ready("", format);
 		const session = await pi.openSession();
 		await session.prompt("hello");
 		await session.waitForSettled(10_000);
 		await session.close();
-		const store = openTestLegacyStoreV0(root);
+		const stream =
+			format === "legacy"
+				? ({ kind: "legacy" } as const)
+				: ({ kind: "attachment", attachmentId: "pi.default" } as const);
+		const store = openEndoEventStreamReadOnlyV0(root, stream);
 		const record = store.record("endo.evidence.pi-session-record");
 		store.close();
-		const reopened = openTestLegacyStoreV0(root);
+		const reopened = openEndoEventStreamReadOnlyV0(root, stream);
 		const again = reopened.record("endo.evidence.pi-session-record");
 		reopened.close();
 		expect(again.digest).toBe(record.digest);

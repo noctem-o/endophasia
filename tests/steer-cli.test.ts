@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -36,7 +36,7 @@ const steer = (args: string[]) => {
 };
 
 function events(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 	const all: EndoEventV0[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });
@@ -79,13 +79,13 @@ describe("endo harness attach --control and endo steer, as processes (fake Pi)",
 		});
 		const exited = new Promise<number | null>((done) => child.on("exit", (code) => done(code)));
 
-		const socket = join(root, "control", "endpoint.sock");
+		const socket = join(root, "control", "pi.default", "endpoint.sock");
 		const deadline = Date.now() + 30_000;
 		while (!existsSync(socket) && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
 		expect(existsSync(socket)).toBe(true);
 
 		// status offers the operations, each admitted or UNAVAILABLE with a reason.
-		const first = steer(["status", root]);
+		const first = steer(["status", root, "--attachment", "pi.default"]);
 		expect(first.status).toBe(0);
 		expect((first.reply!.result as { operations: Record<string, { status: string }> }).operations).toMatchObject({
 			steer: { status: "admitted" },

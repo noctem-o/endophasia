@@ -30,7 +30,17 @@ import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../../runtime/contracts
 import { EndoAsyncDurableQueueV0 } from "../../storage/async-append.ts";
 import { createEndoBlobStoreV0, type EndoBlobStoreV0 } from "../../storage/blob-store.ts";
 import { createEndoDurableEventStoreV0, type EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
-import { acquireEndoLegacyWriterLockV0, type EndoLegacyWriterLockV0 } from "../../storage/writer-lock.ts";
+import {
+	assertEndoLegacyStoreWritableV0,
+	inspectEndoStoreBarrierV0,
+	refuseEndoStoreBarrierV0,
+} from "../../storage/store-format.ts";
+import { prepareEndoEventStoreFormatV0 } from "../../storage/store-format-write.ts";
+import {
+	acquireEndoLegacyWriterLockV0,
+	acquireEndoWriterLockHandleV0,
+	EndoStoreLockedErrorV0,
+} from "../../storage/writer-lock.ts";
 
 /** The directory under a store root that holds the capture log. */
 export const ENDO_CAPTURE_DIRECTORY_V0 = "capture";
@@ -55,6 +65,24 @@ export function endoCaptureRootV0(storeRoot: string): string {
 	return join(storeRoot, ENDO_CAPTURE_DIRECTORY_V0);
 }
 
+/** The store-root-wide capture writer lock: one capture-bearing run per root in E4. */
+export function endoCaptureLockPathV0(storeRoot: string): string {
+	return join(endoCaptureRootV0(storeRoot), "capture.lock");
+}
+
+export function acquireEndoCaptureLockV0(storeRoot: string, producer: string) {
+	try {
+		return acquireEndoWriterLockHandleV0(storeRoot, producer, { lockPath: endoCaptureLockPathV0(storeRoot) });
+	} catch (error) {
+		if (!(error instanceof EndoStoreLockedErrorV0)) throw error;
+		throw new EndoStoreLockedErrorV0(
+			error.path,
+			error.holder,
+			`E4 supports one capture-bearing run per store root; concurrent sessions without capture are unaffected. Use a separate store root for a second recorded run.${error.recoveryHint === null ? "" : ` ${error.recoveryHint}`}`,
+		);
+	}
+}
+
 export class EndoCaptureLogV0 {
 	readonly root: string;
 	readonly key: EndoDigestKeyV0;
@@ -65,8 +93,11 @@ export class EndoCaptureLogV0 {
 	#sequence: number;
 	#next = 0;
 	#closed = false;
-	readonly #lock: EndoLegacyWriterLockV0;
+	readonly #legacyLock: ReturnType<typeof acquireEndoLegacyWriterLockV0>;
 	readonly #queue: EndoAsyncDurableQueueV0 | null;
+	readonly #lock: ReturnType<typeof acquireEndoCaptureLockV0>;
+	readonly #storeRoot: string;
+	#closePromise: Promise<void> | null = null;
 
 	/**
 	 * Open (or create) the capture log of `storeRoot`.
@@ -83,23 +114,43 @@ export class EndoCaptureLogV0 {
 		storeRoot: string,
 		key: EndoDigestKeyV0,
 		role: string,
-		options: { async?: boolean; queue?: EndoAsyncDurableQueueV0 } = {},
+		options: {
+			async?: boolean;
+			queue?: EndoAsyncDurableQueueV0;
+			/** What to do when the store root is absent. Capture-only roots keep their legacy shape by default. */
+			onAbsent?: "initialise" | "legacy" | "refuse";
+		} = {},
 	) {
+		prepareEndoEventStoreFormatV0(storeRoot, { onAbsent: options.onAbsent ?? "legacy" });
+		this.#storeRoot = storeRoot;
 		this.root = endoCaptureRootV0(storeRoot);
 		this.key = key;
 		this.producer = `capture:${role}`;
-		this.#lock = acquireEndoLegacyWriterLockV0(this.root, this.producer);
+		this.#lock = acquireEndoCaptureLockV0(storeRoot, this.producer);
+		let legacyLock: ReturnType<typeof acquireEndoLegacyWriterLockV0> | undefined;
 		try {
-			this.events = createEndoDurableEventStoreV0(this.root, { writerLock: this.#lock });
+			legacyLock = acquireEndoLegacyWriterLockV0(this.root, this.producer);
+			this.#legacyLock = legacyLock;
+			this.events = createEndoDurableEventStoreV0(this.root, { writerLock: legacyLock });
 			this.blobs = createEndoBlobStoreV0(this.root, key);
 			this.#sequence = this.events.length;
 			this.#queue = options.queue ?? (options.async === true ? new EndoAsyncDurableQueueV0() : null);
 			this.#markInterrupted();
 		} catch (error) {
+			legacyLock?.release();
 			this.#lock.release();
 			throw error;
 		}
 	}
+
+	#assertWritable = (): void => {
+		const state = inspectEndoStoreBarrierV0(this.#storeRoot);
+		refuseEndoStoreBarrierV0(this.#storeRoot, state);
+		if (state.state === "initialising") throw new TypeError("capture cannot write while its store is initialising");
+		this.#lock.assertHeld();
+		this.#legacyLock.assertHeld();
+		assertEndoLegacyStoreWritableV0(this.root);
+	};
 
 	#markInterrupted(): void {
 		if (this.events.length === 0) return;
@@ -135,11 +186,13 @@ export class EndoCaptureLogV0 {
 
 	/** Store bytes in the blob store; returns the reference an event carries. */
 	keep(bytes: Uint8Array): EndoCapturedBytesRefV0 {
+		if (this.#closed) throw new TypeError("capture recording is closed");
 		if (this.#queue !== null) {
 			const digest = this.key.digestBytes(bytes);
-			this.#queue.writeFileOnce(join(this.root, "blobs", this.key.keyId, digest.value), bytes);
+			this.#queue.writeFileOnce(join(this.root, "blobs", this.key.keyId, digest.value), bytes, this.#assertWritable);
 			return { digest, bytes: bytes.length };
 		}
+		this.#assertWritable();
 		const stored = this.blobs.put(bytes);
 		return { digest: stored.digest, bytes: stored.bytes };
 	}
@@ -180,21 +233,41 @@ export class EndoCaptureLogV0 {
 			this.#queue.appendFrame(
 				join(this.root, "events", "events.log"),
 				new TextEncoder().encode(canonicalEndoJsonV0(event)),
+				this.#assertWritable,
 			);
 			return event;
 		}
+		this.#assertWritable();
 		return this.events.ingest(event);
 	}
 
-	/** Stop recording. An asynchronous log's queued writes still complete: await flush() first to know they did. */
-	close(): void {
-		if (this.#closed) return;
+	/**
+	 * Stop recording. The event store closes immediately; the returned promise resolves after queued writes drain and
+	 * the store-wide capture lock is released. Await it before starting another capture on the same root.
+	 */
+	close(): Promise<void> {
+		if (this.#closePromise !== null) return this.#closePromise;
 		this.#closed = true;
+		const release = () => {
+			try {
+				this.#legacyLock.release();
+			} finally {
+				this.#lock.release();
+			}
+		};
 		try {
 			this.events.close();
-		} finally {
-			this.#lock.release();
+		} catch (error) {
+			release();
+			throw error;
 		}
+		if (this.#queue === null) {
+			release();
+			this.#closePromise = Promise.resolve();
+		} else {
+			this.#closePromise = this.#queue.idle().finally(release);
+		}
+		return this.#closePromise;
 	}
 }
 

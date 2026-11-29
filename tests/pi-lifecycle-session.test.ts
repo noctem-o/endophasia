@@ -3,12 +3,24 @@
 // 1.0.0's documented records; nothing here shows what a real Pi or model does (see pi-lifecycle-fixtures.test.ts for
 // the real-fixture check, which stays skipped until a maintainer records one).
 
-import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import {
+	appendFileSync,
+	closeSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PI_RUNTIME_TEXT_DIRECTORY_V0, PiAttachmentV0, PiSessionAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { harnessOverviewCommand } from "../cli/harness.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import type { EndoSessionOverviewV0 } from "../protocol/session-overview.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
@@ -19,6 +31,9 @@ import {
 	recordPiLifecycleFixturesV0,
 } from "../scripts/record-lifecycle-fixture.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { recoverEndoAttachmentTailV0 } from "../storage/store-format-write.ts";
 import { type FakePiInstall, fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { recordFakeLifecycleFixtures } from "./fixtures/pi-lifecycle/record-fake.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
@@ -36,10 +51,12 @@ function temp(prefix: string): string {
 	return dir;
 }
 
-function setup() {
+function setup(format: "legacy" | "e4" = "e4") {
 	const install = installFakePi("1.0.0");
 	cleanup.push(() => install.remove());
-	return { install, root: temp("endo-lifecycle-root-"), cwd: temp("endo-lifecycle-cwd-") };
+	const root = temp("endo-lifecycle-root-");
+	if (format === "legacy") mkdirSync(join(root, "events"));
+	return { install, root, cwd: temp("endo-lifecycle-cwd-") };
 }
 
 const ENV = fakePiEnv({ FAKE_PI_STEP_MS: "15" });
@@ -49,8 +66,8 @@ function attachment(install: FakePiInstall, root: string, cwd: string) {
 }
 
 /** Local checks and the (authorized) live study, so STOP is admitted; then the scenario for the session itself. */
-async function ready(scenario = "") {
-	const { install, root, cwd } = setup();
+async function ready(scenario = "", format: "legacy" | "e4" = "e4") {
+	const { install, root, cwd } = setup(format);
 	const pi = attachment(install, root, cwd);
 	await pi.checkLocal();
 	await pi.studyLive({ authorized: true, stepTimeoutMs: 20_000 });
@@ -59,10 +76,7 @@ async function ready(scenario = "") {
 }
 
 function events(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	const all = store.page({ limit: 10_000 }).events;
-	store.close();
-	return all;
+	return readEndoStoreEventsForAttachmentV0(root, "pi.default", { requireExclusiveRun: true });
 }
 
 function overviewOf(root: string): EndoSessionOverviewV0 {
@@ -85,36 +99,39 @@ async function runPrompt(session: PiSessionAttachmentV0, text: string): Promise<
 }
 
 describe("runtime-reported outcomes", () => {
-	it("a failed run records Pi's errorMessage as the cause by digest; the text stays outside canonical evidence", async () => {
-		const { root, pi } = await ready("fail-run");
-		const session = await pi.openSession();
-		await runPrompt(session, "hello");
-		await session.close();
-		const text = "fake provider: 529 overloaded";
-		const digest = sha256HexV0(text);
-		expect(overviewOf(root).lastRun).toMatchObject({
-			outcome: "failed",
-			cause: {
-				source: "assistant-message",
-				stopReason: { status: "reported", value: "error" },
-				message: {
-					status: "reported",
-					value: {
-						source: "assistant-message.errorMessage",
-						sha256: digest,
-						bytes: text.length,
-						truncated: false,
-						classification: "overloaded",
+	it.each(["legacy", "e4"] as const)(
+		"%s records a failed run's errorMessage by digest; the text stays outside canonical evidence",
+		async (format) => {
+			const { root, pi } = await ready("fail-run", format);
+			const session = await pi.openSession();
+			await runPrompt(session, "hello");
+			await session.close();
+			const text = "fake provider: 529 overloaded";
+			const digest = sha256HexV0(text);
+			expect(overviewOf(root).lastRun).toMatchObject({
+				outcome: "failed",
+				cause: {
+					source: "assistant-message",
+					stopReason: { status: "reported", value: "error" },
+					message: {
+						status: "reported",
+						value: {
+							source: "assistant-message.errorMessage",
+							sha256: digest,
+							bytes: text.length,
+							truncated: false,
+							classification: "overloaded",
+						},
 					},
 				},
-			},
-		});
-		// The event log, and every record digest built from it, holds no byte of the text.
-		expect(readEventLogBytesV0(root).includes(Buffer.from("529 overloaded"))).toBe(false);
-		// The text is kept beside the store, content-addressed by the digest the event carries.
-		expect(readFileSync(join(root, PI_RUNTIME_TEXT_DIRECTORY_V0, "artifacts", digest), "utf8")).toBe(text);
-		expect(session.counters.runtimeTextsNotKept).toBe(0);
-	});
+			});
+			// The event log, and every record digest built from it, holds no byte of the text.
+			expect(readEventLogBytesV0(root).includes(Buffer.from("529 overloaded"))).toBe(false);
+			// The text is kept beside the store, content-addressed by the digest the event carries.
+			expect(readFileSync(join(root, PI_RUNTIME_TEXT_DIRECTORY_V0, "artifacts", digest), "utf8")).toBe(text);
+			expect(session.counters.runtimeTextsNotKept).toBe(0);
+		},
+	);
 
 	it("a retry loop that gives up records auto_retry_end's finalError as the cause", async () => {
 		const { root, pi } = await ready("retry-fail");
@@ -224,7 +241,7 @@ describe("crashes", () => {
 	});
 
 	it("Endophasia killed mid-turn, then a torn tail: reopening records the interruption with what was recovered, resumes, and catch-up stays deduplicated", async () => {
-		const { install, root, cwd } = setup();
+		const { install, root, cwd } = setup("legacy");
 		const scratch = { directory: temp("endo-lifecycle-scratch-"), env: ENV, cwd };
 		const options: PiLifecycleRecorderOptionsV0 = {
 			pi: install.bin,
@@ -247,7 +264,9 @@ describe("crashes", () => {
 		const fd = openSync(log, "a");
 		writeSync(fd, torn);
 		closeSync(fd);
-		const before = events(root).length;
+		const read = createEndoDurableEventStoreV0(root, { readOnly: true });
+		const before = read.page({ limit: 10_000 }).events.length;
+		read.close();
 
 		const pi = new PiAttachmentV0({
 			root,
@@ -287,6 +306,36 @@ describe("crashes", () => {
 		expect(overview.lastRun?.outcome).toBe("completed");
 	}, 60_000);
 
+	it("E4 refuses to cut a torn Pi stream on attach and retains uncertainty after explicit recovery", async () => {
+		const { install, root, cwd } = setup();
+		const pi = attachment(install, root, cwd);
+		const session = await pi.openSession();
+		await session.close();
+		const log = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.default" });
+		const intact = readFileSync(log);
+		const torn = Buffer.from([0, 0, 1, 0, 9, 9, 9]);
+		appendFileSync(log, torn);
+
+		await expect(attachment(install, root, cwd).openSession()).rejects.toThrow(/ordinary attach does not cut it/);
+		expect(readFileSync(log)).toEqual(Buffer.concat([intact, torn]));
+		expect(recoverEndoAttachmentTailV0(root, "pi.default")).toMatchObject({
+			truncated: true,
+			recovered: true,
+			discarded: { bytes: torn.length },
+		});
+		expect(readFileSync(log)).toEqual(intact);
+
+		const reopened = await attachment(install, root, cwd).openSession();
+		await reopened.close();
+		const read = readEndoEventStoreV0(root);
+		if (!read.evidence) throw new Error(read.reason);
+		expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
+		expect(read.streams.find(({ standing }) => standing.key === "attachment:pi.default")?.standing).toMatchObject({
+			completeness: "incomplete-uncertain",
+			findings: expect.arrayContaining([expect.objectContaining({ code: "discarded-bytes-beside-stream" })]),
+		});
+	});
+
 	it("lifecycle events a crash kept from being stored are re-derived on open, identically", async () => {
 		const fixture = readFileSync(
 			new URL("./fixtures/pi-lifecycle/fake-pi-1.0.0/killed-and-resumed.events.jsonl", import.meta.url),
@@ -295,7 +344,7 @@ describe("crashes", () => {
 			.split("\n")
 			.filter(Boolean)
 			.map((line) => JSON.parse(line) as EndoEventV0);
-		const { install, root, cwd } = setup();
+		const { install, root, cwd } = setup("legacy");
 		// The store holds every recorded fact but none of the lifecycle events derived from them.
 		const store = openTestLegacyStoreV0(root);
 		for (const event of fixture.filter((candidate) => candidate.source === "runtime-fact")) store.ingest(event);
@@ -361,21 +410,23 @@ describe("the recorder and the overview command", () => {
 		expect(readdirSync(out)).toEqual([]);
 	});
 
-	it("endo harness overview prints the reduced overview and leaves the store byte-identical", async () => {
-		const { root, pi } = await ready();
-		const session = await pi.openSession();
-		await runPrompt(session, "hello");
-		await session.close();
-		const log = join(root, "events", "events.log");
-		const before = readFileSync(log);
-		const printed: string[] = [];
-		vi.spyOn(console, "log").mockImplementation((value: unknown) => {
-			printed.push(String(value));
-		});
-		await harnessOverviewCommand([root]);
-		const output = JSON.parse(printed[0]!) as { overview: EndoSessionOverviewV0 };
-		expect(canonicalEndoJsonV0(output.overview)).toBe(canonicalEndoJsonV0(overviewOf(root)));
-		expect(output.overview.lastRun?.outcome).toBe("completed");
-		expect(readFileSync(log)).toEqual(before);
-	});
+	it.each(["legacy", "e4"] as const)(
+		"endo harness overview prints the reduced overview and leaves the %s event bytes identical",
+		async (format) => {
+			const { root, pi } = await ready("", format);
+			const session = await pi.openSession();
+			await runPrompt(session, "hello");
+			await session.close();
+			const before = readEventLogBytesV0(root);
+			const printed: string[] = [];
+			vi.spyOn(console, "log").mockImplementation((value: unknown) => {
+				printed.push(String(value));
+			});
+			await harnessOverviewCommand([root]);
+			const output = JSON.parse(printed[0]!) as { overview: EndoSessionOverviewV0 };
+			expect(canonicalEndoJsonV0(output.overview)).toBe(canonicalEndoJsonV0(overviewOf(root)));
+			expect(output.overview.lastRun?.outcome).toBe("completed");
+			expect(readEventLogBytesV0(root)).toEqual(before);
+		},
+	);
 });

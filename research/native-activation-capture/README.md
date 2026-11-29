@@ -38,6 +38,8 @@ An acquisition directory contains:
 
 The contract supports only Q8_0 and Q4_K S/M files for the pinned `llama` and `inkling2_loop` graphs. `l_out` has an explicit physical layer and, for Inkling core layers, an explicit zero-based pass. `result_norm` is model-global with null layer/pass. Accept only supported materialized 2-D rows in CPU or CUDA storage; no arbitrary names, tensor views, non-contiguous layouts, weights, attention axes, expert IDs or derivatives. Duplicates or missing sites are unavailable, never silently substituted. Row identity uses the provided batch tokens and positions, not the count of callbacks.
 
+New manifests record `execution.schedule`: requested/effective context, batch/ubatch, the prefill call's grouped rows and the explicitly separate decode calls. Validation checks the schedule ID and every boundary against the executed plan. Each native coordinate exposes that ID and its zero-based schedule step. Compare validated manifests with `compareNativeSchedules` before comparing tensors; it flags mismatches without comparing token IDs or implying model compatibility. For earlier v0 manifests it can derive the same ID from the original plan and effective execution settings. An Observe v0 projection is a single-artifact view and does not carry this comparison contract; use the native pair for analysis.
+
 Hard ceilings are 64 total tokens, 32 selectors, 512 requested rows, 8,192 channels per row, 16 MiB capture payload, 32 MiB logits, four threads and 256 context slots. Requested byte and row caps can be lower. A plan whose row count already exceeds its cap is refused before inference; a byte budget hit can produce a partial artifact and exit 3. Use a 100–300,000 ms trial deadline. The Linux process address-space limit is 4 GiB on CPU; CPU GGUF size is bounded to 2 GiB, CUDA GGUF size to 18 GiB. CUDA requires one visible discrete GPU, no unified-memory override and at least 6 GiB available host memory.
 
 CUDA sizing starts only when the free-memory query can accommodate a 512 MiB driver bootstrap allowance plus the caller's margin (default 256 MiB, accepted 128–8192). This is not an estimate of model memory. For the actual decision the pinned engine simulates model/KV/compute allocation for the requested context and batch using the same `no_alloc` memory breakdown used by its fit helper. Admission requires `max(GGUF tensor table bytes, simulated device weight bytes) + simulated device context + simulated device compute + 128 MiB graph/library reserve + driver free-memory delta <= NVML free bytes - margin`. The delta is the drop from the pre-launch NVML number to the minimum of it and the before/after sizing CUDA free-memory queries. It includes runtime initialization, rounding and any intervening shared load, not solely measured context consumption. The 128 MiB reserve is policy, not a graph-memory measurement. Once the real context is allocated, the native runner rechecks free memory against the remaining graph reserve and margin before inference. These are conservative admission checks, not a hard allocator cap or VRAM reservation.
@@ -114,7 +116,7 @@ For physical layer 6, verify that passes 0, 1 and 2 map to visits 6, 18 and 30, 
 node --input-type=module - "$WORK" <<'JS'
 import { readFileSync } from "node:fs";
 import { readNativeCapture, readNativeVector } from "./adapters/observe-representation/native-capture.ts";
-import { nativeCoordinate } from "./protocol/native-activation-capture.ts";
+import { compareNativeSchedules, nativeCoordinate } from "./protocol/native-activation-capture.ts";
 import { compareVectors } from "./research/native-activation-capture/calibrate.ts";
 const runs = [1, 2, 3].map((i) => {
   const summary = JSON.parse(readFileSync(`${process.argv[2]}/inkling-run-${i}.json`, "utf8"));
@@ -123,8 +125,9 @@ const runs = [1, 2, 3].map((i) => {
   return capture;
 });
 const [ref, ...repeats] = runs;
-const identity = (m) => JSON.stringify([m.plan, m.model, m.engine, m.execution]);
-if (repeats.some((r) => identity(r.manifest) !== identity(ref.manifest))) throw Error("Run identity changed");
+const identity = (m) => JSON.stringify([m.plan, m.model, m.engine, m.execution.kernelRelease]);
+if (repeats.some((r) => identity(r.manifest) !== identity(ref.manifest) ||
+    !compareNativeSchedules(ref.manifest, r.manifest).match)) throw Error("Run or schedule identity changed");
 const row = (capture, i) => {
   const obs = capture.manifest.observations[i];
   if (!obs || obs.basis !== "OBSERVED") throw Error("Witness row unavailable");

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readNativeVector, sha256 } from "../../adapters/observe-representation/native-capture.ts";
-import type { NativePlan } from "../../protocol/native-activation-capture.ts";
+import { compareNativeSchedules, type NativePlan } from "../../protocol/native-activation-capture.ts";
 import { runTrial, type TrialInputs } from "./runner.ts";
 
 export const CHECKPOINT_SHA256 = "2eda49203f2f044f3dddf29a7dd7cc861ef5a0340f518a19613d73ba6d9c06b6";
@@ -92,6 +92,8 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 	const config = { ...inputs, expectedSha256: CHECKPOINT_SHA256 };
 	const trials: Record<Condition, Trial[]> = { A: [], B: [], C: [], D: [] };
 	const comparisons: Record<string, ReturnType<typeof compareVectors>[]> = {};
+	let matchedLogitsBitwise = true;
+	let publicEmbeddingsBitwise: boolean | null = true;
 	const compare = (label: string, a: readonly number[], b: readonly number[], ranked: boolean) => {
 		comparisons[label] ??= [];
 		const metric = compareVectors(a, b, ranked);
@@ -99,8 +101,10 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 		return metric;
 	};
 	const logits = (label: string, a: Trial, b: Trial) => {
+		if (a.identity.scheduleId !== b.identity.scheduleId) throw new TypeError("Logit schedules differ");
 		const width = a.identity.vocab;
 		if (b.identity.vocab !== width || b.logits.length !== a.logits.length) throw new TypeError("Logit shape changed");
+		matchedLogitsBitwise &&= a.logits.equals(b.logits);
 		for (let row = 0; row < a.logits.length / (4 * width); row++) {
 			compare(label, f32Row(a.logits, row, width), f32Row(b.logits, row, width), true);
 		}
@@ -138,6 +142,18 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 		if (!c.capture || !d.embeddings) throw new TypeError("Missing witness rows");
 		for (const r of c.capture.manifest.observations) {
 			if (r.basis === "OBSERVED" && r.tensor.name === "result_norm") {
+				if (r.tensor.dtype === "f32") {
+					const start = r.position * r.length;
+					if (
+						!d.embeddings
+							.subarray(start, start + r.length)
+							.equals(c.capture.payload.subarray(r.offset, r.offset + r.length))
+					) {
+						publicEmbeddingsBitwise = false;
+					}
+				} else if (publicEmbeddingsBitwise !== false) {
+					publicEmbeddingsBitwise = null;
+				}
 				compare(
 					"public-embedding-witness",
 					f32Row(d.embeddings, r.position, r.tensor.shape[0]),
@@ -200,7 +216,13 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 				crossSchedulePublicNorm: compareVectors(f32Row(dFull, position, hiddenWidth), publicPrefix, false),
 			};
 		}
-		return { position, trialId: basename(prefixTrial.directory), rows, postHoc };
+		return {
+			position,
+			trialId: basename(prefixTrial.directory),
+			schedules: compareNativeSchedules(reference.manifest, prefix.manifest),
+			rows,
+			postHoc,
+		};
 	});
 	const results = Object.fromEntries(
 		Object.entries(comparisons).map(([label, values]) => [
@@ -267,9 +289,16 @@ export function calibrate(inputs: Omit<TrialInputs, "expectedSha256">, backend: 
 	return {
 		backend,
 		identity: trials.A[0].identity,
+		schedule: trials.A[0].schedule,
 		order: ORDER,
 		tolerances: TOLERANCES,
 		result: Object.values(results).every((r) => r.failed === 0) ? "within-tolerance" : "outside-tolerance",
+		matchedSchedule: {
+			pass: Object.entries(results).every(([label, r]) => label === "prefix-row-witness" || r.failed === 0),
+			logitsBitwiseEqual: matchedLogitsBitwise,
+			publicEmbeddingsBitwiseEqual: publicEmbeddingsBitwise,
+		},
+		crossSchedule: { prefixWitnessPass: results["prefix-row-witness"].failed === 0 },
 		comparisons: results,
 		prefixChecks,
 		performanceByCondition,

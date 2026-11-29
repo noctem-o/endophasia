@@ -41,6 +41,48 @@ export interface NativeLoop {
 	varying: boolean;
 }
 
+export interface NativeTokenSchedule {
+	id: string;
+	requestedContext: number;
+	effectiveContext: number;
+	batch: number;
+	ubatch: number;
+	steps: { phase: "prefill" | "decode"; firstPosition: number; tokenCount: number }[];
+}
+
+export function nativeTokenSchedule(
+	plan: Pick<NativePlan, "context" | "prefill" | "tokens">,
+	execution: { effectiveContext: number; nBatch: number; nUbatch: number },
+): NativeTokenSchedule {
+	const { context, prefill, tokens } = plan;
+	const { effectiveContext, nBatch, nUbatch } = execution;
+	const decode = tokens.length - prefill;
+	return {
+		id: `native-schedule.v0/c${context}-${effectiveContext}/b${nBatch}-${nUbatch}/p${prefill}/d${decode}`,
+		requestedContext: context,
+		effectiveContext,
+		batch: nBatch,
+		ubatch: nUbatch,
+		steps: [
+			{ phase: "prefill", firstPosition: 0, tokenCount: prefill },
+			...Array.from({ length: decode }, (_, i) => ({
+				phase: "decode" as const,
+				firstPosition: prefill + i,
+				tokenCount: 1,
+			})),
+		],
+	};
+}
+
+export function compareNativeSchedules(
+	left: Pick<NativeCaptureManifest, "plan" | "execution">,
+	right: Pick<NativeCaptureManifest, "plan" | "execution">,
+) {
+	const leftId = left.execution.schedule?.id ?? nativeTokenSchedule(left.plan, left.execution).id;
+	const rightId = right.execution.schedule?.id ?? nativeTokenSchedule(right.plan, right.execution).id;
+	return { match: leftId === rightId, leftId, rightId };
+}
+
 export function cudaBudgetFits(requiredBytes: number, freeBytes: number, marginBytes: number) {
 	return freeBytes >= marginBytes && requiredBytes <= freeBytes - marginBytes;
 }
@@ -127,6 +169,7 @@ export interface NativeCaptureManifest {
 		flashAttention: false;
 		allOutputRows: true;
 		cudaBudget?: NativeCudaBudget;
+		schedule?: NativeTokenSchedule;
 	};
 	payload: { bytes: number; sha256: string };
 	complete: boolean;
@@ -265,6 +308,8 @@ export function nativeCoordinate(manifest: NativeCaptureManifest, selector: numb
 	const { layer, pass, hook } = manifest.plan.selectors[selector];
 	const loop = manifest.model.loop;
 	const span = loop ? loop.end - loop.start : 0;
+	const schedule = manifest.execution.schedule ?? nativeTokenSchedule(manifest.plan, manifest.execution);
+	const scheduleStep = position < manifest.plan.prefill ? 0 : position - manifest.plan.prefill + 1;
 	const stage =
 		layer === null
 			? "model-output"
@@ -280,7 +325,9 @@ export function nativeCoordinate(manifest: NativeCaptureManifest, selector: numb
 		sequence: 0,
 		position,
 		tokenId: manifest.plan.tokens[position],
-		phase: position < manifest.plan.prefill ? "prefill" : "decode",
+		scheduleId: schedule.id,
+		scheduleStep,
+		phase: schedule.steps[scheduleStep].phase,
 		physicalLayer: layer,
 		executionLayer: layer === null ? null : layer + (pass ?? (stage === "coda" && loop ? loop.passes - 1 : 0)) * span,
 		cacheSlot:
@@ -390,16 +437,18 @@ export function validateNativeCapture(raw: unknown): NativeCaptureManifest {
 			(p.backend === "cpu" ? e.device === "CPU" && e.driver === null : text(e.driver)),
 		"engine provenance",
 	);
+	requireNative(isPlainJsonObjectV0(m.execution), "execution fields");
+	const ex = m.execution as Obj;
+	const hasCudaBudget = Object.hasOwn(ex, "cudaBudget");
+	const hasSchedule = Object.hasOwn(ex, "schedule");
 	requireNative(
-		exact(m.execution, "kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows") ||
-			(p.backend === "cuda" &&
-				exact(
-					m.execution,
-					"kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows cudaBudget",
-				)),
+		(!hasCudaBudget || p.backend === "cuda") &&
+			exact(
+				ex,
+				`kernelRelease effectiveContext nBatch nUbatch timeoutMs flashAttention allOutputRows${hasCudaBudget ? " cudaBudget" : ""}${hasSchedule ? " schedule" : ""}`,
+			),
 		"execution fields",
 	);
-	const ex = m.execution as Obj;
 	requireNative(
 		text(ex.kernelRelease) &&
 			n(ex.effectiveContext, p.context, 256) &&
@@ -410,11 +459,37 @@ export function validateNativeCapture(raw: unknown): NativeCaptureManifest {
 			ex.allOutputRows === true,
 		"execution settings",
 	);
-	if (Object.hasOwn(ex, "cudaBudget")) {
+	if (hasCudaBudget) {
 		const budget = validateNativeCudaBudget(ex.cudaBudget);
 		requireNative(
 			budget.effectiveContext === ex.effectiveContext && budget.batch === ex.nBatch && budget.ubatch === ex.nUbatch,
 			"CUDA budget execution configuration",
+		);
+	}
+	if (hasSchedule) {
+		requireNative(exact(ex.schedule, "id requestedContext effectiveContext batch ubatch steps"), "schedule fields");
+		const s = ex.schedule as Obj;
+		const expected = nativeTokenSchedule(p, {
+			effectiveContext: ex.effectiveContext,
+			nBatch: ex.nBatch,
+			nUbatch: ex.nUbatch,
+		});
+		requireNative(
+			s.id === expected.id &&
+				s.requestedContext === expected.requestedContext &&
+				s.effectiveContext === expected.effectiveContext &&
+				s.batch === expected.batch &&
+				s.ubatch === expected.ubatch &&
+				Array.isArray(s.steps) &&
+				s.steps.length === expected.steps.length &&
+				s.steps.every(
+					(step, i) =>
+						exact(step, "phase firstPosition tokenCount") &&
+						step.phase === expected.steps[i].phase &&
+						step.firstPosition === expected.steps[i].firstPosition &&
+						step.tokenCount === expected.steps[i].tokenCount,
+				),
+			"schedule does not match the executed token plan",
 		);
 	}
 	requireNative(exact(m.payload, "bytes sha256"), "payload fields");

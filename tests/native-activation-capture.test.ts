@@ -10,12 +10,14 @@ import {
 } from "../adapters/observe-representation/native-capture.ts";
 import { ObserveRepresentationObserverV0 } from "../adapters/observe-representation/observer.ts";
 import {
+	compareNativeSchedules,
 	cudaBudgetFits,
 	NATIVE_CAPTURE_SCHEMA,
 	NATIVE_ENGINE_PIN,
 	type NativeCaptureManifest,
 	type NativeObservation,
 	nativeCoordinate,
+	nativeTokenSchedule,
 	validateNativeCapture,
 	validateNativeCudaBudget,
 	validateNativePlan,
@@ -122,6 +124,53 @@ function writeFixture(dir: string, f = fixture()) {
 }
 
 describe("native capture contract (synthetic fixtures)", () => {
+	it("matches schedule identity across runs but flags combined prefill and changed ubatch", () => {
+		const { manifest } = fixture();
+		manifest.execution.schedule = nativeTokenSchedule(manifest.plan, manifest.execution);
+		expect(validateNativeCapture(manifest).execution.schedule).toMatchObject({
+			id: "native-schedule.v0/c128-256/b64-64/p2/d1",
+			steps: [
+				{ phase: "prefill", firstPosition: 0, tokenCount: 2 },
+				{ phase: "decode", firstPosition: 2, tokenCount: 1 },
+			],
+		});
+		const legacy = fixture().manifest;
+		expect(compareNativeSchedules(manifest, validateNativeCapture(legacy)).match).toBe(true);
+		expect(nativeCoordinate(manifest, 0, 2)).toMatchObject({
+			scheduleId: manifest.execution.schedule.id,
+			scheduleStep: 1,
+			phase: "decode",
+		});
+		const combined = fixture().manifest;
+		combined.plan.prefill = 3;
+		combined.execution.schedule = nativeTokenSchedule(combined.plan, combined.execution);
+		for (const record of combined.observations) {
+			if (record.basis !== "OBSERVED") continue;
+			record.tensor.shape[1] = 3;
+			record.tensor.strides[2] = record.tensor.strides[3] = 24;
+			record.tensor.row = record.position;
+		}
+		expect(compareNativeSchedules(manifest, validateNativeCapture(combined))).toEqual({
+			match: false,
+			leftId: "native-schedule.v0/c128-256/b64-64/p2/d1",
+			rightId: "native-schedule.v0/c128-256/b64-64/p3/d0",
+		});
+		legacy.execution.nUbatch = 32;
+		expect(compareNativeSchedules(manifest, validateNativeCapture(legacy)).match).toBe(false);
+	});
+
+	it("rejects a forged schedule ID or call boundary", () => {
+		const { manifest } = fixture();
+		const schedule = nativeTokenSchedule(manifest.plan, manifest.execution);
+		manifest.execution.schedule = { ...schedule, id: schedule.id.replace("p2", "p3") };
+		expect(() => validateNativeCapture(manifest)).toThrow(/executed token plan/);
+		manifest.execution.schedule = {
+			...schedule,
+			steps: [schedule.steps[0], { ...schedule.steps[1], tokenCount: 2 }],
+		};
+		expect(() => validateNativeCapture(manifest)).toThrow(/executed token plan/);
+	});
+
 	it("distinguishes physical layer, visit, slot, pass, phase, position and token", () => {
 		const { manifest } = fixture();
 		expect(validateNativeCapture(manifest)).toBe(manifest);

@@ -22,6 +22,7 @@ import {
 	NATIVE_CAPTURE_SCHEMA,
 	NATIVE_LIMITS,
 	type NativePlan,
+	nativeTokenSchedule,
 	validateNativeCapture,
 	validateNativeCudaBudget,
 	validateNativePlan,
@@ -277,6 +278,7 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 				const logits = readOutput("logits.bin", logitBytes);
 				const embeddings =
 					plan.condition === "D" ? readOutput("embeddings.bin", plan.tokens.length * result.width * 4) : null;
+				const schedule = nativeTokenSchedule(plan, result);
 				if (plan.condition === "C") {
 					check(
 						Number.isInteger(result.capturedBytes) &&
@@ -322,6 +324,7 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 							timeoutMs: inputs.timeoutMs,
 							flashAttention: false,
 							allOutputRows: true,
+							schedule,
 							...(cudaBudget ? { cudaBudget } : {}),
 						},
 						payload: { bytes: payload.length, sha256: sha256(payload) },
@@ -358,7 +361,9 @@ export function runTrial(inputs: TrialInputs, rawPlan: unknown) {
 						effectiveContext: result.effectiveContext as number,
 						vocab: result.vocab as number,
 						driver,
+						scheduleId: schedule.id,
 					},
+					schedule,
 					metrics: {
 						wallMs,
 						peakRssKiB: result.peakRssKiB as number,

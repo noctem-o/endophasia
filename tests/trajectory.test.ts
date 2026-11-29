@@ -9,7 +9,7 @@
 // - Keyed argument digests and the comparison-domain key file (runtime/contracts/keyed-digest.ts,
 //   storage/digest-key.ts).
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,8 +17,14 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
 import { piToolArgsDigestV0, piToolResultDigestV0 } from "../adapters/pi/mapping.ts";
 import { projectPiTrajectoryV0 } from "../adapters/pi/trajectory.ts";
+import { completeEvidenceStore } from "../cli/checkpoint-candidate.ts";
 import { digestKeyCommand } from "../cli/digest-key.ts";
-import { trajectoryDiffCommand, trajectoryFromStoreV0, trajectoryShowCommand } from "../cli/trajectory.ts";
+import {
+	readEndoStoreEventsV0,
+	trajectoryDiffCommand,
+	trajectoryFromStoreV0,
+	trajectoryShowCommand,
+} from "../cli/trajectory.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import {
 	ENDO_TRAJECTORY_COMPARISON_RULES_V0,
@@ -43,6 +49,9 @@ import {
 	loadOrCreateEndoDigestKeyV0,
 	readEndoDigestKeyV0,
 } from "../storage/digest-key.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
+import { attachEndoEventStoreWriterV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { FAKE_TRAJECTORY_DIGEST_KEYS } from "./fixtures/trajectory/record-fake.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 
@@ -82,6 +91,51 @@ function trajectory(directory: string, name: string, label?: string): EndoTrajec
 	store.close();
 	return trajectoryFromStoreV0(root, piSession(events), { label: label ?? file });
 }
+
+it("projects only the selected trajectory in legacy-then-attachment order", () => {
+	const events = lines(`${FAKE}/baseline.events.jsonl`);
+	const session = piSession(events);
+	const expected = projectPiTrajectoryV0(events, { store: "trial", session });
+	const attachment = expected.source.attachment;
+	const root = mkdtempSync(join(tmpdir(), "endo-mixed-trajectory-"));
+	dirs.push(root);
+	const legacy = openTestLegacyStoreV0(root);
+	const cut = Math.floor(events.length / 2);
+	for (const event of events.slice(0, cut)) legacy.ingest(event);
+	legacy.close();
+	migrateEndoEventStoreV0(root, true);
+	const writer = attachEndoEventStoreWriterV0(root, attachment);
+	for (const event of events.slice(cut)) writer.store.ingest(event);
+	writer.close();
+	const other = attachEndoEventStoreWriterV0(root, "another.attachment");
+	other.store.ingest({ ...events[0], id: "endo.event.test.other", producer: "another.attachment", derivedFrom: [] });
+	other.close();
+
+	expect(trajectoryFromStoreV0(root, session, { label: "trial", attachment })).toEqual(expected);
+	expect(trajectoryFromStoreV0(root, session, { label: "trial" })).toEqual(expected);
+	expect(() => readEndoStoreEventsV0(root)).toThrow(/no single event stream/);
+	expect(completeEvidenceStore(root)).toBe(true);
+	const otherLog = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "another.attachment" });
+	expect(statSync(otherLog).size).toBeGreaterThan(0);
+	appendFileSync(otherLog, Buffer.of(1));
+	expect(completeEvidenceStore(root)).toBe(false);
+
+	rmSync(endoStoreFormatPathsV0(root).lock);
+	expect(() => trajectoryFromStoreV0(root, session, { attachment })).toThrow(/unavailable.*format-barrier-broken/);
+	expect(completeEvidenceStore(root)).toBe(false);
+});
+
+it("refuses a legacy torn-tail projection instead of presenting the readable prefix as whole", () => {
+	const events = lines(`${FAKE}/baseline.events.jsonl`);
+	const root = mkdtempSync(join(tmpdir(), "endo-torn-trajectory-"));
+	dirs.push(root);
+	const writer = openTestLegacyStoreV0(root);
+	for (const event of events) writer.ingest(event);
+	expect(writer.length).toBe(events.length);
+	writer.close();
+	appendFileSync(endoStoreFormatPathsV0(root).legacy, Buffer.of(1));
+	expect(() => trajectoryFromStoreV0(root, piSession(events))).toThrow(/legacy: torn-tail/);
+});
 
 /** compare(b, a) predicted from compare(a, b): sides swapped, usage and timing deltas negated, digest recomputed. */
 function swapped(comparison: EndoTrajectoryComparisonV0): unknown {

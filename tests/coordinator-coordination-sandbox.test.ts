@@ -9,11 +9,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	COORDINATOR_ENV_V0,
 	coordinatorBwrapV0,
+	projectStatusCommandV0,
 	readCoordinatorBriefStatusV0,
 } from "../adapters/coordinator/status.ts";
+import { validateEndoCoordinatorStatusV0 } from "../protocol/coordinator-status.ts";
 import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { attachEndoEventStoreWriterV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { createBriefFixtureV0, fixtureManifestV0 } from "./coordinator-brief-fixtures.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -37,6 +41,41 @@ const sandboxAvailable = (() => {
 })();
 
 describe.skipIf(!sandboxAvailable)("the coordination projection in bubblewrap", () => {
+	it("verifies a mixed store in the sandbox using only pinned logs and commitments", async () => {
+		const f = createBriefFixtureV0(scratch(), "healthy");
+		migrateEndoEventStoreV0(f.root, true);
+		const writer = attachEndoEventStoreWriterV0(f.root, "pi.one");
+		try {
+			writer.store.ingest(concurrentEvent("pi.one"));
+		} finally {
+			writer.close();
+		}
+		const pinned = await projectStatusCommandV0(f.root, f.projectId);
+		if (!pinned.ok) throw new Error(pinned.reason);
+		try {
+			expect(pinned.mounts).toEqual(
+				expect.arrayContaining([
+					join(f.root, "events", "session-attachment.lock"),
+					join(f.root, "events", "attachments", "FORMAT"),
+					join(f.root, "events", "attachments", "pi.one", "events.log"),
+					join(f.root, "events", "attachments", "pi.one", "events.log.commit", "watermark"),
+					join(f.root, "events", "attachment-commitments", "FORMAT"),
+					join(f.root, "events", "attachment-commitments", "pi.one"),
+				]),
+			);
+			const summary = spawnSync(pinned.command.file, pinned.command.args, {
+				env: pinned.command.env,
+				stdio: ["ignore", "pipe", "pipe", ...pinned.fds],
+				encoding: "utf8",
+			});
+			expect(summary.status, summary.stderr).toBe(0);
+			const status = validateEndoCoordinatorStatusV0(JSON.parse(summary.stdout).coordinatorStatus);
+			expect(status.sources.events).toMatchObject({ state: "ready", detail: "3 event(s)" });
+		} finally {
+			pinned.close();
+		}
+	});
+
 	it("a pre-E1 store reads as absent, and the model view is what it was", async () => {
 		const dir = scratch();
 		const f = createBriefFixtureV0(dir, "healthy");

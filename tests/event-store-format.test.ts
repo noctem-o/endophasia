@@ -1,6 +1,15 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -270,7 +279,7 @@ it("seals a present empty legacy log with two hex digests, distinct from a missi
 	expect(readFileSync(paths.witness)).toEqual(readFileSync(paths.lock));
 });
 
-it("does not create an E4 registry before a matching attachment lock is held", () => {
+it("creates an E4 registry only under its numbered records lock", () => {
 	const root = scratch();
 	initEndoEventStoreV0(root);
 	const attachment = "fx.attachment";
@@ -283,22 +292,33 @@ it("does not create an E4 registry before a matching attachment lock is held", (
 	const directory = join(root, "harness", attachment);
 	const unlocked = openEndoHarnessRegistryV0(root, attachment);
 	expect(existsSync(directory)).toBe(false);
-	expect(() => unlocked.append("fingerprint", record)).toThrow(/live attachment lock/);
-	expect(existsSync(directory)).toBe(false);
+	unlocked.append("fingerprint", record);
+	expect(existsSync(join(directory, "records.log"))).toBe(true);
+	expect(readdirSync(directory).some((name) => /^records\.lock\.[1-9]/.test(name))).toBe(true);
 	const writer = attachEndoEventStoreWriterV0(root, attachment);
 	try {
 		expect(writer.mode).toBe("attachment");
 		if (writer.mode !== "attachment") throw new Error("expected attachment writer");
 		const registry = openEndoHarnessRegistryV0(root, attachment, { lock: writer.lock });
-		expect(existsSync(directory)).toBe(false);
-		registry.append("fingerprint", record);
-		expect(registry.last("fingerprint")).toEqual(record);
+		registry.appendIfMissing("fingerprint", record);
+		expect(registry.list("fingerprint")).toEqual([record]);
+		expect(() => unlocked.append("fingerprint", record)).toThrow(/duplicate record id/);
 		expect(existsSync(join(directory, "records.log"))).toBe(true);
 		writer.close();
-		expect(() => registry.append("fingerprint", record)).toThrow(/live attachment lock/);
+		expect(() => registry.appendIfMissing("fingerprint", record)).toThrow(/live attachment lock/);
 	} finally {
 		writer.close();
 	}
+});
+
+it("does not take an earlier lock from inside the synchronous registry mutation", () => {
+	const source = readFileSync(new URL("../storage/harness-registry.ts", import.meta.url), "utf8");
+	const lockedCode = source.slice(source.indexOf("function rewriteRegistry("));
+	expect(lockedCode).toContain(`acquireEndoNumberedLockV0(directory, "records.lock"`);
+	expect(
+		lockedCode.match(/\b(?:acquire\w+Lock\w*|attachEndoEventStoreWriterV0|prepareEndoEventStoreFormatV0)\(/g),
+	).toEqual(["acquireEndoNumberedLockV0("]);
+	expect(lockedCode).not.toMatch(/\b(?:async|await|spawn|execFile|onAcquired)\b/);
 });
 
 it.each(["broken-sentinel", "future-format", "invalid-witness", "streams-alone"])(
@@ -463,7 +483,6 @@ it("refuses an incomplete PID lock with specific manual recovery instructions (R
 });
 
 it.each([
-	["mixed", "status"],
 	["mixed", "events"],
 	["broken", "status"],
 	["broken", "events"],
@@ -473,28 +492,49 @@ it.each([
 	migrateEndoEventStoreV0(root, true);
 	if (state === "broken") rmSync(endoStoreFormatPathsV0(root).lock);
 	const result = spawnSync(process.execPath, [CLI, command, "--root", root], { env: env(root), encoding: "utf8" });
-	expect(result.status, result.stderr).not.toBe(0);
-	expect(result.stdout).toBe("");
-	expect(result.stderr).toMatch(state === "broken" ? /format-barrier-broken/ : /unavailable|per-attachment/);
+	if (command === "status") {
+		expect(result.status, result.stderr).toBe(2);
+		expect(JSON.parse(result.stdout)).toMatchObject({
+			format: "format-barrier-broken",
+			aggregate: "unavailable",
+			events: { length: null, recovery: null },
+			unavailable: { reason: "format-barrier-broken" },
+		});
+	} else {
+		expect(result.status, result.stderr).not.toBe(0);
+		expect(result.stdout).toBe("");
+		expect(result.stderr).toMatch(state === "broken" ? /format-barrier-broken/ : /unavailable|per-attachment/);
+	}
 });
 
-it("never mounts a legacy event log from an E4 or broken store as ordinary Coordinator history (R3 F7)", () => {
+it("never mounts sealed legacy history without its format proof or mounts it across a broken barrier (R3 F7)", () => {
 	const root = scratch();
 	legacy(root);
 	mkdirSync(join(root, "develop"));
 	writeFileSync(join(root, "develop", "tasks.json"), "{}");
 	const paths = endoStoreFormatPathsV0(root);
-	const pinnedLog = () => {
+	const pin = () => {
 		const pinned = pinCoordinatorStoreV0(root);
 		try {
-			return pinned.mounts.includes(paths.legacy);
+			return { mounts: pinned.mounts, findings: pinned.eventFindings };
 		} finally {
 			pinned.close();
 		}
 	};
-	expect(pinnedLog()).toBe(true);
+	expect(pin().mounts).toContain(paths.legacy);
 	migrateEndoEventStoreV0(root, true);
-	expect(pinnedLog()).toBe(false);
+	const mixed = pin();
+	expect(mixed.mounts).toEqual(
+		expect.arrayContaining([
+			paths.legacy,
+			paths.lock,
+			paths.witness,
+			join(root, "events", "attachment-commitments", "FORMAT"),
+		]),
+	);
+	expect(mixed.findings).toEqual([]);
 	rmSync(paths.lock);
-	expect(pinnedLog()).toBe(false);
+	const broken = pin();
+	expect(broken.mounts).not.toContain(paths.legacy);
+	expect(broken.findings).toContainEqual({ code: "attachments-unavailable" });
 });

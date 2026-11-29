@@ -177,3 +177,16 @@ catalogue.
   that scripts read (`research/**`); the study data they read is read through the covered readers above.
 - This is a discipline for the covered families, not a claim about every `schemaVersion` string, arbitrary future
   versions, automatic migration or general protocol compatibility.
+
+### Coordinator status wire compatibility
+
+`endo.coordinator-status.v1` is a derived wire view, not a durable event or task record. It has its own pinned wire fixture
+in the schema compatibility catalogue. The existing v0 decoder and Studio route keep their legacy contract. For one
+release v0 also reports mixed stores at their weakest event standing, without claiming coverage it could not verify.
+
+The v1 response includes per-stream standing, coverage, and a count of verified physical event records. That count is
+exact, a lower bound, or unavailable; it is not a count of unique event IDs. Local verification and a broken barrier do
+not establish store-wide evidence. Session activity is in that session's storage order, or in verified legacy-then-own
+attachment order when both segments belong to the same attachment. When a session ID spans unrelated attachments,
+status does not choose a history by enumeration order or manufacture a lifecycle across them. Session rows are sorted
+by their reported event clocks for presentation only.

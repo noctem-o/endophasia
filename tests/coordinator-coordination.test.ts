@@ -1,6 +1,6 @@
 // COORDINATOR-ASSIGNMENT-002 (E1): the read-only companion projection, through the real gatherer over real stores. Readiness is computed
 // from closed codes only; a candidate's receipts are bound to its exact (commonDir, commit, tree); nothing here grants anything.
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +18,8 @@ import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopCoordinationStoreV0, type EndoCoordinationResultV0 } from "../storage/develop-coordination.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { attachEndoEventStoreWriterV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { receiptAt } from "./studio-attention-fixtures.ts";
 
 const roots: string[] = [];
@@ -475,6 +477,57 @@ describe("assignments and conflicts", () => {
 		expect(view?.findings).toEqual(
 			expect.arrayContaining(["session-liveness-unknown", "session-instance-undeclared"]),
 		);
+	});
+
+	it("retains offline activity for a routed attachment when a different committed stream has a torn suffix", async () => {
+		const w = world();
+		migrateEndoEventStoreV0(w.root, true);
+		for (const [task, id] of [
+			[w.build, "pi.one"],
+			[w.review, "pi.two"],
+		] as const) {
+			const a = ok(
+				w.store.createAssignment({
+					expectedTaskRevision: 0,
+					expectedFileRevision: w.rev(),
+					projectId: w.project.id,
+					taskId: task.id,
+					...spec(id.replace(".", "-"), true),
+				}),
+			);
+			ok(
+				w.store.associateSession(a.assignmentId, a.revision, {
+					source: "pi-live",
+					sessionKey: `pi-live:launch:${id}`,
+					attachmentId: id,
+					instanceId: "instance-1",
+					runtimeFingerprintId: null,
+				}),
+			);
+			const writer = attachEndoEventStoreWriterV0(w.root, id);
+			try {
+				writer.store.ingest({
+					...concurrentEvent(id),
+					at: new Date(T0 - 1000).toISOString(),
+					coordinates: { sessionId: `endo.session.pi.${id}` },
+					payload: { instance: "instance-1" },
+				});
+			} finally {
+				writer.close();
+			}
+		}
+		appendFileSync(join(w.root, "events", "attachments", "pi.two", "events.log"), Buffer.from([0, 1]));
+		const sessions = only(await w.view()).assignments.map(({ session }) => session);
+		expect(sessions.find((s) => s?.sessionKey === "pi-live:launch:pi.one")).toMatchObject({
+			instanceStatus: "recorded-match",
+			lastRecordedAtMs: T0 - 1000,
+			liveness: "unknown",
+		});
+		expect(sessions.find((s) => s?.sessionKey === "pi-live:launch:pi.two")).toMatchObject({
+			instanceStatus: "unverified",
+			lastRecordedAtMs: null,
+			liveness: "unknown",
+		});
 	});
 
 	it("R8 & R9: Coordinator reports reactivated hazard and unacknowledged conflict with an already-admitted replacement writer", async () => {

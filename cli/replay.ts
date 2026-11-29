@@ -94,7 +94,7 @@ export async function proxyRecordCommand(argv: readonly string[]): Promise<void>
 	await untilSignal();
 	await proxy.close();
 	log.record("capture.stopped", {});
-	log.close();
+	await log.close();
 	process.stdout.write(canonicalEndoJsonV0({ listen: proxy.origin, store, keyId: log.key.keyId }));
 }
 
@@ -122,7 +122,7 @@ export async function proxyReplayCommand(argv: readonly string[]): Promise<void>
 	process.stderr.write(`serving ${cassette.exchanges.length} exchange(s) at ${server.origin} (${timing})\n`);
 	await untilSignal();
 	await server.close();
-	log.close();
+	await log.close();
 	process.stdout.write(
 		canonicalEndoJsonV0({
 			listen: server.origin,

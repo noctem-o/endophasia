@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EndoCaptureLogV0, endoCaptureRootV0, readEndoCaptureEventsV0 } from "../adapters/openai-proxy/capture-log.ts";
 import { type EndoRecordingProxyV0, startEndoRecordingProxyV0 } from "../adapters/openai-proxy/record.ts";
+import { projectPiTrajectoryV0 } from "../adapters/pi/trajectory.ts";
 import { exportPiCassetteFixtureV0, materializePiCassetteFixtureV0 } from "../cli/cassette-fixture.ts";
 import {
 	createPiCassetteScratchV0,
@@ -32,13 +33,14 @@ import {
 	recordPiCassetteSessionV0,
 	replayPiCassetteSessionV0,
 	settlesWithin,
+	storeTrajectory,
 } from "../cli/cassette-session.ts";
 import {
 	captureGenerationV0,
 	qualifyInitialCheckpointV0,
 	readVerifiedCheckpointCandidateV0,
 } from "../cli/checkpoint-candidate.ts";
-import type { EndoEventV0 } from "../protocol/event.ts";
+import { readEndoStoreEventsForAttachmentV0 } from "../cli/trajectory.ts";
 import type { EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import {
@@ -46,8 +48,9 @@ import {
 	endoFixtureDigestKeyPathV0,
 	loadEndoFixtureDigestKeyV0,
 } from "../storage/digest-key.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { endoFrameBytesV0 } from "../storage/log.ts";
+import { attachEndoEventStoreWriterV0, prepareEndoEventStoreFormatV0 } from "../storage/store-format-write.ts";
 import { parseEndoWorkspaceArchiveV0 } from "../storage/workspace-snapshot.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { type FakePiInstall, installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -182,17 +185,8 @@ afterAll(async () => {
 });
 
 /** Every event in a session store (its own event log, not the capture log). */
-function sessionEvents(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	const all: EndoEventV0[] = [];
-	for (let after = 0; ; ) {
-		const page = store.page({ afterSequence: after, limit: 10_000 });
-		if (page.events.length === 0) break;
-		all.push(...page.events);
-		after = page.nextAfterSequence;
-	}
-	store.close();
-	return all;
+function sessionEvents(root: string) {
+	return readEndoStoreEventsForAttachmentV0(root, "pi.default");
 }
 
 const exchanges = (store: string) =>
@@ -230,6 +224,53 @@ async function replay(name: string, timing: "immediate" | "as-recorded" = "immed
 }
 
 describe("cassette sessions: record through the proxy, replay against the cassette (fake Pi, fake upstream)", () => {
+	it("retains the digest of the legacy single-log projector input", () => {
+		const root = mkdtempSync(join(tmpdir(), "endo-legacy-replay-trajectory-"));
+		try {
+			const events = sessionEvents(recorded.completes!);
+			const session = events.find(({ kind }) => kind === "harness.attached")!.coordinates.sessionId!;
+			const writer = openTestLegacyStoreV0(root);
+			try {
+				for (const event of events) writer.ingest(event);
+			} finally {
+				writer.close();
+			}
+			expect(storeTrajectory(root, session)).toEqual(projectPiTrajectoryV0(events, { store: root, session }));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses replay into a store populated by an unrelated attachment", async () => {
+		const out = mkdtempSync(join(tmpdir(), "endo-replay-nonempty-"));
+		try {
+			const writer = attachEndoEventStoreWriterV0(out, "another.attachment");
+			try {
+				writer.store.ingest({
+					...sessionEvents(recorded.completes!)[0],
+					id: "endo.event.test.replay-destination",
+					producer: "another.attachment",
+					derivedFrom: [],
+				});
+			} finally {
+				writer.close();
+			}
+			await expect(
+				replayPiCassetteSessionV0({
+					store: recorded.completes!,
+					out,
+					pi: install.bin,
+					timing: "immediate",
+					keySource: { kind: "installation" },
+					timeoutMs: 20_000,
+					holdMs: 5_000,
+				}),
+			).rejects.toThrow(/already holds events/);
+		} finally {
+			rmSync(out, { recursive: true, force: true });
+		}
+	});
+
 	it("qualifies a real simple, tool and STOP replay; a receipt reads deterministically", async () => {
 		for (const name of ["completes", "tool", "stop", "steer"]) {
 			const { report, out } = await replay(name);
@@ -306,7 +347,11 @@ describe("cassette sessions: record through the proxy, replay against the casset
 				expect(readVerifiedCheckpointCandidateV0(sourceCopy, replayCopy, key).status).toBe("qualified");
 				const root = store.startsWith("source") ? sourceCopy : replayCopy;
 				const eventRoot = store.endsWith("capture") ? endoCaptureRootV0(root) : root;
-				const logFile = join(eventRoot, "events", "events.log");
+				const legacy = endoEventStreamPathV0(eventRoot, { kind: "legacy" });
+				const logFile = existsSync(legacy)
+					? legacy
+					: endoEventStreamPathV0(eventRoot, { kind: "attachment", attachmentId: "pi.default" });
+				expect(statSync(logFile).size).toBeGreaterThan(0);
 				if (damage === "torn") appendFileSync(logFile, Buffer.from([0x01]));
 				else {
 					const frame = endoFrameBytesV0(Buffer.from("{}"));
@@ -376,6 +421,7 @@ describe("cassette sessions: record through the proxy, replay against the casset
 		const out = join(base, "replay-with-artifact-link");
 		const outside = join(base, "outside-artifacts");
 		mkdirSync(out);
+		prepareEndoEventStoreFormatV0(out);
 		mkdirSync(outside);
 		symlinkSync(outside, join(out, "replay-artifacts"));
 		const report = await replayPiCassetteSessionV0({

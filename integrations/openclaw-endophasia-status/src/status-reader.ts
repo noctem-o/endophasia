@@ -13,7 +13,11 @@
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type EndoCoordinatorStatusV0, validateEndoCoordinatorStatusV0 } from "../../../protocol/coordinator-status.ts";
+import {
+	type EndoCoordinatorStatusV0,
+	type EndoCoordinatorStatusV1,
+	validateEndoCoordinatorStatus,
+} from "../../../protocol/coordinator-status.ts";
 
 export interface EndophasiaStatusConfigV0 {
 	endo: { node: string; entry: string };
@@ -243,7 +247,7 @@ export function endophasiaStatusCommandV0(
 export type EndophasiaStatusReadV0 =
 	| {
 			availability: "available";
-			status: EndoCoordinatorStatusV0;
+			status: EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1;
 			durationMs: number;
 			projectRoots: ReturnType<typeof endophasiaStatusCommandV0>["projectRoots"];
 	  }
@@ -356,7 +360,7 @@ export async function readEndophasiaStatusV0(
 		return unavailable("not-json", "the status command did not print one JSON document");
 	}
 	try {
-		const status = validateEndoCoordinatorStatusV0((parsed as { coordinatorStatus?: unknown }).coordinatorStatus);
+		const status = validateEndoCoordinatorStatus((parsed as { coordinatorStatus?: unknown }).coordinatorStatus);
 		const asked = [...projectIds].sort().join(",");
 		if (status.scope.requested === null || [...status.scope.requested].sort().join(",") !== asked)
 			return unavailable("invalid-status", "the returned scope does not match the projects asked for");
@@ -420,7 +424,7 @@ export interface EndophasiaExternalStatusV0 {
 }
 
 export function externalEndophasiaStatusV0(
-	status: EndoCoordinatorStatusV0,
+	status: EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1,
 	config: EndophasiaStatusConfigV0,
 ): EndophasiaExternalStatusV0 {
 	const label = new Map(config.projects.map((p) => [p.id, p.label ?? p.id] as const));
@@ -474,9 +478,9 @@ export function externalEndophasiaStatusV0(
 
 /** The validated status with task titles withheld unless the operator chose to disclose them (`disclose.detail` only). */
 export function redactEndophasiaStatusV0(
-	status: EndoCoordinatorStatusV0,
+	status: EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1,
 	config: EndophasiaStatusConfigV0,
-): EndoCoordinatorStatusV0 {
+): EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1 {
 	if (config.disclose?.taskTitles === true) return status;
 	return {
 		...status,

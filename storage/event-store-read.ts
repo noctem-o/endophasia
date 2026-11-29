@@ -815,6 +815,20 @@ export interface EndoEventStreamCursorV0 {
 	readonly prefixSha256: string | null;
 }
 
+export function endoEventStreamCursorV0(stream: EndoEventStreamReadV0, afterSequence: number): EndoEventStreamCursorV0 {
+	if (
+		!Number.isSafeInteger(afterSequence) ||
+		afterSequence < 0 ||
+		afterSequence > (stream.standing.watermark?.length ?? 0)
+	)
+		throw new TypeError("stream cursor is outside the verified prefix");
+	return {
+		stream: stream.standing.key,
+		afterSequence,
+		prefixSha256: prefixHash(stream.events, afterSequence),
+	};
+}
+
 export function pageEndoEventStreamV0(stream: EndoEventStreamReadV0, cursor?: EndoEventStreamCursorV0, limit = 1_000) {
 	const { key, completeness, watermark } = stream.standing;
 	if (watermark === null) throw new TypeError(`stream ${key} was not read (${completeness}); it has no pages`);

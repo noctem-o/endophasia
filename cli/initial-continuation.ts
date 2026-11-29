@@ -51,7 +51,7 @@ import {
 	verifyInitialExecutionLineageV0,
 	withinInitialExecutionDeadlineV0 as withinDeadline,
 } from "./initial-child-execution.ts";
-import { readEndoStoreEventsV0, trajectoryFromStoreV0 } from "./trajectory.ts";
+import { readEndoStoreEventsForAttachmentV0, trajectoryFromStoreV0 } from "./trajectory.ts";
 
 export interface InitialContinuationOptionsV0 extends InitialChildExecutionOptionsV0 {
 	continuationPrompt: string;
@@ -387,7 +387,7 @@ function inspectEvidence(plan: InitialContinuationPlanV0, runtime: Runtime, key:
 		requestDigests.push(exchange.requestDigest);
 		responseDigests.push(exchange.response.wire.digest);
 	}
-	const events = readEndoStoreEventsV0(store);
+	const events = readEndoStoreEventsForAttachmentV0(store, "pi.initial-child", { requireExclusiveRun: true });
 	const attached = events.filter((e) => e.kind === "harness.attached");
 	if (attached.length !== 1) throw new Error("Pi attachment count mismatch");
 	const attachment = attached[0]!.payload as unknown as {
@@ -511,7 +511,9 @@ function inspectEvidence(plan: InitialContinuationPlanV0, runtime: Runtime, key:
 	const expectedRoles = count === 1 ? ["user", "assistant"] : ["user", "assistant", "user", "assistant"];
 	if (!same(roles, hasSystemPrefix ? ["system", ...expectedRoles] : expectedRoles))
 		throw new Error("unexpected session message ordering");
-	const trajectory = trajectoryFromStoreV0(store, `endo.session.pi.${runtime.sessionId}`);
+	const trajectory = trajectoryFromStoreV0(store, `endo.session.pi.${runtime.sessionId}`, {
+		attachment: "pi.initial-child",
+	});
 	if (
 		!trajectory.environment.reportedModels.includes(`${plan.initial.provider}/${plan.initial.model}`) ||
 		trajectory.layers.toolCalls.status !== "reported" ||
@@ -1097,7 +1099,9 @@ export async function executeInitialContinuationV0(
 		// classified as completed-but-unverifiable when later evidence checks fail.
 		if (secondSettled && receipt.runtime !== null) {
 			try {
-				const events = readEndoStoreEventsV0(receipt.runtime.store);
+				const events = readEndoStoreEventsForAttachmentV0(receipt.runtime.store, "pi.initial-child", {
+					requireExclusiveRun: true,
+				});
 				if (
 					events.filter((event) => event.kind === "lifecycle.run-completed").length === 2 &&
 					!events.some((event) =>

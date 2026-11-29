@@ -1,5 +1,15 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prepareVerifiedInitialBranchPairV0 } from "../cli/initial-branch-set.ts";
@@ -12,7 +22,8 @@ import {
 } from "../cli/initial-continuation.ts";
 import { readEndoStoreEventsV0 } from "../cli/trajectory.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
-import { endoFrameBytesV0 } from "../storage/log.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { verifiedInitialCheckpointFixtureV0 } from "./fixtures/verified-initial-checkpoint.ts";
 
@@ -121,11 +132,9 @@ describe("governed initial continuation", () => {
 					)
 				).status,
 			).toBe("verified");
-			// Reframe modified events so the independent reader must examine the
-			// session semantics, rather than merely detect a broken frame checksum.
-			const logPath = join(receipt.runtime.store, "events", "events.log");
-			const originalLog = readFileSync(logPath);
 			const originalEvents = readEndoStoreEventsV0(receipt.runtime.store);
+			const eventDir = join(receipt.runtime.store, "events");
+			const originalDir = join(receipt.runtime.store, "events.original");
 			type Entry = {
 				entryType: string;
 				details: Record<string, unknown>;
@@ -186,6 +195,7 @@ describe("governed initial continuation", () => {
 					},
 				},
 			];
+			renameSync(eventDir, originalDir);
 			try {
 				for (const mutation of mutations) {
 					const events = structuredClone(originalEvents);
@@ -193,10 +203,20 @@ describe("governed initial continuation", () => {
 						.filter((event) => event.kind === "session.entry-observed")
 						.map((event) => event.payload as unknown as Entry);
 					mutation.apply(sessionEntries);
-					writeFileSync(
-						logPath,
-						Buffer.concat(events.map((event) => endoFrameBytesV0(Buffer.from(canonicalEndoJsonV0(event))))),
-					);
+					const committed = mkdtempSync(join(tmpdir(), "endo-committed-continuation-"));
+					try {
+						const writer = attachEndoEventStoreWriterV0(committed, "pi.initial-child");
+						try {
+							for (const event of events) writer.store.ingest(event);
+						} finally {
+							writer.close();
+						}
+						rmSync(eventDir, { recursive: true, force: true });
+						renameSync(join(committed, "events"), eventDir);
+					} finally {
+						rmSync(committed, { recursive: true, force: true });
+					}
+					expect(readEndoStoreEventsV0(receipt.runtime.store)).toEqual(events);
 					const checked = await verifyInitialContinuationEvidenceV0(
 						fixture.source,
 						fixture.replay,
@@ -206,7 +226,8 @@ describe("governed initial continuation", () => {
 					expect(checked).toMatchObject({ status: "unverified", reason: mutation.expected });
 				}
 			} finally {
-				writeFileSync(logPath, originalLog);
+				rmSync(eventDir, { recursive: true, force: true });
+				renameSync(originalDir, eventDir);
 			}
 		} finally {
 			fixture.pi.setScenario("model-endpoint");
@@ -1084,7 +1105,12 @@ describe("governed initial continuation", () => {
 			(await verifyInitialContinuationEvidenceV0(fixture.source, fixture.replay, fixture.key, receiptPath)).status,
 		).toBe("unverified");
 		writeFileSync(blob, bytes);
-		appendFileSync(join(result.area, "evidence", "events", "events.log"), "partial");
+		const log = endoEventStreamPathV0(join(result.area, "evidence"), {
+			kind: "attachment",
+			attachmentId: "pi.initial-child",
+		});
+		expect(statSync(log).size).toBeGreaterThan(0);
+		appendFileSync(log, "partial");
 		expect(
 			(await verifyInitialContinuationEvidenceV0(fixture.source, fixture.replay, fixture.key, receiptPath)).status,
 		).toBe("unverified");

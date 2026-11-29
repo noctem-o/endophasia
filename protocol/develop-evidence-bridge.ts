@@ -10,6 +10,8 @@
 // - Protected-experiment results are ALWAYS labelled experimental, non-authoritative — never an authoritative protected PASS.
 // - No missing relationship is ever fabricated from timestamps, prompt text, filenames or agent self-reports.
 
+import type { EndoStreamCountV0 } from "../storage/event-store-read.ts";
+import type { EndoEventStreamKeyV0 } from "../storage/event-stream-path.ts";
 import type {
 	EndoAttemptBindingBoundByV0,
 	EndoProtectedAttemptAssociationV0,
@@ -310,6 +312,11 @@ export interface EndoBridgeProtectedExperimentV0 {
 	problem: string | null;
 }
 
+export interface EndoUnattributedWorkbenchSendsV1 {
+	readonly perStream: readonly { readonly stream: EndoEventStreamKeyV0; readonly count: EndoStreamCountV0 }[];
+	readonly total: EndoStreamCountV0;
+}
+
 export interface EndoDevelopEvidenceBridgeV0 {
 	schemaVersion: typeof ENDO_DEVELOP_EVIDENCE_BRIDGE_SCHEMA_V1;
 	readAtMs: number;
@@ -355,6 +362,7 @@ export interface EndoDevelopEvidenceBridgeV0 {
 			authorizationEventId: string | null;
 			briefDigestState: "matches" | "differs" | null;
 			unattributedWorkbenchSends: number | null;
+			unattributedWorkbenchSendsByStream?: EndoUnattributedWorkbenchSendsV1;
 		};
 		dispatch: {
 			source: "controller-observed" | "none" | "unknown";

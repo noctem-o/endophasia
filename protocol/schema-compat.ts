@@ -460,3 +460,13 @@ export const ENDO_DURABLE_SCHEMAS_V0: readonly EndoDurableSchemaV0[] = [
 		fixtures: [{ file: "minimal.json", sha256: "f255d64f2350e2b1827722f2777680b15a343081fbaf4cc94d2075dd5ab8d62e" }],
 	},
 ];
+
+export const ENDO_WIRE_SCHEMAS_V0: readonly EndoDurableSchemaV0[] = [
+	{
+		family: "endo.coordinator-status",
+		schemaVersion: "endo.coordinator-status.v1",
+		status: "current",
+		boundary: "protocol/coordinator-status.ts (Studio HTTP and OpenClaw status replies)",
+		fixtures: [{ file: "full.json", sha256: "4e73402934a8f4d5116e823dcd05befb006657dbdbd42ac135ffe10983ac2b4b" }],
+	},
+];

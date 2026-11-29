@@ -15,9 +15,12 @@
 import type { EndoDevelopAttemptStateV0 } from "./develop-attempts.ts";
 import type { EndoReceiptOutcomeV0, EndoReceiptRelationV0 } from "./develop-receipts.ts";
 import type { EndoDevelopTaskStatusV0 } from "./develop-tasks.ts";
+import { isWellFormedKindV0 } from "./identity.ts";
 import type { EndoRunOutcomeV0, EndoSessionOverviewV0 } from "./session-overview.ts";
+import { defineEndoVersionTableV0 } from "./versioned.ts";
 
 export const ENDO_COORDINATOR_STATUS_SCHEMA_V0 = "endo.coordinator-status.v0";
+export const ENDO_COORDINATOR_STATUS_SCHEMA_V1 = "endo.coordinator-status.v1";
 
 /** How long a session's newest recorded event may be old and still be read as current. Default 10 minutes. */
 export const ENDO_COORDINATOR_DEFAULT_STALE_AFTER_MS_V0 = 10 * 60 * 1000;
@@ -326,6 +329,160 @@ export interface EndoCoordinatorStatusV0 {
 	notEstablished: readonly string[];
 }
 
+const EVENT_COMPLETENESS = [
+	"complete",
+	"torn-tail",
+	"sealed",
+	"incomplete-uncertain",
+	"budget-exhausted",
+	"absent",
+	"unopenable",
+] as const;
+const EVENT_FINDINGS = [
+	"duplicate-event-id-across-streams",
+	"cross-stream-derivation",
+	"unresolved-derivation",
+	"foreign-producer-in-stream",
+	"discarded-bytes-beside-stream",
+	"attachment-directory-rejected",
+	"attachment-discovery-changed",
+	"attachments-unavailable",
+	"attachments-truncated",
+	"legacy-seal-drift",
+	"legacy-suffix-unreadable",
+	"commitment-inventory-unavailable",
+	"format-witness-unavailable",
+	"committed-log-loss",
+	"pre-watermark",
+	"uncommitted-suffix",
+	"format-barrier-broken",
+	"session-history-ambiguous",
+] as const;
+
+export type EndoCoordinatorEventCompletenessV1 = (typeof EVENT_COMPLETENESS)[number];
+export type EndoCoordinatorEventStreamKeyV1 = "legacy" | `attachment:${string}`;
+export type EndoCoordinatorEventFindingV1 =
+	| {
+			code: "duplicate-event-id-across-streams";
+			stream: EndoCoordinatorEventStreamKeyV1;
+			other: EndoCoordinatorEventStreamKeyV1;
+			eventId: string;
+			conflict: boolean;
+	  }
+	| { code: Exclude<(typeof EVENT_FINDINGS)[number], "duplicate-event-id-across-streams"> };
+export interface EndoCoordinatorEventCoverageV1 {
+	readonly scope: "store" | "selected";
+	readonly includedStreams: readonly EndoCoordinatorEventStreamKeyV1[];
+	readonly discoveryComplete: boolean;
+	readonly truncated: { readonly attachments: boolean; readonly bytes: boolean };
+	readonly skippedAttachmentNames: readonly string[];
+	readonly commitmentInventory: "verified" | "unavailable" | "not-required" | "not-read";
+	readonly verification: "global" | "local" | "unavailable";
+}
+export type EndoCoordinatorEventCountV1 =
+	| { readonly kind: "exact"; readonly count: number; readonly streams: readonly EndoCoordinatorEventStreamKeyV1[] }
+	| {
+			readonly kind: "atLeast";
+			readonly count: number;
+			readonly streams: readonly EndoCoordinatorEventStreamKeyV1[];
+			readonly uncertainStreams: readonly EndoCoordinatorEventStreamKeyV1[];
+	  }
+	| {
+			readonly kind: "unavailable";
+			readonly coverage: EndoCoordinatorEventCoverageV1;
+			readonly reason: "barrier" | "absent" | "insufficient-coverage";
+	  };
+type EventTail = { bytes: number; sha256: string };
+export interface EndoCoordinatorEventStreamV1 {
+	readonly stream: { readonly kind: "legacy" } | { readonly kind: "attachment"; readonly attachmentId: string };
+	readonly key: EndoCoordinatorEventStreamKeyV1;
+	readonly completeness: EndoCoordinatorEventCompletenessV1;
+	readonly localCompleteness: EndoCoordinatorEventCompletenessV1;
+	readonly verification: "global" | "local";
+	readonly recovery: {
+		readOnly: boolean;
+		truncated: boolean;
+		tail: EventTail | null;
+		recovered: boolean;
+		discarded: (EventTail & { preservedAt: string }) | null;
+		sealed: boolean;
+		corruptAt: number | null;
+		uncommittedTail?: EventTail;
+	} | null;
+	readonly watermark: {
+		length: number;
+		lastEventId: string | null;
+		prefixSha256: string | null;
+		bytesObserved: number;
+	} | null;
+	readonly freshness: { readAtMs: number; newestEventAtMs: number | null; eventsDatedAfterRead: number };
+	readonly reason: string | null;
+	readonly findings: readonly EndoCoordinatorEventFindingV1[];
+}
+
+export interface EndoCoordinatorSessionEventStandingV1 {
+	completeness: EndoCoordinatorEventCompletenessV1;
+	found: readonly EndoCoordinatorEventStreamKeyV1[];
+	uncertain: readonly EndoCoordinatorEventStreamKeyV1[];
+	discoveryIncomplete: boolean;
+}
+export interface EndoCoordinatorStatusV1
+	extends Omit<EndoCoordinatorStatusV0, "schemaVersion" | "sources" | "sessions"> {
+	schemaVersion: typeof ENDO_COORDINATOR_STATUS_SCHEMA_V1;
+	sources: Omit<EndoCoordinatorStatusV0["sources"], "events"> & {
+		events: EndoCoordinatorSourceV0 & {
+			completeness: EndoCoordinatorEventCompletenessV1;
+			streams: readonly EndoCoordinatorEventStreamKeyV1[];
+			discoveryComplete: boolean;
+			coverage: EndoCoordinatorEventCoverageV1;
+			count: EndoCoordinatorEventCountV1;
+			findings: readonly EndoCoordinatorEventFindingV1[];
+		};
+	};
+	eventStreams: readonly EndoCoordinatorEventStreamV1[];
+	sessions: (EndoCoordinatorSessionV0 & { eventStanding: EndoCoordinatorSessionEventStandingV1 })[];
+}
+
+export function endoCoordinatorWeakestEventStandingV1(
+	members: readonly EndoCoordinatorEventCompletenessV1[],
+): EndoCoordinatorEventCompletenessV1 {
+	return members.length === 0
+		? "absent"
+		: members.reduce(
+				(weakest, next) =>
+					EVENT_COMPLETENESS.indexOf(next) > EVENT_COMPLETENESS.indexOf(weakest) ? next : weakest,
+				"complete",
+			);
+}
+
+export function endoCoordinatorEventSourceStateV1(
+	state: EndoCoordinatorEventCompletenessV1,
+	verification: EndoCoordinatorEventCoverageV1["verification"],
+) {
+	if (verification !== "global") return "unavailable";
+	if (state === "complete") return "ready";
+	if (state === "torn-tail" || state === "sealed" || state === "incomplete-uncertain") return "partial";
+	return "unavailable";
+}
+
+export function endoCoordinatorEventDiscoveryStandingV1(
+	complete: boolean,
+	findings: readonly EndoCoordinatorEventFindingV1[],
+): readonly EndoCoordinatorEventCompletenessV1[] {
+	if (complete) return [];
+	if (
+		findings.some(
+			({ code }) =>
+				code === "format-barrier-broken" ||
+				code === "attachments-unavailable" ||
+				code === "attachment-directory-rejected",
+		)
+	)
+		return ["unopenable"];
+	if (findings.some(({ code }) => code === "attachments-truncated")) return ["budget-exhausted"];
+	return ["incomplete-uncertain"];
+}
+
 // ---- validation ---------------------------------------------------------------------------------------------------------------------
 
 export class EndoInvalidCoordinatorStatusV0 extends Error {
@@ -389,6 +546,278 @@ function link(v: unknown, what: string): Obj {
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
 	a.length === b.length && [...a].sort().join("\u0000") === [...b].sort().join("\u0000");
 
+function closed(value: unknown, keys: readonly string[], what: string): Obj {
+	const result = obj(value, what);
+	if (!sameSet(Object.keys(result), keys)) fail(`${what} has unexpected or missing fields`);
+	return result;
+}
+
+function nonNegativeCount(value: unknown, what: string): void {
+	if (!Number.isSafeInteger(value) || (value as number) < 0) fail(`${what} is not a nonnegative integer`);
+}
+
+function sha256OrNull(value: unknown, what: string): void {
+	if (value !== null && !/^[a-f0-9]{64}$/.test(str(value, what))) fail(`${what} is not a SHA-256 digest`);
+}
+
+function eventFindings(value: unknown, what: string): EndoCoordinatorEventFindingV1[] {
+	return arr(value, what).map((item) => {
+		const row = obj(item, what);
+		const code = oneOf(row.code, EVENT_FINDINGS, `${what}.code`);
+		if (code !== "duplicate-event-id-across-streams") {
+			closed(row, ["code"], what);
+			return { code };
+		}
+		closed(row, ["code", "stream", "other", "eventId", "conflict"], what);
+		const stream = eventStreamKey(row.stream, what);
+		const other = eventStreamKey(row.other, what);
+		if (stream === other || typeof row.conflict !== "boolean")
+			return fail(`${what} has an invalid duplicate finding`);
+		return { code, stream, other, eventId: str(row.eventId, what), conflict: row.conflict };
+	});
+}
+
+function eventStreamKey(value: unknown, what: string): EndoCoordinatorEventStreamKeyV1 {
+	const key = str(value, what);
+	if (key === "legacy") return key;
+	if (!key.startsWith("attachment:") || !isWellFormedKindV0(key.slice("attachment:".length)))
+		fail(`${what} has an invalid event stream key`);
+	return key as EndoCoordinatorEventStreamKeyV1;
+}
+
+function validateCoverage(value: unknown, streams: ReadonlyMap<string, unknown>) {
+	const coverage = closed(
+		value,
+		[
+			"scope",
+			"includedStreams",
+			"discoveryComplete",
+			"truncated",
+			"skippedAttachmentNames",
+			"commitmentInventory",
+			"verification",
+		],
+		"event read coverage",
+	);
+	if (coverage.scope !== "store" || typeof coverage.discoveryComplete !== "boolean")
+		fail("status needs store-scoped event discovery");
+	const verification = oneOf(
+		coverage.verification,
+		["global", "local", "unavailable"] as const,
+		"event coverage verification",
+	);
+	const inventory = oneOf(
+		coverage.commitmentInventory,
+		["verified", "unavailable", "not-required", "not-read"] as const,
+		"event commitment inventory",
+	);
+	if (eventStreamKeys(coverage.includedStreams, "coverage.includedStreams", streams).length !== streams.size)
+		fail("event coverage does not name every included stream");
+	const truncation = closed(coverage.truncated, ["attachments", "bytes"], "event coverage truncation");
+	if (typeof truncation.attachments !== "boolean" || typeof truncation.bytes !== "boolean")
+		fail("invalid event coverage truncation");
+	arr(coverage.skippedAttachmentNames, "skipped attachment names").forEach((name) => {
+		str(name, "skipped attachment name");
+	});
+	if (
+		verification === "global" &&
+		(!coverage.discoveryComplete ||
+			truncation.attachments ||
+			truncation.bytes ||
+			(inventory !== "verified" && inventory !== "not-required"))
+	)
+		fail("global event verification requires complete coverage");
+	return { verification, inventory, discoveryComplete: coverage.discoveryComplete };
+}
+
+function eventStreamKeys(value: unknown, what: string, streams: ReadonlyMap<string, unknown>): string[] {
+	const keys = arr(value, what).map((key) => str(key, what));
+	if (new Set(keys).size !== keys.length || keys.some((key) => !streams.has(key)))
+		fail(`${what} names an unknown or repeated event stream`);
+	return keys;
+}
+
+function eventStandingV1(status: Obj, source: Obj, readAtMs: number) {
+	const streams = new Map<string, EndoCoordinatorEventCompletenessV1>();
+	const verificationByStream = new Set<string>();
+	const evidenceStreams = new Set<string>();
+	let verifiedCount = 0;
+	for (const value of arr(status.eventStreams, "eventStreams")) {
+		const row = closed(
+			value,
+			[
+				"stream",
+				"key",
+				"completeness",
+				"localCompleteness",
+				"verification",
+				"recovery",
+				"watermark",
+				"freshness",
+				"reason",
+				"findings",
+			],
+			"eventStreams item",
+		);
+		const stream = obj(row.stream, "event stream identity");
+		const kind = oneOf(stream.kind, ["legacy", "attachment"] as const, "event stream kind");
+		let key = "legacy";
+		if (kind === "legacy") closed(stream, ["kind"], "event stream identity");
+		else {
+			closed(stream, ["kind", "attachmentId"], "event stream identity");
+			const id = str(stream.attachmentId, "attachment id");
+			if (!isWellFormedKindV0(id)) fail("invalid event stream attachment id");
+			key = `attachment:${id}`;
+		}
+		if (row.key !== key || streams.has(key)) fail("invalid or repeated event stream key");
+		const state = oneOf(row.completeness, EVENT_COMPLETENESS, "event stream completeness");
+		streams.set(key, state);
+		oneOf(row.localCompleteness, EVENT_COMPLETENESS, "event stream local completeness");
+		const verification = oneOf(row.verification, ["global", "local"] as const, "event stream verification");
+		verificationByStream.add(verification);
+		if (state === "complete" && verification !== "global") fail("a locally verified stream cannot be complete");
+		if (row.reason !== null) str(row.reason, "event stream reason");
+		const freshness = closed(
+			row.freshness,
+			["readAtMs", "newestEventAtMs", "eventsDatedAfterRead"],
+			"event stream freshness",
+		);
+		const observedAt = num(freshness.readAtMs, "event stream read time");
+		if (
+			observedAt > readAtMs ||
+			(freshness.newestEventAtMs !== null && num(freshness.newestEventAtMs, "newest event time") > observedAt)
+		)
+			fail("event stream freshness is dated after the read");
+		nonNegativeCount(freshness.eventsDatedAfterRead, "future event count");
+		const findings = eventFindings(row.findings, "event stream findings");
+		if (
+			state === "complete" &&
+			(row.recovery === null ||
+				row.watermark === null ||
+				row.reason !== null ||
+				findings.some((finding) => finding.code !== "duplicate-event-id-across-streams" || finding.conflict))
+		)
+			fail("complete event stream lacks a clean read");
+		if (row.recovery !== null) {
+			const recovery = obj(row.recovery, "event stream recovery");
+			closed(
+				recovery,
+				[
+					"readOnly",
+					"truncated",
+					"tail",
+					"recovered",
+					"discarded",
+					"sealed",
+					"corruptAt",
+					...(Object.hasOwn(recovery, "uncommittedTail") ? ["uncommittedTail"] : []),
+				],
+				"event stream recovery",
+			);
+			if (Object.hasOwn(recovery, "uncommittedTail")) {
+				const tail = closed(recovery.uncommittedTail, ["bytes", "sha256"], "uncommitted event tail");
+				nonNegativeCount(tail.bytes, "uncommitted tail bytes");
+				sha256OrNull(str(tail.sha256, "uncommitted tail digest"), "uncommitted tail digest");
+			}
+			if (
+				recovery.readOnly !== true ||
+				recovery.recovered !== false ||
+				recovery.discarded !== null ||
+				typeof recovery.truncated !== "boolean" ||
+				typeof recovery.sealed !== "boolean" ||
+				recovery.truncated !== (recovery.tail !== null) ||
+				recovery.sealed !== (recovery.corruptAt !== null)
+			)
+				fail("invalid read-only event stream recovery");
+			if (recovery.corruptAt !== null) nonNegativeCount(recovery.corruptAt, "corrupt frame");
+			if (recovery.tail !== null) {
+				const tail = closed(recovery.tail, ["bytes", "sha256"], "event stream tail");
+				nonNegativeCount(tail.bytes, "tail bytes");
+				sha256OrNull(str(tail.sha256, "tail digest"), "tail digest");
+			}
+			if (
+				(state === "complete" && (recovery.sealed || recovery.truncated)) ||
+				(state === "torn-tail" && (!recovery.truncated || recovery.sealed)) ||
+				(state === "sealed" && !recovery.sealed)
+			)
+				fail("event stream completeness disagrees with its recovery");
+		} else if (state === "torn-tail" || state === "sealed") fail("damaged event stream lacks recovery");
+		if (row.watermark !== null) {
+			const watermark = closed(
+				row.watermark,
+				["length", "lastEventId", "prefixSha256", "bytesObserved"],
+				"event stream watermark",
+			);
+			nonNegativeCount(watermark.length, "watermark length");
+			verifiedCount += watermark.length as number;
+			if ((watermark.length as number) > 0 && verification === "global") evidenceStreams.add(key);
+			nonNegativeCount(watermark.bytesObserved, "watermark bytes");
+			if (watermark.lastEventId !== null) str(watermark.lastEventId, "watermark event id");
+			sha256OrNull(watermark.prefixSha256, "watermark digest");
+		}
+	}
+	const keys = eventStreamKeys(source.streams, "sources.events.streams", streams);
+	if (keys.length !== streams.size) fail("sources.events does not include every event stream");
+	const findings = eventFindings(source.findings, "sources.events.findings");
+	if (typeof source.discoveryComplete !== "boolean") fail("invalid event stream discovery standing");
+	const discovery = endoCoordinatorEventDiscoveryStandingV1(source.discoveryComplete as boolean, findings);
+	if (
+		source.discoveryComplete &&
+		findings.some(
+			({ code }) =>
+				code === "format-barrier-broken" ||
+				code === "attachments-unavailable" ||
+				code === "attachments-truncated" ||
+				code === "attachment-directory-rejected",
+		)
+	)
+		fail("event stream discovery is declared complete despite a finding");
+	const completeness = endoCoordinatorWeakestEventStandingV1([...streams.values(), ...discovery]);
+	const coverage = validateCoverage(source.coverage, streams);
+	const barrierBroken = findings.some(({ code }) => code === "format-barrier-broken");
+	if (
+		coverage.discoveryComplete !== source.discoveryComplete ||
+		[...verificationByStream].some((v) => v !== coverage.verification) ||
+		barrierBroken !== (coverage.verification === "unavailable") ||
+		(barrierBroken && streams.size > 0) ||
+		source.completeness !== completeness ||
+		source.state !== endoCoordinatorEventSourceStateV1(completeness, coverage.verification)
+	)
+		fail("sources.events disagrees with event stream standing or coverage");
+	const count = obj(source.count, "event count");
+	const kind = oneOf(count.kind, ["unavailable", "atLeast", "exact"] as const, "event count kind");
+	if (kind === "unavailable") {
+		closed(count, ["kind", "coverage", "reason"], "event count");
+		const reason = oneOf(count.reason, ["barrier", "absent", "insufficient-coverage"] as const, "event count reason");
+		validateCoverage(count.coverage, streams);
+		if (coverage.verification === "global" || barrierBroken !== (reason === "barrier"))
+			fail("event count availability disagrees with event coverage");
+		if (JSON.stringify(count.coverage) !== JSON.stringify(source.coverage))
+			fail("event count coverage disagrees with source coverage");
+	} else {
+		closed(
+			count,
+			kind === "exact" ? ["kind", "count", "streams"] : ["kind", "count", "streams", "uncertainStreams"],
+			"event count",
+		);
+		nonNegativeCount(count.count, "event count");
+		const names = eventStreamKeys(count.streams, "event count streams", streams);
+		const uncertain = [...streams]
+			.filter(([, state]) => state !== "complete" || coverage.inventory !== "verified")
+			.map(([key]) => key);
+		if (
+			coverage.verification !== "global" ||
+			count.count !== verifiedCount ||
+			names.length !== streams.size ||
+			(kind === "exact"
+				? uncertain.length !== 0 || coverage.inventory !== "verified"
+				: !sameSet(eventStreamKeys(count.uncertainStreams, "event count uncertain streams", streams), uncertain))
+		)
+			fail("event count disagrees with verified stream evidence");
+	}
+	return { streams, discovery, evidenceStreams };
+}
+
 /**
  * Check that a value is a coordinator status of this version, with every closed vocabulary closed, AND that its labels follow from
  * what it states: freshness ages are recomputed from the read time, `active` and `fresh` are re-derived from the staleness window and
@@ -397,9 +826,114 @@ const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
  * on what the CLI printed before relaying anything, and refuses another version rather than guessing at its meaning.
  */
 export function validateEndoCoordinatorStatusV0(value: unknown): EndoCoordinatorStatusV0 {
+	validateCoordinatorStatus(value, false);
+	return value as EndoCoordinatorStatusV0;
+}
+
+export const ENDO_COORDINATOR_STATUS_WIRE_VERSIONS_V1 = defineEndoVersionTableV0<EndoCoordinatorStatusV1>(
+	"endo.coordinator-status",
+	[
+		[
+			ENDO_COORDINATOR_STATUS_SCHEMA_V1,
+			(value) => {
+				try {
+					return validateEndoCoordinatorStatusV1(value);
+				} catch (error) {
+					if (error instanceof EndoInvalidCoordinatorStatusV0) return null;
+					throw error;
+				}
+			},
+		],
+	],
+);
+
+export function validateEndoCoordinatorStatusV1(value: unknown): EndoCoordinatorStatusV1 {
+	validateCoordinatorStatus(value, true);
+	return value as EndoCoordinatorStatusV1;
+}
+
+export function validateEndoCoordinatorStatus(value: unknown): EndoCoordinatorStatusV0 | EndoCoordinatorStatusV1 {
+	return obj(value, "status").schemaVersion === ENDO_COORDINATOR_STATUS_SCHEMA_V1
+		? validateEndoCoordinatorStatusV1(value)
+		: validateEndoCoordinatorStatusV0(value);
+}
+
+function coordinatorWireV1(s: Obj): void {
+	const shape = (value: unknown, keys: string, what: string) => closed(value, keys.split(" "), what);
+	const checkFreshness = (value: unknown) => shape(value, "state observedAtMs ageMs reason", "freshness");
+	const checkLink = (value: unknown) =>
+		shape(value, "taskId sessionId via basis source attemptId launchId recordedAtMs inLog", "session link");
+	shape(
+		s,
+		"schemaVersion readAtMs staleAfterMs authority scope sources projects sessions unlistedSessions attention findings notEstablished eventStreams",
+		"status",
+	);
+	shape(s.authority, "kind grants writes decisionAuthority notes", "authority");
+	shape(s.scope, "requested projects unknown", "scope");
+	shape(s.unlistedSessions, "unknownRelationship unknownActive outOfScope", "unlisted sessions");
+	for (const item of arr(s.attention, "attention")) shape(item, "kind subject text", "attention item");
+	for (const item of arr(s.findings, "findings")) shape(item, "code severity subject text", "finding");
+	const sources = shape(s.sources, "tasks attempts events", "sources");
+	for (const name of ["tasks", "attempts", "events"] as const) {
+		const source = shape(
+			sources[name],
+			name === "events"
+				? "state freshness detail completeness streams coverage discoveryComplete findings count"
+				: "state freshness detail",
+			`sources.${name}`,
+		);
+		checkFreshness(source.freshness);
+	}
+	for (const value of arr(s.projects, "projects")) {
+		const p = shape(value, "id name source head freshness counts tasks", "project");
+		checkFreshness(p.freshness);
+		if (p.head !== null) shape(p.head, "commit clean", "project HEAD");
+		closed(p.counts, ENDO_COORDINATOR_PHASES_V0, "project counts");
+		for (const value of arr(p.tasks, "tasks")) {
+			const t = shape(
+				value,
+				"taskId projectId title status phase statusSource updatedAtMs revision attempts verification gaps sessions association",
+				"task",
+			);
+			const attempts = shape(t.attempts, "count latest", "attempts");
+			if (attempts.latest !== null)
+				shape(attempts.latest, "id state stateBasis preparedAtMs sendAuthorized", "latest attempt");
+			const v = shape(
+				t.verification,
+				"state basis receiptReadComplete incomplete freshness results moreResults",
+				"verification",
+			);
+			checkFreshness(v.freshness);
+			for (const result of arr(v.results, "results"))
+				shape(
+					result,
+					"command reading outcome relation freshness attemptId receiptId commit startedAtMs basis",
+					"verification result",
+				);
+			for (const gap of arr(t.gaps, "gaps")) shape(gap, "code text", "gap");
+			for (const session of arr(t.sessions, "task sessions")) checkLink(session);
+		}
+	}
+	for (const value of arr(s.sessions, "sessions")) {
+		const x = shape(
+			value,
+			"sessionId runtime runtimeSessionId observation recordedState stateBasis freshness firstEventAtMs lastEventAtMs openRun lastRun activity moreActivity counts association links eventStanding",
+			"session",
+		);
+		checkFreshness(x.freshness);
+		if (x.openRun !== null) shape(x.openRun, "turns basis", "open run");
+		if (x.lastRun !== null) shape(x.lastRun, "outcome turns basis", "last run");
+		shape(x.counts, "events agentReported controllerObserved unclassified anomalies", "session counts");
+		for (const activity of arr(x.activity, "activity")) shape(activity, "kind atMs basis eventId", "activity item");
+		for (const link of arr(x.links, "session links")) checkLink(link);
+	}
+}
+
+function validateCoordinatorStatus(value: unknown, v1: boolean): void {
 	const s = obj(value, "status");
-	if (s.schemaVersion !== ENDO_COORDINATOR_STATUS_SCHEMA_V0)
-		fail(`schemaVersion is not ${ENDO_COORDINATOR_STATUS_SCHEMA_V0}`);
+	const schema = v1 ? ENDO_COORDINATOR_STATUS_SCHEMA_V1 : ENDO_COORDINATOR_STATUS_SCHEMA_V0;
+	if (s.schemaVersion !== schema) fail(`schemaVersion is not ${schema}`);
+	if (v1) coordinatorWireV1(s);
 	const readAtMs = num(s.readAtMs, "readAtMs");
 	const staleAfterMs = num(s.staleAfterMs, "staleAfterMs");
 	if (
@@ -447,6 +981,7 @@ export function validateEndoCoordinatorStatusV0(value: unknown): EndoCoordinator
 		if (needed !== undefined && !hasFinding(needed)) fail(`sources.${key} is ${state} without its ${needed} finding`);
 		sourceState[key] = state;
 	}
+	const eventStanding = v1 ? eventStandingV1(s, obj(sources.events, "sources.events"), readAtMs) : null;
 
 	const scope = obj(s.scope, "scope");
 	const requested =
@@ -605,7 +1140,36 @@ export function validateEndoCoordinatorStatusV0(value: unknown): EndoCoordinator
 			if (fr.state === "fresh" && stale) fail(`${w} is fresh but older than the staleness window`);
 			if (fr.state === "stale" && !stale) fail(`${w} is stale but within the staleness window`);
 		}
-		if (fr.state === "fresh" && sourceState.events !== "ready")
+		if (eventStanding !== null) {
+			const standing = closed(
+				x.eventStanding,
+				["completeness", "found", "uncertain", "discoveryIncomplete"],
+				`${w}.eventStanding`,
+			);
+			const found = eventStreamKeys(standing.found, `${w}.eventStanding.found`, eventStanding.streams);
+			const uncertain = eventStreamKeys(standing.uncertain, `${w}.eventStanding.uncertain`, eventStanding.streams);
+			if (
+				found.length === 0 ||
+				found.some((key) => !eventStanding.evidenceStreams.has(key)) ||
+				!sameSet(
+					uncertain,
+					[...eventStanding.streams].filter(([, state]) => state !== "complete").map(([key]) => key),
+				) ||
+				standing.discoveryIncomplete !== eventStanding.discovery.length > 0
+			)
+				fail(`${w}.eventStanding does not match its event streams`);
+			const multipleAttachments = found.filter((key) => key !== "legacy").length > 1;
+			const completeness = endoCoordinatorWeakestEventStandingV1([
+				...new Set([...found, ...uncertain].map((key) => eventStanding.streams.get(key)!)),
+				...eventStanding.discovery,
+			]);
+			if (
+				multipleAttachments ||
+				standing.completeness !== completeness ||
+				(fr.state !== "incomplete" && completeness !== "complete")
+			)
+				fail(`${w} is fresh or claims stronger evidence than its event streams`);
+		} else if (fr.state === "fresh" && sourceState.events !== "ready")
 			fail(`${w} is fresh from an event log not read whole`);
 		arr(x.activity, `${w}.activity`).forEach((av, ai) => {
 			oneOf(obj(av, `${w}.activity[${ai}]`).basis, ENDO_COORDINATOR_BASES_V0, `${w}.activity[${ai}].basis`);
@@ -644,5 +1208,4 @@ export function validateEndoCoordinatorStatusV0(value: unknown): EndoCoordinator
 	arr(s.notEstablished, "notEstablished").forEach((n, i) => {
 		str(n, `notEstablished[${i}]`);
 	});
-	return value as EndoCoordinatorStatusV0;
 }

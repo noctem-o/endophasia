@@ -61,8 +61,9 @@ import { endoPlannedReadingV0, endoShownOutputV0 } from "../runtime/contracts/de
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { attemptProtectedRunCommandV0 } from "./attempt-protected.ts";
-import { endoDevelopObservationsV0, endoSessionLogV0 } from "./develop-service.ts";
+import { endoDevelopObservationsV0 } from "./develop-service.ts";
 import { flagsOf } from "./develop-tasks.ts";
 import { endoVersionV0 } from "./help.ts";
 
@@ -88,7 +89,7 @@ function unwrap<T>(result: DevelopAttemptsResultV0<T>): T {
 
 const serviceAt = (root: string) =>
 	new DevelopAttemptsServiceV0(new DevelopTasksStoreV0(root), new DevelopAttemptsStoreV0(root), {
-		sessionLog: () => endoSessionLogV0(root),
+		sessionLog: () => readEndoEventStoreV0(root),
 	});
 
 const print = (value: unknown): void => {
@@ -172,6 +173,9 @@ const shown = (r: DevelopAttemptReportV0) => ({
 	records: r.records,
 	damaged: r.damaged,
 	unattributedWorkbenchSends: r.unattributedWorkbenchSends,
+	...(r.unattributedWorkbenchSendsByStream === undefined
+		? {}
+		: { unattributedWorkbenchSendsByStream: r.unattributedWorkbenchSendsByStream }),
 	execution:
 		r.execution === null
 			? null

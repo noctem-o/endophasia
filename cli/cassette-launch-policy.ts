@@ -8,9 +8,10 @@ import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
+import { endoCountStreamEventsV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { readEndoWorkspaceArchiveV0 } from "../storage/workspace-snapshot.ts";
+import { completeEndoEventStreamsV0 } from "./event-evidence.ts";
 import { supportedInitialRuntimeArchiveV0 } from "./initial-runtime-archive.ts";
-import { readEndoStoreEventsV0 } from "./trajectory.ts";
 
 export const PI_CASSETTE_GOVERNED_DRIVER_V0 = "pi-cassette-driver.3";
 function record(value: unknown): Record<string, unknown> {
@@ -45,23 +46,28 @@ export function assertGovernedCassetteArchiveV0(
 
 /** Exclude only the store-local session directory from the reproducible launch evidence. */
 export function governedCassetteLaunchEvidenceV0(root: string, provider: string, model: string, sessionId: string) {
-	const events = readEndoStoreEventsV0(root);
-	const attached = events.filter((event) => event.kind === "harness.attached");
+	const read = readEndoEventStoreV0(root);
+	const streams = completeEndoEventStreamsV0(root, read);
+	const isAttached = (event: EndoEventV0) => event.kind === "harness.attached";
+	const { total: attached } = endoCountStreamEventsV0(read, isAttached);
 	if (
-		attached.length !== 1 ||
-		events.some((event) =>
-			[
-				"harness.session-mismatch",
-				"harness.output-limit-exceeded",
-				"harness.runtime-changed",
-				"harness.protocol-fault",
-				"tool.started",
-				"tool.finished",
-			].includes(event.kind),
+		attached.kind !== "exact" ||
+		attached.count !== 1 ||
+		streams.some(({ events }) =>
+			events.some((event) =>
+				[
+					"harness.session-mismatch",
+					"harness.output-limit-exceeded",
+					"harness.runtime-changed",
+					"harness.protocol-fault",
+					"tool.started",
+					"tool.finished",
+				].includes(event.kind),
+			),
 		)
 	)
 		throw new TypeError("ambiguous governed cassette attachment");
-	const fact = record(attached[0]!.payload);
+	const fact = record(streams.flatMap(({ events }) => events.filter(isAttached))[0]!.payload);
 	const args = piRpcArgumentsV0({
 		executable: "pi",
 		cwd: "/",
@@ -104,11 +110,13 @@ export function governedCassetteSourceV0(source: string, events: readonly EndoEv
 	if (!governed) {
 		if (
 			steps.some((step) => step.launchEvidence !== undefined) ||
-			readEndoStoreEventsV0(source).some(
-				(event) =>
-					event.kind === "harness.attached" &&
-					Array.isArray(record(event.payload).args) &&
-					(record(event.payload).args as unknown[]).includes("--no-tools"),
+			completeEndoEventStreamsV0(source).some(({ events }) =>
+				events.some(
+					(event) =>
+						event.kind === "harness.attached" &&
+						Array.isArray(record(event.payload).args) &&
+						(record(event.payload).args as unknown[]).includes("--no-tools"),
+				),
 			)
 		)
 			throw new TypeError("legacy cassette cannot declare a governed profile");

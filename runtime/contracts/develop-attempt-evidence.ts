@@ -182,6 +182,7 @@ export interface EndoAttemptEvidenceV0 {
 		 * id. Plain prompts or this attempt's send; none is attributed.
 		 */
 		unattributedWorkbenchSends: number | null;
+		unattributedWorkbenchSendsByStream?: DevelopAttemptReportV0["unattributedWorkbenchSendsByStream"];
 		/** The store's reasons for the files at this attempt's record names that are not usable (no contents). */
 		damaged: { record: "handoff" | "outcome" | "authorized"; reason: string }[];
 		approvedOn: "workbench-terminal" | null;
@@ -380,6 +381,9 @@ export function endoAttemptEvidenceV0(input: EndoAttemptEvidenceInputV0): EndoAt
 			authorizationRecord,
 			authorizedAtMs: x?.authorizedAtMs ?? null,
 			unattributedWorkbenchSends: authorizationRecord === "damaged" ? report.unattributedWorkbenchSends : null,
+			...(authorizationRecord !== "damaged" || report.unattributedWorkbenchSendsByStream === undefined
+				? {}
+				: { unattributedWorkbenchSendsByStream: report.unattributedWorkbenchSendsByStream }),
 			damaged: report.damaged.flatMap((p) => {
 				const kind = /\.(handoff|outcome|authorized)\.json$/.exec(p.name)?.[1] as
 					| "handoff"
@@ -401,7 +405,12 @@ export function endoAttemptEvidenceV0(input: EndoAttemptEvidenceInputV0): EndoAt
 			brief: x?.brief ?? null,
 		},
 		pi: {
-			source: authorizationRecord === "damaged" ? "unknown" : x === null ? "none" : "pi-report",
+			source:
+				authorizationRecord === "damaged" || report.streamExecutionUnavailable
+					? "unknown"
+					: x === null
+						? "none"
+						: "pi-report",
 			disposition: x?.disposition ?? null,
 			run: x?.run ?? null,
 			runLabel:
@@ -482,6 +491,15 @@ export function endoBehaviourLineV0(b: NonNullable<EndoAcceptanceLedgerV0["check
 	return `${expected}; observed ${exit}, ${o.stdoutBytes} byte(s), output ${same ? "the same" : "different"}${!same && o.kept.state !== "text" ? " (not kept: run again with --keep-output to see it)" : ""}${where}`;
 }
 
+export function endoUnattributedSendsLineV0(
+	report: NonNullable<DevelopAttemptReportV0["unattributedWorkbenchSendsByStream"]>,
+): string {
+	const { total } = report;
+	if (total.kind === "unavailable") return `Unattributed workbench send count unavailable (${total.reason})`;
+	const limit = total.kind === "exact" ? "" : ` (uncertain: ${total.uncertainStreams.join(", ")})`;
+	return `${total.kind === "atLeast" ? "At least " : ""}${total.count} workbench dispatch record(s) in the event streams are accounted for by no readable authorisation; none is attributed to this attempt${limit}`;
+}
+
 /** The reading as a few lines of plain text for a terminal: each line says whose it is. */
 export function renderEndoAttemptEvidenceV0(e: EndoAttemptEvidenceV0): string {
 	const short = (c: string) => c.slice(0, 12);
@@ -506,11 +524,13 @@ export function renderEndoAttemptEvidenceV0(e: EndoAttemptEvidenceV0): string {
 			(d) =>
 				`  damaged   [observed] this attempt's ${d.record} record is not usable (${d.reason}); it is not read as absent`,
 		),
-		...(e.sent.unattributedWorkbenchSends === null
-			? []
-			: [
-					`  log       [observed] ${e.sent.unattributedWorkbenchSends} workbench send(s) in the session log are accounted for by no readable authorisation; none is attributed to this attempt`,
-				]),
+		...(e.sent.unattributedWorkbenchSendsByStream !== undefined
+			? [`  log       [observed] ${endoUnattributedSendsLineV0(e.sent.unattributedWorkbenchSendsByStream)}`]
+			: e.sent.unattributedWorkbenchSends === null
+				? []
+				: [
+						`  log       [observed] ${e.sent.unattributedWorkbenchSends} workbench send(s) in the session log are accounted for by no readable authorisation; none is attributed to this attempt`,
+					]),
 		`  run       [${e.pi.source === "pi-report" ? "Pi's report" : e.pi.source}] ${e.pi.runLabel}.`,
 		`  candidate [none] no record names one; checked at: ${e.candidate.checkedCommits.length === 0 ? "nothing" : e.candidate.checkedCommits.map(short).join(", ")}`,
 		`  tree now  [observed] ${e.checks.current === null ? "unavailable" : `${short(e.checks.current.commit)}${e.checks.current.clean ? ", clean" : ", with uncommitted changes"}`}${e.checks.comparedWith === null ? "" : ` (${e.checks.comparedWith})`}`,

@@ -166,7 +166,7 @@ export { git as runGit };
  * (a Unix socket's path is limited to about 107 bytes). A run directory is checked against it before anything is created.
  */
 export const CONTROL_SOCKET_MAX_BYTES = 100;
-const socketPathOf = (run: string) => endoControlSocketV0(join(run, "store"));
+const socketPathOf = (run: string) => endoControlSocketV0(join(run, "store"), "pi.default");
 
 /** Why `run` cannot host a workbench (its control socket path would be too long), or null. */
 export function runDirectoryProblem(run: string): string | null {

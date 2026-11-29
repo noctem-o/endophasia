@@ -111,7 +111,7 @@ import {
 	samplingOfParameters,
 	summarizeEndoCellHarnessSurfacesV0,
 } from "./experiment-surface.ts";
-import { readEndoStoreEventsV0, trajectoryFromStoreV0 } from "./trajectory.ts";
+import { readEndoStoreEventsForAttachmentV0, trajectoryFromStoreV0 } from "./trajectory.ts";
 
 export const ENDO_EXPERIMENT_RUNNER_VERSION_V0 = "endo-experiment-runner.3";
 export const ENDO_EXPERIMENT_REPORT_SCHEMA_V0 = "endo.experiment-report.v2";
@@ -539,7 +539,7 @@ async function gatherControlEvidence(
 		} finally {
 			await proxy.flush();
 			proxy.log = null;
-			studyLog.close();
+			await studyLog.close();
 			rmSync(scratchRoot, { recursive: true, force: true });
 		}
 		for (const member of members) out.set(member.id, evidenceRoot);
@@ -612,7 +612,13 @@ async function runTrial(
 	} catch (caught) {
 		error = String((caught as Error).message ?? caught).slice(0, 2000);
 	}
-	const events = existsSync(join(store, "events")) ? readEndoStoreEventsV0(store) : [];
+	let session: string | null = null;
+	try {
+		if (error === null || existsSync(join(store, "events")))
+			session = sessionOf(readEndoStoreEventsForAttachmentV0(store, "pi.default"));
+	} catch (caught) {
+		error = String((caught as Error).message ?? caught).slice(0, 2000);
+	}
 	const capture = existsSync(join(store, "capture", "events")) ? readEndoCaptureEventsV0(store) : [];
 	return {
 		schemaVersion: ENDO_EXPERIMENT_TRIAL_WRITE_VERSION_V0,
@@ -628,7 +634,7 @@ async function runTrial(
 			.slice(dir.length + 1)
 			.split(sep)
 			.join("/"),
-		session: sessionOf(events),
+		session,
 		exchanges: capture.filter(
 			(event) => event.kind === "capture.exchange-ended" && event.producer === "capture:record",
 		).length,

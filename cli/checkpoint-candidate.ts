@@ -22,10 +22,11 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0, EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { compareEndoTrajectoriesV0 } from "../runtime/contracts/trajectory.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { readEndoWorkspaceArchiveV0 } from "../storage/workspace-snapshot.ts";
 import { verifyGovernedCassetteReplayV0 } from "./cassette-launch-policy.ts";
 import { type PiCassetteReplayReportV0, piCassetteScriptV0, storeTrajectory } from "./cassette-session.ts";
+import { completeEndoEventEvidenceV0 } from "./event-evidence.ts";
 
 export const ENDO_CHECKPOINT_CANDIDATE_FILE_V0 = "replay-artifacts/checkpoint-candidate.json";
 export type EndoCheckpointQualificationV0 =
@@ -41,20 +42,7 @@ function refusal(reason: string): EndoCheckpointQualificationV0 {
 
 /** A readable prefix is not a complete evidence log. Inspect it without recovering or changing the store. */
 export function completeEvidenceStore(root: string): boolean {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
-	try {
-		const recovery = store.recovery();
-		return (
-			!recovery.truncated &&
-			!recovery.sealed &&
-			!recovery.recovered &&
-			recovery.corruptAt === null &&
-			recovery.tail === null &&
-			recovery.discarded === null
-		);
-	} finally {
-		store.close();
-	}
+	return completeEndoEventEvidenceV0(readEndoEventStoreV0(root));
 }
 
 /** Rebuild the candidate from verified stores. The optional report is checked, never accepted as proof by itself. */

@@ -30,7 +30,7 @@ import {
 	localOperatorAuthorityV0,
 } from "../runtime/contracts/intervention.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -207,7 +207,7 @@ async function untilStreaming(session: PiSessionAttachmentV0): Promise<void> {
 }
 
 function events(root: string): EndoEventV0[] {
-	const store = createEndoDurableEventStoreV0(root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(root, { kind: "attachment", attachmentId: "pi.default" });
 	const all: EndoEventV0[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });

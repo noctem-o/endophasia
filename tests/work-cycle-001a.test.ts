@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { detectContainmentV0 } from "../adapters/sandbox/containment.ts";
+import { endoControlSocketV0 } from "../cli/control.ts";
 import {
 	attachArgs,
 	capturedChatBodies,
@@ -243,8 +244,9 @@ describe("WORK-CYCLE-001A pieces that need no terminal", () => {
 	it("a run directory too deep for the workbench's control socket is refused before anything is created (WORK-CYCLE-001B human run)", () => {
 		const parent = realpathSync(mkdtempSync(join(tmpdir(), "endo-wc-deep-")));
 		cleanup.push(() => rmSync(parent, { recursive: true, force: true }));
-		// "<run>/store/control/endpoint.sock" is the run's path plus 28 bytes; the workbench refuses more than 100 (cli/control.ts).
-		const fits = join(parent, "x".repeat(100 - 28 - parent.length - 1));
+		// The workbench serves <run>/store/control/pi.default/endpoint.sock and refuses more than 100 bytes.
+		const suffix = Buffer.byteLength(endoControlSocketV0("/store", "pi.default"));
+		const fits = join(parent, "x".repeat(100 - suffix - parent.length - 1));
 		const deep = `${fits}y`;
 		expect(runDirectoryProblem(fits)).toBeNull();
 		expect(runDirectoryProblem(deep)).toMatch(

@@ -19,6 +19,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { readEndoExperimentRunRecordFileV0 } from "../cli/experiment-artifacts.ts";
 import { createEndoEvidenceLedgerV0, ENDO_EVIDENCE_RECORD_VERSIONS_V0 } from "../evolution/evidence.ts";
 import { ENDO_CHECKPOINT_CANDIDATE_VERSIONS_V0 } from "../protocol/checkpoint-candidate.ts";
+import { ENDO_COORDINATOR_STATUS_WIRE_VERSIONS_V1 } from "../protocol/coordinator-status.ts";
 import {
 	ENDO_EVALUATION_PROFILE_VERSIONS_V0,
 	ENDO_EVALUATION_RESULT_PROFILE_VERSIONS_V0,
@@ -50,7 +51,7 @@ import { ENDO_HARNESS_REGISTRY_RECORD_VERSIONS_V0 } from "../protocol/harness.ts
 import { ENDO_HARNESS_SURFACE_VERSIONS_V0 } from "../protocol/harness-surface.ts";
 import { ENDO_INITIAL_BRANCH_SET_VERSIONS_V0 } from "../protocol/initial-branch-set.ts";
 import { ENDO_INITIAL_CHILD_EXECUTION_VERSIONS_V0 } from "../protocol/initial-child-execution.ts";
-import { ENDO_DURABLE_SCHEMAS_V0 } from "../protocol/schema-compat.ts";
+import { ENDO_DURABLE_SCHEMAS_V0, ENDO_WIRE_SCHEMAS_V0 } from "../protocol/schema-compat.ts";
 import { ENDO_STORE_FORMAT_VERSIONS_V0 } from "../protocol/store-format.ts";
 import { EndoSchemaVersionErrorV0, type EndoVersionTableV0, readEndoVersionedV0 } from "../protocol/versioned.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
@@ -64,6 +65,10 @@ import {
 	ENDO_WORKSPACE_ARCHIVE_WRITE_VERSION_V0,
 	readEndoWorkspaceArchiveV0,
 } from "../storage/workspace-snapshot.ts";
+
+const SCHEMAS = [...ENDO_DURABLE_SCHEMAS_V0, ...ENDO_WIRE_SCHEMAS_V0].sort((a, b) =>
+	a.schemaVersion < b.schemaVersion ? -1 : a.schemaVersion > b.schemaVersion ? 1 : 0,
+);
 
 const FIXTURES = join(import.meta.dirname, "fixtures", "schema-compat");
 
@@ -86,6 +91,7 @@ const TABLES: readonly EndoVersionTableV0<unknown>[] = [
 	ENDO_EXPERIMENT_PLAN_VERSIONS_V0,
 	ENDO_EXPERIMENT_TRIAL_VERSIONS_V0,
 	ENDO_HARNESS_SURFACE_VERSIONS_V0,
+	ENDO_COORDINATOR_STATUS_WIRE_VERSIONS_V1,
 ];
 
 const tableOf = (version: string): EndoVersionTableV0<unknown> => {
@@ -143,11 +149,15 @@ function withUnknownKeyAt(root: unknown, path: string): unknown {
 }
 
 describe("the catalogue", () => {
-	const versions = ENDO_DURABLE_SCHEMAS_V0.map((entry) => entry.schemaVersion);
+	const versions = SCHEMAS.map((entry) => entry.schemaVersion);
 
 	it("is sorted, unique and consistent in family and version", () => {
 		expect(versions).toEqual([...new Set(versions)].sort());
-		for (const entry of ENDO_DURABLE_SCHEMAS_V0) {
+		for (const catalogue of [ENDO_DURABLE_SCHEMAS_V0, ENDO_WIRE_SCHEMAS_V0]) {
+			const names = catalogue.map((entry) => entry.schemaVersion);
+			expect(names).toEqual([...names].sort());
+		}
+		for (const entry of SCHEMAS) {
 			expect(entry.schemaVersion.replace(/\.v\d+$/, "")).toBe(entry.family);
 			expect(entry.fixtures.length, `${entry.schemaVersion} needs a permanent fixture`).toBeGreaterThan(0);
 		}
@@ -164,7 +174,7 @@ describe("the catalogue", () => {
 			.filter((name) => statSync(join(FIXTURES, name)).isDirectory())
 			.sort();
 		expect(onDisk).toEqual(versions);
-		for (const entry of ENDO_DURABLE_SCHEMAS_V0) {
+		for (const entry of SCHEMAS) {
 			const files = readdirSync(join(FIXTURES, entry.schemaVersion)).sort();
 			expect(files).toEqual(entry.fixtures.map((fixture) => fixture.file).sort());
 			for (const fixture of entry.fixtures)
@@ -190,7 +200,7 @@ describe("the catalogue", () => {
 	});
 });
 
-describe.each(ENDO_DURABLE_SCHEMAS_V0.flatMap((entry) => entry.fixtures.map((fixture) => ({ entry, fixture }))))(
+describe.each(SCHEMAS.flatMap((entry) => entry.fixtures.map((fixture) => ({ entry, fixture }))))(
 	"fixture $entry.schemaVersion/$fixture.file",
 	({ entry, fixture }) => {
 		const table = tableOf(entry.schemaVersion);

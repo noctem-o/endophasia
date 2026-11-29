@@ -12,9 +12,12 @@ import {
 	ENDO_COORDINATOR_PHASE_OF_STATUS_V0,
 	ENDO_COORDINATOR_PHASES_V0,
 	ENDO_COORDINATOR_STATUS_SCHEMA_V0,
+	ENDO_COORDINATOR_STATUS_SCHEMA_V1,
 	type EndoCoordinatorActivityV0,
 	type EndoCoordinatorAttentionV0,
 	type EndoCoordinatorBasisV0,
+	type EndoCoordinatorEventFindingV1,
+	type EndoCoordinatorEventStreamV1,
 	type EndoCoordinatorFindingV0,
 	type EndoCoordinatorFreshnessV0,
 	type EndoCoordinatorGapV0,
@@ -22,11 +25,16 @@ import {
 	type EndoCoordinatorPhaseV0,
 	type EndoCoordinatorProjectV0,
 	type EndoCoordinatorResultV0,
+	type EndoCoordinatorSessionEventStandingV1,
 	type EndoCoordinatorSessionV0,
 	type EndoCoordinatorSourceV0,
 	type EndoCoordinatorStatusV0,
+	type EndoCoordinatorStatusV1,
 	type EndoCoordinatorTaskV0,
 	type EndoCoordinatorVerificationStateV0,
+	endoCoordinatorEventDiscoveryStandingV1,
+	endoCoordinatorEventSourceStateV1,
+	endoCoordinatorWeakestEventStandingV1,
 } from "../../protocol/coordinator-status.ts";
 import { endoDevelopAttemptStateV0 } from "../../protocol/develop-attempts.ts";
 import type {
@@ -38,6 +46,13 @@ import type { EndoReceiptRelationV0 } from "../../protocol/develop-receipts.ts";
 import type { EndoEventV0 } from "../../protocol/event.ts";
 import type { EndoAttemptsReadV0 } from "../../storage/develop-attempts.ts";
 import type { EndoTasksReadV0 } from "../../storage/develop-tasks.ts";
+import type { EndoEventStoreReadV0, EndoEventStreamReadV0 } from "../../storage/event-store-read.ts";
+import {
+	type EndoStreamCountV0,
+	endoCountStreamEventsV0,
+	endoSessionLogOfStreamV0,
+	endoSessionStreamsV0,
+} from "../../storage/event-store-read.ts";
 import type { EndoSessionLogReadV0 } from "./develop-attempt-execution.ts";
 import { reduceEndoSessionOverviewV0 } from "./session-overview.ts";
 
@@ -107,6 +122,10 @@ const CONTROLLER_NAMESPACES = ["harness.", "workbench.", "control."];
 
 export function endoCoordinatorBasisResolverV0(
 	events: readonly EndoEventV0[],
+	legacy?: {
+		readonly events: ReadonlyMap<string, EndoEventV0>;
+		readonly basisOf: (event: EndoEventV0) => EndoCoordinatorBasisV0;
+	},
 ): (event: EndoEventV0) => EndoCoordinatorBasisV0 {
 	const byId = new Map(events.map((e) => [e.id, e] as const));
 	const memo = new Map<string, EndoCoordinatorBasisV0>();
@@ -124,17 +143,18 @@ export function endoCoordinatorBasisResolverV0(
 						: "agent-reported";
 		else if (event.source !== "interpretation") basis = "unclassified";
 		else {
-			const parents = event.derivedFrom.map((id) => byId.get(id));
-			if (parents.some((p) => p === undefined)) basis = "unclassified";
-			else {
-				const next = new Set(seen).add(event.id);
-				const bases = (parents as EndoEventV0[]).map((p) => resolve(p, next));
-				basis = bases.includes("unclassified")
-					? "unclassified"
-					: bases.includes("agent-reported")
-						? "agent-reported"
-						: "controller-observed";
-			}
+			const next = new Set(seen).add(event.id);
+			const bases = event.derivedFrom.map((id): EndoCoordinatorBasisV0 => {
+				const parent = byId.get(id);
+				if (parent !== undefined) return resolve(parent, next);
+				const inherited = legacy?.events.get(id);
+				return inherited === undefined ? "unclassified" : legacy!.basisOf(inherited);
+			});
+			basis = bases.includes("unclassified")
+				? "unclassified"
+				: bases.includes("agent-reported")
+					? "agent-reported"
+					: "controller-observed";
 		}
 		memo.set(event.id, basis);
 		return basis;
@@ -243,7 +263,27 @@ const PHASE_ORDER: Record<EndoCoordinatorPhaseV0, number> = {
 };
 
 /** The status projection. Pure: every record it needs is already read into `inputs`. */
+interface CoordinatorSessionProjection {
+	readonly events: readonly EndoEventV0[];
+	readonly state: "complete" | "partial";
+	readonly basisOf: ReturnType<typeof endoCoordinatorBasisResolverV0>;
+}
+
+interface CoordinatorStreamProjection {
+	readonly sessions: ReadonlyMap<string, CoordinatorSessionProjection>;
+	readonly inLog: (sessionId: string) => EndoCoordinatorLinkV0["inLog"];
+	readonly count: EndoStreamCountV0;
+	readonly unavailableReason: string | null;
+}
+
 export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCoordinatorStatusV0 {
+	return projectCoordinatorStatus(inputs);
+}
+
+function projectCoordinatorStatus(
+	inputs: EndoCoordinatorInputsV0,
+	streams?: CoordinatorStreamProjection,
+): EndoCoordinatorStatusV0 {
 	const { readAtMs, staleAfterMs } = inputs;
 	const findings: EndoCoordinatorFindingV0[] = [];
 	const attention: EndoCoordinatorAttentionV0[] = [];
@@ -337,7 +377,10 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 		log.state === "unavailable"
 			? {
 					state: "unavailable",
-					freshness: notFresh("unavailable", "the event log is absent or cannot be opened read-only"),
+					freshness: notFresh(
+						"unavailable",
+						streams?.unavailableReason ?? "the event log is absent or cannot be opened read-only",
+					),
 					detail: null,
 				}
 			: log.state === "partial"
@@ -345,13 +388,24 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 						state: "partial",
 						freshness: notFresh(
 							"incomplete",
-							"the event log has a torn or unverifiable tail; only its verified prefix was read",
+							streams === undefined
+								? "the event log has a torn or unverifiable tail; only its verified prefix was read"
+								: "some event streams are incomplete; only verified evidence was read",
 							readAtMs,
 							readAtMs,
 						),
-						detail: `${log.events.length} verified event(s)`,
+						detail: streams === undefined ? `${log.events.length} verified event(s)` : null,
 					}
-				: { state: "ready", freshness: fresh(readAtMs, readAtMs), detail: `${log.events.length} event(s)` };
+				: {
+						state: "ready",
+						freshness: fresh(readAtMs, readAtMs),
+						detail:
+							streams === undefined
+								? `${log.events.length} event(s)`
+								: streams.count.kind === "exact"
+									? `${streams.count.count} event(s)`
+									: null,
+					};
 	if (log.state === "unavailable")
 		findings.push({
 			code: "event-log-unavailable",
@@ -364,7 +418,10 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 			code: "event-log-incomplete",
 			severity: "incomplete",
 			subject: null,
-			text: "The event log has a torn or unverifiable tail: no session is reported active from it.",
+			text:
+				streams === undefined
+					? "The event log has a torn or unverifiable tail: no session is reported active from it."
+					: "Some event streams are incomplete: consult each session's evidence standing.",
 		});
 
 	// ---- scope -------------------------------------------------------------------------------------------------------------------------
@@ -393,7 +450,7 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 			else list.push(e);
 		}
 	const inLog = (sessionId: string): EndoCoordinatorLinkV0["inLog"] =>
-		sessionEvents.has(sessionId) ? "yes" : log.state === "complete" ? "no" : "unknown";
+		streams?.inLog(sessionId) ?? (sessionEvents.has(sessionId) ? "yes" : log.state === "complete" ? "no" : "unknown");
 	const taskProject = new Map(file?.tasks.map((t) => [t.id, t.projectId] as const) ?? []);
 	const links: EndoCoordinatorLinkV0[] = [];
 	for (const t of file?.tasks ?? [])
@@ -729,13 +786,25 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 	// ---- sessions ----------------------------------------------------------------------------------------------------------------------
 	const allSessions: { session: EndoCoordinatorSessionV0; outOfScope: boolean }[] = [];
 	const futureEvents = new Map<string, number>();
-	const basisOf = endoCoordinatorBasisResolverV0(log.state === "unavailable" ? [] : log.events);
-	for (const [sessionId, events] of sessionEvents) {
+	const legacyBasis = endoCoordinatorBasisResolverV0(log.state === "unavailable" ? [] : log.events);
+	const sessionRows =
+		streams?.sessions ??
+		new Map(
+			[...sessionEvents].map(([id, events]) => [
+				id,
+				{
+					events,
+					state: log.state === "complete" ? ("complete" as const) : ("partial" as const),
+					basisOf: legacyBasis,
+				},
+			]),
+		);
+	for (const [sessionId, { events: sessionEventList, state: sessionState, basisOf }] of sessionRows) {
 		let stateBasis: EndoCoordinatorBasisV0 = "unclassified";
-		const overview = reduceEndoSessionOverviewV0(events, (event) => {
+		const overview = reduceEndoSessionOverviewV0(sessionEventList, (event) => {
 			stateBasis = basisOf(event);
 		});
-		const allTimes = events.map((e) => Date.parse(e.at)).filter((n) => Number.isFinite(n));
+		const allTimes = sessionEventList.map((e) => Date.parse(e.at)).filter((n) => Number.isFinite(n));
 		// A time after the read is not evidence of recency: it is left out of freshness, and the session is not reported active from it.
 		const future = allTimes.filter((n) => n > readAtMs).length;
 		const times = allTimes.filter((n) => n <= readAtMs);
@@ -744,7 +813,7 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 		const open = overview.state === "idle" || overview.state === "running";
 		if (future > 0) futureEvents.set(sessionId, future);
 		const sessionFreshness: EndoCoordinatorFreshnessV0 =
-			log.state === "partial"
+			sessionState === "partial"
 				? notFresh("incomplete", "the event log's tail could not be verified", lastEventAtMs, readAtMs)
 				: future > 0
 					? notFresh("incomplete", "some of its events are dated after this read", lastEventAtMs, readAtMs)
@@ -757,8 +826,8 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 							)
 						: fresh(lastEventAtMs, readAtMs);
 		const observation = open && sessionFreshness.state === "fresh" ? "active" : "last-observed";
-		const basisCounts = { events: events.length, agentReported: 0, controllerObserved: 0, unclassified: 0 };
-		const activityAll: EndoCoordinatorActivityV0[] = events.map((e) => {
+		const basisCounts = { events: sessionEventList.length, agentReported: 0, controllerObserved: 0, unclassified: 0 };
+		const activityAll: EndoCoordinatorActivityV0[] = sessionEventList.map((e) => {
 			const basis = basisOf(e);
 			if (basis === "agent-reported") basisCounts.agentReported += 1;
 			else if (basis === "controller-observed") basisCounts.controllerObserved += 1;
@@ -767,8 +836,8 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 		});
 		const activity = activityAll.slice(-ENDO_COORDINATOR_LIMITS_V0.maxActivityPerSession).reverse();
 		const newestBasis = (kinds: ReadonlySet<string>): EndoCoordinatorBasisV0 => {
-			for (let i = events.length - 1; i >= 0; i -= 1) {
-				const e = events[i] as EndoEventV0;
+			for (let i = sessionEventList.length - 1; i >= 0; i -= 1) {
+				const e = sessionEventList[i] as EndoEventV0;
 				if (kinds.has(e.kind)) return basisOf(e);
 			}
 			return "unclassified";
@@ -914,6 +983,204 @@ export function endoCoordinatorStatusV0(inputs: EndoCoordinatorInputsV0): EndoCo
 		attention,
 		findings,
 		notEstablished: ENDO_COORDINATOR_NOT_ESTABLISHED_V0,
+	};
+}
+
+type StoreInputs = Omit<EndoCoordinatorInputsV0, "events"> & { eventStore: EndoEventStoreReadV0 };
+
+function eventStreamV1({ standing }: EndoEventStreamReadV0): EndoCoordinatorEventStreamV1 {
+	return {
+		...standing,
+		findings: standing.findings.map(eventFindingV1),
+	};
+}
+
+function eventFindingV1(
+	finding: import("../../storage/event-store-read.ts").EndoEventStreamIntegrityFindingV0,
+): EndoCoordinatorEventFindingV1 {
+	return finding.code === "duplicate-event-id-across-streams"
+		? {
+				code: finding.code,
+				stream: finding.stream,
+				other: finding.other,
+				eventId: finding.eventId,
+				conflict: finding.conflict,
+			}
+		: { code: finding.code };
+}
+
+function storeProjection(inputs: StoreInputs, perSession: boolean) {
+	const read = inputs.eventStore;
+	const streams = read.evidence ? read.streams : [];
+	const findings = read.evidence ? read.findings.map(eventFindingV1) : [{ code: "format-barrier-broken" as const }];
+	const discovery = endoCoordinatorEventDiscoveryStandingV1(read.coverage.discoveryComplete, findings);
+	const completeness = endoCoordinatorWeakestEventStandingV1([
+		...streams.map(({ standing }) => standing.completeness),
+		...discovery,
+	]);
+	const sourceState = endoCoordinatorEventSourceStateV1(completeness, read.coverage.verification);
+	const count = endoCountStreamEventsV0(read, () => true).total;
+	const bySession = new Map<string, Map<EndoEventStreamReadV0, EndoEventV0[]>>();
+	const resolvers = new Map<EndoEventStreamReadV0, ReturnType<typeof endoCoordinatorBasisResolverV0>>();
+	const legacyStream = streams.find(({ standing }) => standing.key === "legacy");
+	const legacyEvents = legacyStream?.events.slice(0, legacyStream.evidenceLength) ?? [];
+	const legacyBasis = endoCoordinatorBasisResolverV0(legacyEvents);
+	const legacyByAttachment = new Map<string, Map<string, EndoEventV0>>();
+	if (read.evidence && read.legacySealVerified === true) {
+		for (const event of legacyEvents) {
+			const owner = endoCoordinatorEventProducerAttachmentV0(event.producer);
+			if (owner === undefined) continue;
+			const history = legacyByAttachment.get(owner);
+			if (history === undefined) legacyByAttachment.set(owner, new Map([[event.id, event]]));
+			else history.set(event.id, event);
+		}
+	}
+	for (const stream of streams) {
+		const events = stream.events.slice(0, stream.evidenceLength);
+		const { stream: identity } = stream.standing;
+		const inherited = identity.kind === "attachment" ? legacyByAttachment.get(identity.attachmentId) : undefined;
+		resolvers.set(
+			stream,
+			identity.kind === "legacy"
+				? legacyBasis
+				: endoCoordinatorBasisResolverV0(
+						events,
+						inherited === undefined ? undefined : { events: inherited, basisOf: legacyBasis },
+					),
+		);
+		for (const event of events) {
+			const id = event.coordinates.sessionId;
+			if (id === undefined) continue;
+			let segments = bySession.get(id);
+			if (segments === undefined) {
+				segments = new Map();
+				bySession.set(id, segments);
+			}
+			const segment = segments.get(stream);
+			if (segment === undefined) segments.set(stream, [event]);
+			else segment.push(event);
+		}
+	}
+	const standings = new Map<string, ReturnType<typeof endoSessionStreamsV0>>();
+	const standingOf = (sessionId: string) => {
+		let standing = standings.get(sessionId);
+		if (standing !== undefined) return standing;
+		const indexed = bySession.get(sessionId);
+		standing = endoSessionStreamsV0(
+			read.evidence
+				? {
+						...read,
+						streams: streams.map((stream) => {
+							const events = indexed?.get(stream) ?? [];
+							return { ...stream, events, evidenceLength: events.length };
+						}),
+					}
+				: read,
+			sessionId,
+		);
+		standings.set(sessionId, standing);
+		return standing;
+	};
+	let historiesAmbiguous = false;
+	const displayed = new Map<string, EndoCoordinatorSessionEventStandingV1>();
+	const sessions = new Map<string, CoordinatorSessionProjection>();
+	if (sourceState !== "unavailable") {
+		const states = new Map(streams.map(({ standing }) => [standing.key, standing.completeness]));
+		for (const [id, segments] of bySession) {
+			const { found, uncertain, discoveryIncomplete } = standingOf(id);
+			let events: readonly EndoEventV0[];
+			let basisOf: CoordinatorSessionProjection["basisOf"];
+			if (segments.size === 1) {
+				const [stream, segment] = segments.entries().next().value!;
+				events = segment;
+				basisOf = resolvers.get(stream)!;
+			} else {
+				const legacy = legacyStream === undefined ? undefined : segments.get(legacyStream);
+				const own = [...segments].find(([stream]) => stream.standing.stream.kind === "attachment");
+				const attachment = own?.[0].standing.stream;
+				if (
+					segments.size !== 2 ||
+					legacy === undefined ||
+					own === undefined ||
+					attachment?.kind !== "attachment" ||
+					!read.evidence ||
+					read.legacySealVerified !== true ||
+					legacy.some(
+						({ producer }) => endoCoordinatorEventProducerAttachmentV0(producer) !== attachment.attachmentId,
+					) ||
+					own[1].some((event) => legacyByAttachment.get(attachment.attachmentId)?.has(event.id))
+				) {
+					historiesAmbiguous = true;
+					continue;
+				}
+				events = [...legacy, ...own[1]];
+				const historical = new Set(legacy);
+				const ownBasis = resolvers.get(own[0])!;
+				basisOf = (event) => (historical.has(event) ? legacyBasis(event) : ownBasis(event));
+			}
+			const sessionCompleteness = endoCoordinatorWeakestEventStandingV1([
+				...[...new Set([...found, ...uncertain])].map((key) => states.get(key)!),
+				...discovery,
+			]);
+			sessions.set(id, {
+				events,
+				basisOf,
+				state: (perSession ? sessionCompleteness === "complete" : sourceState === "ready") ? "complete" : "partial",
+			});
+			displayed.set(id, { completeness: sessionCompleteness, found, uncertain, discoveryIncomplete });
+		}
+	}
+	const legacyHistoryUnavailable = !perSession && historiesAmbiguous;
+	if (legacyHistoryUnavailable) sessions.clear();
+	if (historiesAmbiguous) findings.push({ code: "session-history-ambiguous" });
+	const projectedLog =
+		sourceState === "unavailable" || legacyHistoryUnavailable
+			? { state: "unavailable" as const }
+			: { state: sourceState === "ready" ? ("complete" as const) : ("partial" as const), events: [] };
+	const base = projectCoordinatorStatus(
+		{ ...inputs, events: projectedLog },
+		{
+			sessions,
+			count,
+			inLog: (id) => standingOf(id).inLog,
+			unavailableReason: !read.evidence ? "the event store's format barrier cannot be trusted" : null,
+		},
+	);
+	return { base, streams, findings, completeness, count, displayed };
+}
+
+export function endoCoordinatorEventProducerAttachmentV0(producer: string): string | undefined {
+	return /^(?:pi-rpc-adapter|pi-lifecycle|codex-app-server|codex-lifecycle|acp-adapter|acp-lifecycle):(.+)$/.exec(
+		producer,
+	)?.[1];
+}
+
+export function endoCoordinatorStatusOfStoreV0(inputs: StoreInputs): EndoCoordinatorStatusV0 {
+	const read = inputs.eventStore;
+	if (read.evidence && read.format === "legacy-only" && read.coverage.verification === "global")
+		return endoCoordinatorStatusV0({ ...inputs, events: endoSessionLogOfStreamV0(read.streams[0]) });
+	return storeProjection(inputs, false).base;
+}
+
+export function endoCoordinatorStatusV1(inputs: StoreInputs): EndoCoordinatorStatusV1 {
+	const { base, streams, findings, completeness, count, displayed } = storeProjection(inputs, true);
+	return {
+		...base,
+		schemaVersion: ENDO_COORDINATOR_STATUS_SCHEMA_V1,
+		sources: {
+			...base.sources,
+			events: {
+				...base.sources.events,
+				completeness,
+				streams: streams.map(({ standing }) => standing.key),
+				coverage: inputs.eventStore.coverage,
+				discoveryComplete: inputs.eventStore.coverage.discoveryComplete,
+				findings,
+				count,
+			},
+		},
+		eventStreams: streams.map(eventStreamV1),
+		sessions: base.sessions.map((session) => ({ ...session, eventStanding: displayed.get(session.sessionId)! })),
 	};
 }
 

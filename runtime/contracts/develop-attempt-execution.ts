@@ -9,7 +9,7 @@
 //   workbench.prompt-dispatched (derived from that authorization) ─▶ prompt-accepted | prompt-refused
 //   the first lifecycle.run-started in the same session and Pi process after the dispatch ─▶ the run's end, as Pi reported it
 //
-// Storage order (the log's own append order, one writer per store) is the only order used. The broker records the send before it sends, and
+// Only the legacy log supports the positional execution projection. The broker records the send before it sends, and
 // the store syncs every append before returning, so a send that is not in a complete log was not made as of that read.
 
 import { createHash } from "node:crypto";
@@ -22,12 +22,19 @@ import {
 } from "../../protocol/develop-attempt-execution.ts";
 import type { EndoEventV0 } from "../../protocol/event.ts";
 import type { EndoWorkbenchRefusalReasonV0 } from "../../protocol/workbench.ts";
+import {
+	type EndoEventStoreReadV0,
+	endoRouteAttemptEvidenceV0,
+	endoSessionLogOfStreamV0,
+} from "../../storage/event-store-read.ts";
 import { canonicalEndoJsonV0 } from "./canonical-json.ts";
 
 /** The store's event log as one read saw it. `partial`: the verified prefix of a log whose tail could not be read. */
 export type EndoSessionLogReadV0 =
 	| { state: "unavailable" }
 	| { state: "complete" | "partial"; events: readonly EndoEventV0[] };
+
+export type EndoAttemptEvidenceReadV0 = EndoSessionLogReadV0 | EndoEventStoreReadV0;
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 const payloadOf = (e: EndoEventV0): Record<string, unknown> =>
@@ -130,8 +137,8 @@ export interface EndoAttemptExecutionFindingV0 {
 	run: EndoAttemptRunStateV0;
 }
 
-/** What the log says about the request an authorisation record names. Exact joins only; see the header. */
-export function endoAttemptExecutionFindingV0(
+/** What one already-routed log says about the request an authorisation record names. */
+function findingFromLog(
 	record: EndoDevelopAttemptAuthorizationV0,
 	log: EndoSessionLogReadV0,
 ): EndoAttemptExecutionFindingV0 {
@@ -206,21 +213,45 @@ export function endoAttemptExecutionFindingV0(
 	return { send: "sent-no-reply", refusal: null, disposition: null, run };
 }
 
+/** What the log says about the request an authorisation record names. Exact joins only; see the header. */
+export function endoAttemptExecutionFindingV0(
+	record: EndoDevelopAttemptAuthorizationV0,
+	log: EndoAttemptEvidenceReadV0,
+): EndoAttemptExecutionFindingV0 {
+	return readExecution(record, log).finding;
+}
+
+function readExecution(
+	record: EndoDevelopAttemptAuthorizationV0,
+	read: EndoAttemptEvidenceReadV0,
+): { finding: EndoAttemptExecutionFindingV0; evidence: EndoSessionLogReadV0["state"] } {
+	let log: EndoSessionLogReadV0;
+	if ("state" in read) log = read;
+	else {
+		const route = endoRouteAttemptEvidenceV0(read, record.attachment);
+		log =
+			route.ok && read.format === "legacy-only" && route.streams.length === 1
+				? endoSessionLogOfStreamV0(route.streams[0])
+				: { state: "unavailable" };
+	}
+	return { finding: findingFromLog(record, log), evidence: log.state };
+}
+
 /** The view every reader shows. `aliasOf` presents the session id (a label for the page; the CLI shows the id itself). */
 export function endoAttemptExecutionViewV0(
 	record: EndoDevelopAttemptAuthorizationV0,
-	log: EndoSessionLogReadV0,
+	log: EndoAttemptEvidenceReadV0,
 	briefNow: string,
 	aliasOf: (sessionId: string) => string = (id) => id,
 ): EndoDevelopAttemptExecutionViewV0 {
-	const finding = endoAttemptExecutionFindingV0(record, log);
+	const { finding, evidence } = readExecution(record, log);
 	return {
 		authorizedAtMs: record.recordedAtMs,
 		session: aliasOf(record.session),
 		attachment: record.attachment,
 		taskRevision: record.taskRevision,
 		...finding,
-		evidence: log.state === "unavailable" ? "unavailable" : log.state,
+		evidence,
 		brief: sha256(briefNow) === record.briefSha256 ? "matches" : "differs",
 	};
 }

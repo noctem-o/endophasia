@@ -1,11 +1,17 @@
 import { closeSync, constants, fstatSync, opendirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../../protocol/develop-tasks.ts";
-import { inspectEndoStoreBarrierV0 } from "../../storage/store-format.ts";
+import { isWellFormedKindV0 } from "../../protocol/identity.ts";
+import { ENDO_COMMITMENT_INVENTORY_V0 } from "../../storage/commitment-inventory.ts";
+import type { EndoEventStreamIntegrityFindingV0 } from "../../storage/event-store-read.ts";
+import { ENDO_WITNESS_TEMP_V0, inspectEndoStoreBarrierV0 } from "../../storage/store-format.ts";
 import { WRITE_ONCE_TEMPORARY_V0 } from "../../storage/write-once.ts";
 
 const PATH_FLAGS = 0o10000000 | constants.O_NOFOLLOW;
 const MAX_ENTRIES = 4096;
+const MAX_ATTACHMENTS = 64;
+const INVENTORY_TEMPORARY = /^(?:\.format-|\.receipt-)[0-9a-f-]{36}$/;
+const directoryGeneration = (fd: number) => fstatSync(fd, { bigint: true }).ctimeNs;
 const fdPath = (fd: number) => `/proc/self/fd/${fd}`;
 
 export class CoordinatorStoreMountErrorV0 extends Error {
@@ -23,15 +29,28 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 	let entries = 0;
 	let coordinationUnsafe = false;
 	let reviewsUnsafe = false;
+	const eventFindings: EndoEventStreamIntegrityFindingV0[] = [];
 	const close = () => {
 		for (const fd of fds.splice(0)) closeSync(fd);
+	};
+	const checkpoint = () => {
+		const mountCount = mounts.length;
+		const fdCount = fds.length;
+		const entryCount = entries;
+		return () => {
+			mounts.length = mountCount;
+			for (const fd of fds.splice(fdCount)) closeSync(fd);
+			entries = entryCount;
+		};
 	};
 	const open = (path: string, expected: "file" | "directory", action: (fd: number) => boolean, optional = false) => {
 		let fd: number;
 		try {
 			fd = openSync(path, PATH_FLAGS);
 		} catch (error) {
-			if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+			const code = (error as NodeJS.ErrnoException).code;
+			if (optional && code === "ENOENT") return;
+			if (code === "EMFILE" || code === "ENFILE") throw new CoordinatorStoreMountErrorV0("status-source-too-large");
 			throw error;
 		}
 		let retained = false;
@@ -67,6 +86,20 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 			},
 			optional,
 		);
+	const visits = (fd: number, read: (name: string, isDirectory: boolean) => boolean) => {
+		const before = directoryGeneration(fd);
+		const listing = opendirSync(fdPath(fd));
+		let total = 0;
+		try {
+			for (let entry = listing.readSync(); entry !== null; entry = listing.readSync()) {
+				if (++total > MAX_ENTRIES) throw new CoordinatorStoreMountErrorV0("status-source-too-large");
+				if (!read(entry.name, entry.isDirectory())) break;
+			}
+		} finally {
+			listing.closeSync();
+		}
+		if (before !== directoryGeneration(fd)) throw new Error("event directory changed while pinning");
+	};
 	const MAX_REVIEW_ENTRIES = 320;
 	const enumerate = (
 		fd: number,
@@ -112,22 +145,118 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				dir(fd, "attempts", attempts, (child) => enumerate(child, attempts, false), true);
 				dir(fd, "receipts", receipts, (child) => enumerate(child, receipts, true), true);
 			});
-			const pinnedRoot = `${fdPath(root)}/.`;
-			if (inspectEndoStoreBarrierV0(pinnedRoot).state === "legacy-only") {
-				const mountStart = mounts.length;
-				const fdStart = fds.length;
-				dir(root, "events", events, (fd) => file(fd, "events.log", join(events, "events.log"), true), true);
-				if (inspectEndoStoreBarrierV0(pinnedRoot).state !== "legacy-only") {
-					mounts.length = mountStart;
-					for (const fd of fds.splice(fdStart)) closeSync(fd);
-				}
-			}
+			const barrier = inspectEndoStoreBarrierV0(store);
+			dir(
+				root,
+				"events",
+				events,
+				(fd) => {
+					if (barrier.state === "format-barrier-broken" || barrier.state === "initialising") return;
+					file(fd, "events.log", join(events, "events.log"), true);
+					const rollback = checkpoint();
+					try {
+						if ("sentinel" in barrier)
+							file(fd, "session-attachment.lock", join(events, "session-attachment.lock"));
+						const attachments = join(events, "attachments");
+						dir(
+							fd,
+							"attachments",
+							attachments,
+							(attachmentRoot) => {
+								file(attachmentRoot, "FORMAT", join(attachments, "FORMAT"), true);
+								let examined = 0;
+								visits(attachmentRoot, (name, isDirectory) => {
+									if (name === "FORMAT" || ENDO_WITNESS_TEMP_V0.test(name)) return true;
+									if (++examined > MAX_ATTACHMENTS) {
+										eventFindings.push({ code: "attachments-truncated", next: name });
+										return false;
+									}
+									if (!isWellFormedKindV0(name) || !isDirectory) {
+										eventFindings.push({ code: "attachment-directory-rejected", name });
+										return true;
+									}
+									const rollbackAttachment = checkpoint();
+									try {
+										const dest = join(attachments, name);
+										dir(attachmentRoot, name, dest, (child) => {
+											const before = directoryGeneration(child);
+											file(child, "events.log", join(dest, "events.log"), true);
+											if ("sentinel" in barrier) {
+												dir(
+													child,
+													"events.log.commit",
+													join(dest, "events.log.commit"),
+													(commit) => {
+														file(commit, "watermark", join(dest, "events.log.commit", "watermark"), true);
+													},
+													true,
+												);
+												visits(child, (entry) => {
+													if (!entry.startsWith("events.log.discarded-")) return true;
+													eventFindings.push({ code: "attachments-unavailable" });
+													return false;
+												});
+											}
+											if (before !== directoryGeneration(child))
+												throw new Error("attachment changed while pinning");
+										});
+									} catch (error) {
+										rollbackAttachment();
+										if (
+											error instanceof CoordinatorStoreMountErrorV0 &&
+											error.reason === "status-source-too-large"
+										)
+											throw error;
+										eventFindings.push({ code: "attachment-directory-rejected", name });
+									}
+									return true;
+								});
+							},
+							true,
+						);
+						const inventory = join(events, ENDO_COMMITMENT_INVENTORY_V0);
+						dir(
+							fd,
+							ENDO_COMMITMENT_INVENTORY_V0,
+							inventory,
+							(inventoryRoot) => {
+								if (!("sentinel" in barrier)) return;
+								file(inventoryRoot, "FORMAT", join(inventory, "FORMAT"));
+								let examined = 0;
+								visits(inventoryRoot, (name) => {
+									if (name === "FORMAT" || INVENTORY_TEMPORARY.test(name)) return true;
+									if (++examined > MAX_ATTACHMENTS) {
+										eventFindings.push({ code: "attachments-truncated", next: name });
+										return false;
+									}
+									if (!isWellFormedKindV0(name)) throw new Error("invalid attachment receipt name");
+									file(inventoryRoot, name, join(inventory, name));
+									return true;
+								});
+							},
+							true,
+						);
+					} catch (error) {
+						rollback();
+						if (error instanceof CoordinatorStoreMountErrorV0 && error.reason === "status-source-too-large")
+							eventFindings.push({ code: "attachments-truncated", next: "sandbox-limit" });
+						else eventFindings.push({ code: "attachments-unavailable" });
+					}
+				},
+				true,
+			);
+			const finalBarrier = inspectEndoStoreBarrierV0(store);
+			if (
+				barrier.state === "format-barrier-broken" ||
+				barrier.state === "initialising" ||
+				barrier.state !== finalBarrier.state ||
+				("raw" in barrier && (!("raw" in finalBarrier) || barrier.raw !== finalBarrier.raw))
+			)
+				eventFindings.push({ code: "attachments-unavailable" });
 			// E2-D: descriptor-pin ONLY the requested project's advisory review directory LAST, with a dedicated
 			// per-project entry cap and full mount/FD/entry rollback on any error so primary status stays isolated.
 			if (projectId !== undefined && ENDO_PROJECT_ID_PATTERN_V0.test(projectId)) {
-				const snapMounts = mounts.length;
-				const snapFds = fds.length;
-				const snapEntries = entries;
+				const rollback = checkpoint();
 				const reviewsRoot = join(develop, "coordination-reviews");
 				const projectReviews = join(reviewsRoot, projectId);
 				try {
@@ -156,24 +285,12 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 					);
 				} catch {
 					reviewsUnsafe = true;
-					// Roll back partial review mounts and close any FDs opened for reviews.
-					mounts.length = snapMounts;
-					while (fds.length > snapFds) {
-						const leaked = fds.pop();
-						if (leaked !== undefined) {
-							try {
-								closeSync(leaked);
-							} catch {
-								// ignore close failure
-							}
-						}
-					}
-					entries = snapEntries;
+					rollback();
 				}
 			}
 			return false;
 		});
-		return { mounts, fds, close, coordinationUnsafe, reviewsUnsafe };
+		return { mounts, fds, close, coordinationUnsafe, reviewsUnsafe, eventFindings };
 	} catch (error) {
 		close();
 		throw error;

@@ -13,7 +13,7 @@ import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopObservationsStoreV0 } from "../storage/develop-observations.ts";
 import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
-import { readEndoLegacySessionLogV0 } from "../storage/event-store-read.ts";
+import { readEndoEventStoreV0, readEndoLegacySessionLogV0 } from "../storage/event-store-read.ts";
 import { endoVersionV0 } from "./help.ts";
 
 /**
@@ -62,7 +62,7 @@ export function endoDevelopServiceV0(root: string): DevelopWorkspaceServiceV0 {
 		// Their verification receipts, read-only, compared with the HEAD of the launch's own directory. Nothing here runs a check.
 		receipts: { store: new DevelopReceiptsStoreV0(root), current: endoReceiptCurrentV0 },
 		// The session log, read-only, for attempts that were authorised to be sent to Pi: what their sessions recorded. Nothing is written.
-		sessionLog: () => endoSessionLogV0(root),
+		sessionLog: () => readEndoEventStoreV0(root),
 		// What Git showed around each attempt, read-only, compared with the launch's own directory. Nothing here records an observation.
 		observations: endoDevelopObservationsV0(root),
 	});

@@ -70,6 +70,7 @@ export async function buildMissionBoardFixtureV0() {
 	const empty = coordinatorTempDirV0("endo-board-empty-");
 	const now = Date.UTC(2026, 10, 23, 12);
 	git(repo, ["init", "-q", "-b", "main"]);
+	openTestLegacyStoreV0(root).close();
 	const tasks = new DevelopTasksStoreV0(root);
 	const project = tasks.registerProject({ name: "Parser instrumentation", path: repo, observedGitRoot: repo });
 	const emptyProject = tasks.registerProject({ name: "New research project", path: empty, observedGitRoot: null });
@@ -151,6 +152,7 @@ export async function buildCoordinatorStoreV0(options: { checkArgv?: string[]; r
 	);
 	git(repo, ["add", "ok.mjs"]);
 	git(repo, ["commit", "-qm", "initial"]);
+	openTestLegacyStoreV0(root).close();
 	const tasks = new DevelopTasksStoreV0(root);
 	const attempts = new DevelopAttemptsStoreV0(root);
 	const proj = tasks.registerProject({ name: "Disk Demo", path: repo, observedGitRoot: repo });

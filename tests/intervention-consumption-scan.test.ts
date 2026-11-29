@@ -21,7 +21,7 @@ import {
 	localOperatorAuthorityV0,
 } from "../runtime/contracts/intervention.ts";
 import { endoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
-import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
+import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
 const KEY = endoDigestKeyV0(Buffer.alloc(32, 9), "consumption-scan-test");
@@ -340,7 +340,10 @@ const source = (h: { snapshot: EndoCaptureSnapshotV0 }): EndoInterventionCapture
 	open: () => h.snapshot,
 });
 const stored = (session: PiSessionAttachmentV0, kind: string): EndoEventV0[] => {
-	const store = createEndoDurableEventStoreV0(session.owner.options.root, { readOnly: true });
+	const store = openEndoEventStreamReadOnlyV0(session.owner.options.root, {
+		kind: "attachment",
+		attachmentId: session.owner.attachment,
+	});
 	const all: EndoEventV0[] = [];
 	for (let after = 0; ; ) {
 		const page = store.page({ afterSequence: after, limit: 10_000 });

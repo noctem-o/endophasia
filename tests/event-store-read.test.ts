@@ -15,7 +15,7 @@ import { endoSessionLogV0 } from "../cli/develop-service.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { commitmentInventoryDirectoryV0, endoAttachmentReceiptPathV0 } from "../storage/commitment-inventory.ts";
-import { readEndoCoordinatorStatusV0 } from "../storage/coordinator-status.ts";
+import { readEndoCoordinatorStatusV0, readEndoCoordinatorStatusV1 } from "../storage/coordinator-status.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import {
 	type EndoEventStoreReadOptionsV0,
@@ -697,6 +697,10 @@ it("refuses Coordinator lifecycle projection if a session spans two admitted str
 	add(root, "pi.two", { ...concurrentEvent("pi.two"), coordinates: first.coordinates });
 	const status = await readEndoCoordinatorStatusV0({ root });
 	expect(status.sources.events.state).toBe("unavailable");
+	expect(status.sessions).toEqual([]);
+	const v1 = await readEndoCoordinatorStatusV1({ root });
+	expect(v1.sessions).toEqual([]);
+	expect(v1.sources.events.findings).toContainEqual({ code: "session-history-ambiguous" });
 	const read = evidenceRead(root);
 	expect(read.coverage.verification).toBe("global");
 	expect(read.streams.map(({ evidenceLength }) => evidenceLength)).toEqual([1, 1]);

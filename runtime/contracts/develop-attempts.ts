@@ -15,7 +15,10 @@
 // CLI is the operator's own process; the workbench reaches only `viewFor`, for its launch's project, after the broker's grant check).
 
 import { randomBytes } from "node:crypto";
-import type { EndoDevelopAttemptExecutionViewV0 } from "../../protocol/develop-attempt-execution.ts";
+import type {
+	EndoDevelopAttemptAuthorizationV0,
+	EndoDevelopAttemptExecutionViewV0,
+} from "../../protocol/develop-attempt-execution.ts";
 import {
 	checkEndoDevelopAttemptInputV0,
 	ENDO_ATTEMPT_ID_PATTERN_V0,
@@ -43,6 +46,7 @@ import {
 	validateEndoDevelopAttemptOutcomeV0,
 	validateEndoDevelopAttemptV0,
 } from "../../protocol/develop-attempts.ts";
+import type { EndoUnattributedWorkbenchSendsV1 } from "../../protocol/develop-evidence-bridge.ts";
 import {
 	type EndoDevelopReceiptV0,
 	type EndoReceiptCurrentV0,
@@ -55,16 +59,20 @@ import {
 	type EndoDevelopTasksFileV1,
 	type EndoDevelopUnreadableReasonV0,
 } from "../../protocol/develop-tasks.ts";
+import type { EndoEventV0 } from "../../protocol/event.ts";
+import { isWellFormedKindV0 } from "../../protocol/identity.ts";
 import type {
 	DevelopAttemptsStoreV0,
 	EndoAttemptEntryV0,
 	EndoAttemptProblemV0,
 	EndoAttemptRecordKindV0,
+	EndoAttemptsReadV0,
 } from "../../storage/develop-attempts.ts";
 import { endoAttemptProblemsOfV0 } from "../../storage/develop-attempts.ts";
 import type { DevelopReceiptsStoreV0 } from "../../storage/develop-receipts.ts";
 import type { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
-import { type EndoSessionLogReadV0, endoAttemptExecutionViewV0 } from "./develop-attempt-execution.ts";
+import { endoCountStreamEventsV0 } from "../../storage/event-store-read.ts";
+import { type EndoAttemptEvidenceReadV0, endoAttemptExecutionViewV0 } from "./develop-attempt-execution.ts";
 import { endoAcceptanceLedgerV0, endoReceiptStdoutShaV0 } from "./develop-verification.ts";
 
 /**
@@ -119,6 +127,8 @@ export interface DevelopAttemptReportV0 extends EndoAttemptEntryV0 {
 	 * none is attributed. Null otherwise.
 	 */
 	unattributedWorkbenchSends: number | null;
+	unattributedWorkbenchSendsByStream?: EndoUnattributedWorkbenchSendsV1;
+	streamExecutionUnavailable?: true;
 }
 
 export type EndoAttemptRecordStateV0 = "recorded" | "absent" | "damaged";
@@ -233,7 +243,7 @@ export class DevelopAttemptsServiceV0 {
 	readonly #tasks: DevelopTasksStoreV0;
 	readonly #attempts: DevelopAttemptsStoreV0;
 	readonly #now: () => number;
-	readonly #sessionLog: () => EndoSessionLogReadV0;
+	readonly #sessionLog: () => EndoAttemptEvidenceReadV0;
 
 	/**
 	 * `sessionLog` reads the store's event log, read-only, for attempts that were authorised to be sent to Pi. It is called at most once per
@@ -242,7 +252,7 @@ export class DevelopAttemptsServiceV0 {
 	constructor(
 		tasks: DevelopTasksStoreV0,
 		attempts: DevelopAttemptsStoreV0,
-		options: { now?: () => number; sessionLog?: () => EndoSessionLogReadV0 } = {},
+		options: { now?: () => number; sessionLog?: () => EndoAttemptEvidenceReadV0 } = {},
 	) {
 		this.#tasks = tasks;
 		this.#attempts = attempts;
@@ -251,8 +261,8 @@ export class DevelopAttemptsServiceV0 {
 	}
 
 	/** One read of the session log, shared by every attempt of one answer, made only if one of them needs it. */
-	#logOnce(): () => EndoSessionLogReadV0 {
-		let read: EndoSessionLogReadV0 | null = null;
+	#logOnce(): () => EndoAttemptEvidenceReadV0 {
+		let read: EndoAttemptEvidenceReadV0 | null = null;
 		return () => {
 			if (read === null) {
 				try {
@@ -267,7 +277,7 @@ export class DevelopAttemptsServiceV0 {
 
 	#execution(
 		entry: EndoAttemptEntryV0,
-		log: () => EndoSessionLogReadV0,
+		log: () => EndoAttemptEvidenceReadV0,
 		aliasOf?: (sessionId: string) => string,
 	): EndoDevelopAttemptExecutionViewV0 | null {
 		return entry.authorized === null
@@ -286,7 +296,7 @@ export class DevelopAttemptsServiceV0 {
 	#report(
 		entry: EndoAttemptEntryV0,
 		file: EndoDevelopTasksFileV1 | null,
-		log: () => EndoSessionLogReadV0 = this.#logOnce(),
+		log: () => EndoAttemptEvidenceReadV0 = this.#logOnce(),
 		problems: readonly EndoAttemptProblemV0[] = [],
 	): DevelopAttemptReportV0 {
 		const { attempt } = entry;
@@ -302,10 +312,18 @@ export class DevelopAttemptsServiceV0 {
 			file === null
 				? undefined
 				: file.tasks.find((t) => t.id === attempt.taskId && t.projectId === attempt.projectId);
+		const execution = this.#execution(entry, log);
+		const read = execution?.evidence === "unavailable" ? log() : null;
+		const streamExecutionUnavailable =
+			read !== null &&
+			"evidence" in read &&
+			(!read.evidence ||
+				(read.format !== "legacy-only" && read.format !== "legacy-uninitialised" && read.format !== "absent"));
 		return {
 			...entry,
 			state: endoDevelopAttemptStateV0(entry.handoff, entry.outcome),
-			execution: this.#execution(entry, log),
+			execution,
+			...(streamExecutionUnavailable ? { streamExecutionUnavailable: true as const } : {}),
 			task: file === null ? "unavailable" : task === undefined ? "not-found" : "present",
 			taskWordsChanged: task === undefined ? [] : endoDevelopTaskWordsChangedV0(attempt, task),
 			records: { handoff: stateOf("handoff"), outcome: stateOf("outcome"), authorized: stateOf("authorized") },
@@ -319,14 +337,61 @@ export class DevelopAttemptsServiceV0 {
 	 * counts, including one whose prepared record is damaged or missing: its send happened, and is accounted for, even though no attempt
 	 * can be shown for it. Null for a log not read whole: what is missing from it could be either.
 	 */
-	#unattributedSends(authorizedProposalIds: readonly string[], log: EndoSessionLogReadV0): number | null {
-		if (log.state !== "complete") return null;
-		const accounted = new Set(authorizedProposalIds);
-		return log.events.filter((e) => {
-			if (e.kind !== "workbench.prompt-dispatched") return false;
-			const payload = e.payload as { proposalId?: unknown } | null;
-			return typeof payload?.proposalId !== "string" || !accounted.has(payload.proposalId);
-		}).length;
+	#unattributedSends(
+		read: Extract<EndoAttemptsReadV0, { ok: true }>,
+		log: EndoAttemptEvidenceReadV0,
+	): Pick<DevelopAttemptReportV0, "unattributedWorkbenchSends" | "unattributedWorkbenchSendsByStream"> {
+		const proposalOf = (event: EndoEventV0) => (event.payload as { proposalId?: unknown } | null)?.proposalId;
+		if ("state" in log || (log.evidence && log.format === "legacy-only")) {
+			const accounted = new Set(read.authorizedProposalIds);
+			const matches = (event: EndoEventV0) => {
+				const proposalId = proposalOf(event);
+				return (
+					event.kind === "workbench.prompt-dispatched" &&
+					(typeof proposalId !== "string" || !accounted.has(proposalId))
+				);
+			};
+			if ("state" in log)
+				return { unattributedWorkbenchSends: log.state === "complete" ? log.events.filter(matches).length : null };
+			const { total } = endoCountStreamEventsV0(log, matches);
+			return { unattributedWorkbenchSends: total.kind === "exact" ? total.count : null };
+		}
+		const accounted = new Set<EndoEventV0>();
+		if (log.evidence && log.coverage.verification === "global") {
+			const byEvent = new Map<string, EndoDevelopAttemptAuthorizationV0[]>();
+			for (const auth of read.authorizations) {
+				if (!isWellFormedKindV0(auth.attachment)) continue;
+				const records = byEvent.get(auth.authorizationEventId) ?? [];
+				records.push(auth);
+				byEvent.set(auth.authorizationEventId, records);
+			}
+			for (const { standing, events, evidenceLength } of log.streams) {
+				for (const event of events.slice(0, evidenceLength)) {
+					if (event.kind !== "workbench.prompt-dispatched") continue;
+					if (
+						event.derivedFrom.some((id) =>
+							byEvent
+								.get(id)
+								?.some(
+									(auth) =>
+										auth.proposalId === proposalOf(event) &&
+										auth.session === event.coordinates.sessionId &&
+										(standing.key === "legacy" || standing.key === `attachment:${auth.attachment}`),
+								),
+						)
+					)
+						accounted.add(event);
+				}
+			}
+		}
+		const counts = endoCountStreamEventsV0(
+			log,
+			(event) => event.kind === "workbench.prompt-dispatched" && !accounted.has(event),
+		);
+		return {
+			unattributedWorkbenchSends: counts.total.kind === "exact" ? counts.total.count : null,
+			unattributedWorkbenchSendsByStream: counts,
+		};
 	}
 
 	/** Every attempt of a project (and, when given, one task), oldest first, with the directory's problems. */
@@ -369,8 +434,7 @@ export class DevelopAttemptsServiceV0 {
 		}
 		const log = this.#logOnce();
 		const report = this.#report(entry, this.#taskFile(), log, read.problems);
-		if (report.records.authorized === "damaged")
-			report.unattributedWorkbenchSends = this.#unattributedSends(read.authorizedProposalIds, log());
+		if (report.records.authorized === "damaged") Object.assign(report, this.#unattributedSends(read, log()));
 		return { ok: true, value: report };
 	}
 

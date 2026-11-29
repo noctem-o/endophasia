@@ -393,7 +393,7 @@ export async function runModelPilot(
 			try {
 				await closeCanary();
 			} finally {
-				log.close();
+				await log.close();
 			}
 		}
 	}

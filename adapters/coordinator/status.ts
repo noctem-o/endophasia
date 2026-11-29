@@ -134,6 +134,13 @@ export async function projectStatusCommandV0(root: string, id: string) {
 				head === null ? "" : head.dirty.length === 0 ? "yes" : "no",
 				...(snapshot.coordinationUnsafe ? ["unsafe-coordination"] : []),
 				...(snapshot.reviewsUnsafe ? ["unsafe-reviews"] : []),
+				...(snapshot.eventFindings.some(({ code }) => code === "attachments-unavailable") ? ["unsafe-events"] : []),
+				...(snapshot.eventFindings.some(({ code }) => code === "attachments-truncated")
+					? ["events-truncated"]
+					: []),
+				...(snapshot.eventFindings.some(({ code }) => code === "attachment-directory-rejected")
+					? ["events-rejected"]
+					: []),
 			]);
 		} catch (error) {
 			snapshot.close();

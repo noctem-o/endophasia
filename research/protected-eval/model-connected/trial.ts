@@ -262,7 +262,7 @@ async function runTrialUnder(args: string[], mask: number): Promise<Record<strin
 			{ timeoutMs, outputBytes: 4 * 1024 * 1024, containment: contained.containment, limits },
 		);
 		await relay.close();
-		log.close();
+		await log.close();
 		writeFileSync(join(out, "stdout.txt"), run.stdout);
 		writeFileSync(join(out, "stderr.txt"), run.stderr);
 		const cassette = loadEndoCassetteV0(store, key);
@@ -326,7 +326,7 @@ async function runTrialUnder(args: string[], mask: number): Promise<Record<strin
 		return record;
 	} finally {
 		await relay.close();
-		log.close();
+		await log.close();
 	}
 }
 

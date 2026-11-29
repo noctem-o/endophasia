@@ -24,7 +24,7 @@ import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoKeyedDigestV0 } from "../runtime/contracts/keyed-digest.ts";
 import { createEndoBlobStoreV0 } from "../storage/blob-store.ts";
 import { type PiCassetteKeySourceV0, piCassetteKeyV0 } from "./cassette-session.ts";
-import { readEndoStoreEventsV0 } from "./trajectory.ts";
+import { completeEndoEventStreamsV0 } from "./event-evidence.ts";
 
 /** Fields M1 watches in conditions that inject nothing. */
 export const ENDO_MANIPULATION_WATCHED_FIELDS_V0 = [
@@ -46,7 +46,7 @@ export interface EndoTrialRequestsV0 {
 	condition: string;
 	trial: number;
 	requests: Record<string, JsonValueV0>[];
-	/** cacheRead of every assistant message Pi reported. */
+	/** cacheRead of every assistant message Pi reported, grouped by stream for presentation only. */
 	piCacheReads: number[];
 	/** Every `cached_tokens` / `cache_n` value in the recorded responses. */
 	responseCacheCounters: number[];
@@ -73,14 +73,16 @@ export function loadEndoTrialRequestsV0(
 		}
 	}
 	const piCacheReads: number[] = [];
-	for (const event of readEndoStoreEventsV0(store)) {
-		const payload = event.payload as { role?: unknown; usage?: { cacheRead?: unknown } };
-		if (
-			event.kind === "message.completed" &&
-			payload.role === "assistant" &&
-			typeof payload.usage?.cacheRead === "number"
-		)
-			piCacheReads.push(payload.usage.cacheRead);
+	for (const { events } of completeEndoEventStreamsV0(store)) {
+		for (const event of events) {
+			const payload = event.payload as { role?: unknown; usage?: { cacheRead?: unknown } };
+			if (
+				event.kind === "message.completed" &&
+				payload.role === "assistant" &&
+				typeof payload.usage?.cacheRead === "number"
+			)
+				piCacheReads.push(payload.usage.cacheRead);
+		}
 	}
 	return { ...key, requests, piCacheReads, responseCacheCounters };
 }

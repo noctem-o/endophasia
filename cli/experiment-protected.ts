@@ -1334,7 +1334,7 @@ async function startAttemptRelay(
 			runtimeDirectory: model.runtimeDirectory,
 		});
 	} catch (error) {
-		log.close();
+		await log.close();
 		throw error;
 	}
 	try {
@@ -1344,7 +1344,7 @@ async function startAttemptRelay(
 			throw new TypeError("the relay's policy is not the run's declared policy");
 	} catch (error) {
 		await relay.close();
-		log.close();
+		await log.close();
 		throw error;
 	}
 	let closed: Promise<ModelFacts> | undefined;
@@ -1357,7 +1357,7 @@ async function startAttemptRelay(
 				// A relay that could not close cleanly may not have flushed: counted as a failed write, so the recording is incomplete.
 				closeFailed = 1;
 			}
-			log.close();
+			await log.close();
 			const relayFacts: EndoProtectedRelayV1 = {
 				policySha256: relay.policyDigest,
 				status: "ran",

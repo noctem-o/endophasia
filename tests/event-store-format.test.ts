@@ -482,15 +482,40 @@ it("refuses an incomplete PID lock with specific manual recovery instructions (R
 	expect(migrateEndoEventStoreV0(root, true).state.state).toBe("mixed");
 });
 
-it.each([
-	["mixed", "events"],
-	["broken", "status"],
-	["broken", "events"],
-])("refuses normal legacy output on a %s store for %s (R3 F7)", (state, command) => {
+it("pages only the verified sealed legacy prefix by default on a mixed store", () => {
+	const root = scratch();
+	const sealed = openTestLegacyStoreV0(root);
+	sealed.ingest(concurrentEvent("pi.one"));
+	const last = concurrentEvent("pi.one", 2);
+	sealed.ingest(last);
+	sealed.close();
+	migrateEndoEventStoreV0(root, true);
+	const writer = attachEndoEventStoreWriterV0(root, "pi.two");
+	try {
+		writer.store.ingest(concurrentEvent("pi.two"));
+	} finally {
+		writer.close();
+	}
+	const result = spawnSync(process.execPath, [CLI, "events", "--root", root, "--after", "1"], {
+		env: env(root),
+		encoding: "utf8",
+	});
+	expect(result.status, result.stderr).toBe(0);
+	expect(JSON.parse(result.stdout)).toMatchObject({
+		schemaVersion: "endo.record-page.v0",
+		order: "ascending",
+		events: [{ id: last.id }],
+		nextAfterSequence: 2,
+		standing: { key: "legacy" },
+		coverage: { scope: "selected", verification: "local" },
+	});
+});
+
+it.each(["status", "events"])("refuses normal legacy output on a broken store for %s (R3 F7)", (command) => {
 	const root = scratch();
 	legacy(root);
 	migrateEndoEventStoreV0(root, true);
-	if (state === "broken") rmSync(endoStoreFormatPathsV0(root).lock);
+	rmSync(endoStoreFormatPathsV0(root).lock);
 	const result = spawnSync(process.execPath, [CLI, command, "--root", root], { env: env(root), encoding: "utf8" });
 	if (command === "status") {
 		expect(result.status, result.stderr).toBe(2);
@@ -503,7 +528,7 @@ it.each([
 	} else {
 		expect(result.status, result.stderr).not.toBe(0);
 		expect(result.stdout).toBe("");
-		expect(result.stderr).toMatch(state === "broken" ? /format-barrier-broken/ : /unavailable|per-attachment/);
+		expect(result.stderr).toMatch(/format-barrier-broken/);
 	}
 });
 

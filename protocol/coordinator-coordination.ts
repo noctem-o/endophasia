@@ -450,8 +450,8 @@ export function validateEndoCoordinatorCoordinationV0(value: unknown): EndoCoord
 						"observationMode",
 						"terminationConfirmed",
 						"lastRecordedAtMs",
-					"instanceStatus",
-					"localActivity",
+						"instanceStatus",
+						"localActivity",
 					]) {
 						if (Object.hasOwn(v.session, opt)) sKeys.push(opt);
 					}

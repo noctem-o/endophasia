@@ -533,7 +533,12 @@ export interface EndoCoordinationTaskFactV0 {
 }
 
 export type EndoCoordinationSessionActivityInputV0 =
-	| { eventsAvailable: true; lastRecordedAtMs: number | null; observedInstanceIds: readonly string[]; localActivity?: never }
+	| {
+			eventsAvailable: true;
+			lastRecordedAtMs: number | null;
+			observedInstanceIds: readonly string[];
+			localActivity?: never;
+	  }
 	| {
 			eventsAvailable: false;
 			lastRecordedAtMs: null;

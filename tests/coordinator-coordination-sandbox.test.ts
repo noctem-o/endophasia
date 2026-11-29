@@ -181,13 +181,19 @@ describe.skipIf(!sandboxAvailable)("the coordination projection in bubblewrap", 
 				});
 				expect(status.sessions).toEqual([]);
 				expect(status.eventStreams).toContainEqual(
-					expect.objectContaining({ key: "attachment:pi.one", localCompleteness: "complete", verification: "local" }),
+					expect.objectContaining({
+						key: "attachment:pi.one",
+						localCompleteness: "complete",
+						verification: "local",
+					}),
 				);
 				if (rejected === "legacy")
 					expect(status.eventStreams).toContainEqual(
-						expect.objectContaining({ key: "legacy", localCompleteness: "unopenable", findings: expect.arrayContaining([
-							{ code: "legacy-log-unavailable" },
-						]) }),
+						expect.objectContaining({
+							key: "legacy",
+							localCompleteness: "unopenable",
+							findings: expect.arrayContaining([{ code: "legacy-log-unavailable" }]),
+						}),
 					);
 				else
 					expect(status.eventStreams).toContainEqual(

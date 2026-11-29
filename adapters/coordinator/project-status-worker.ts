@@ -37,8 +37,7 @@ function parse(argv: readonly string[]) {
 			(flag) =>
 				allowedFlags.has(flag) ||
 				["events-rejected:", "events-discarded:attachment:"].some(
-					(prefix) =>
-						flag.startsWith(prefix) && isWellFormedKindV0(flag.slice(prefix.length)),
+					(prefix) => flag.startsWith(prefix) && isWellFormedKindV0(flag.slice(prefix.length)),
 				),
 		) ||
 		new Set(flags).size !== flags.length ||
@@ -81,11 +80,13 @@ function parse(argv: readonly string[]) {
 				if (flag.startsWith("events-rejected:"))
 					return [{ code: "attachment-directory-rejected", name: flag.slice("events-rejected:".length) }];
 				if (flag.startsWith("events-discarded:attachment:"))
-					return [{
-						code: "discarded-bytes-beside-stream",
-						stream: `attachment:${flag.slice("events-discarded:attachment:".length)}`,
-						files: [],
-					}];
+					return [
+						{
+							code: "discarded-bytes-beside-stream",
+							stream: `attachment:${flag.slice("events-discarded:attachment:".length)}`,
+							files: [],
+						},
+					];
 				return [];
 			}),
 		] satisfies EndoEventPinFindingV0[],
@@ -128,8 +129,16 @@ export async function projectStatusWorkerV1(argv: readonly string[]) {
  * the one worktree HEAD known is the host's observation of the project's own path. Nothing here establishes liveness.
  */
 export async function projectCoordinationWorkerV0(argv: readonly string[]) {
-	const { root, id, head, unsafeCoordination, unsafeReviews, pinFindings, pinBarrierUnavailable, dshLineagePublicKey } =
-		parse(argv);
+	const {
+		root,
+		id,
+		head,
+		unsafeCoordination,
+		unsafeReviews,
+		pinFindings,
+		pinBarrierUnavailable,
+		dshLineagePublicKey,
+	} = parse(argv);
 	return readEndoCoordinatorCoordinationV0({
 		root,
 		projects: [id],

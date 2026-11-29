@@ -280,15 +280,16 @@ export function ParticipantLanesView({
 																	{" "}
 																	· last recorded <Timestamp ms={a.session.lastRecordedAtMs} />
 																</>
-													) : null}
-													{a.session.localActivity === undefined ? null : (
-														<span data-testid="coordinator-local-activity">
-															{" · "}Stream-local activity in <code>{a.session.localActivity.stream}</code>{" "}
-															at <Timestamp ms={a.session.localActivity.lastObservedAtMs} /> (store-wide evidence
-															unavailable)
-														</span>
-													)}
-													{a.session.instanceStatus === "recorded-instance-superseded" ? (
+															) : null}
+															{a.session.localActivity === undefined ? null : (
+																<span data-testid="coordinator-local-activity">
+																	{" · "}Stream-local activity in{" "}
+																	<code>{a.session.localActivity.stream}</code> at{" "}
+																	<Timestamp ms={a.session.localActivity.lastObservedAtMs} />{" "}
+																	(store-wide evidence unavailable)
+																</span>
+															)}
+															{a.session.instanceStatus === "recorded-instance-superseded" ? (
 																<span className="coordinator-pill" data-tone="attention">
 																	instance superseded
 																</span>

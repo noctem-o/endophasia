@@ -33,11 +33,7 @@ import { DevelopCoordinationStoreV0, type EndoCoordinationReadV0 } from "./devel
 import { DevelopCoordinationReviewsStoreV0 } from "./develop-coordination-reviews.ts";
 import { DevelopReceiptsStoreV0 } from "./develop-receipts.ts";
 import { DevelopTasksStoreV0, ENDO_DEVELOP_DIRECTORY_V0 } from "./develop-tasks.ts";
-import {
-	type EndoEventPinFindingV0,
-	endoRouteAttemptEvidenceV0,
-	readEndoEventStoreV0,
-} from "./event-store-read.ts";
+import { type EndoEventPinFindingV0, endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "./event-store-read.ts";
 
 export interface ReadEndoCoordinatorCoordinationOptionsV0 {
 	root: string;

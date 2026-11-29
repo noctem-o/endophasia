@@ -486,7 +486,9 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
 				const activity = await page.text(localActivity);
 				expect(activity).toContain("Stream-local activity in attachment:codex.demo");
 				expect(activity).toContain("store-wide evidence unavailable");
-				const assignment = await page.text("[data-testid=coordinator-assignment-card][data-assignment-state=revoked]");
+				const assignment = await page.text(
+					"[data-testid=coordinator-assignment-card][data-assignment-state=revoked]",
+				);
 				expect(assignment).not.toContain("last recorded");
 				expect(assignment).not.toContain("instance superseded");
 				await snap(page, "local-activity");

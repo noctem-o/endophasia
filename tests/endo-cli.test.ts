@@ -22,7 +22,11 @@ import type { EndoArtifactV0, EndoExperimentRecordV0 } from "../protocol/evoluti
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import { createEndoArtifactStoreV0, sha256HexOfBytesV0 } from "../storage/artifacts.ts";
 import { createEndoDurableEvidenceLedgerV0 } from "../storage/ledger.ts";
-import { attachEndoEventStoreWriterV0, initEndoEventStoreV0, migrateEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import {
+	attachEndoEventStoreWriterV0,
+	initEndoEventStoreV0,
+	migrateEndoEventStoreV0,
+} from "../storage/store-format-write.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";

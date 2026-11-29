@@ -265,7 +265,9 @@ export function pinCoordinatorStoreV0(store: string, projectId?: string) {
 				barrier.state === "initialising" ||
 				barrier.state !== finalBarrier.state ||
 				("raw" in barrier &&
-					(!("raw" in finalBarrier) || barrier.raw !== finalBarrier.raw || barrier.witness !== finalBarrier.witness))
+					(!("raw" in finalBarrier) ||
+						barrier.raw !== finalBarrier.raw ||
+						barrier.witness !== finalBarrier.witness))
 			) {
 				rollbackEvents();
 				eventBarrierUnavailable = true;

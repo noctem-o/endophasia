@@ -10,8 +10,6 @@
 // - Protected-experiment results are ALWAYS labelled experimental, non-authoritative — never an authoritative protected PASS.
 // - No missing relationship is ever fabricated from timestamps, prompt text, filenames or agent self-reports.
 
-import type { EndoStreamCountV0 } from "../storage/event-store-read.ts";
-import type { EndoEventStreamKeyV0 } from "../storage/event-stream-path.ts";
 import type {
 	EndoAttemptBindingBoundByV0,
 	EndoProtectedAttemptAssociationV0,
@@ -29,6 +27,7 @@ import type {
 import type { EndoReceiptOutcomeV0, EndoReceiptRelationV0 } from "./develop-receipts.ts";
 import type { EndoDevelopStatusChangeV0, EndoDevelopTaskStatusV0 } from "./develop-tasks.ts";
 import type { EndoAcceptanceLedgerV0 } from "./develop-verification.ts";
+import type { EndoEventStreamKeyV0, EndoStreamCountV0 } from "./event-stream.ts";
 
 export const ENDO_DEVELOP_EVIDENCE_BRIDGE_SCHEMA_V0 = "endo.develop-evidence-bridge.v0";
 /**

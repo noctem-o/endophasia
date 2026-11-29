@@ -602,8 +602,10 @@ try {
 			try {
 				const tab = await browser.open(1440, 900);
 				await tab.goto(two.address);
-				await tab.waitFor("document.body.dataset.state === 'ready'", 30_000);
-				const rows = await tab.eval(`document.querySelectorAll("#timeline tr[data-seq]").length`);
+				await tab.waitFor("Array.from(document.querySelectorAll('.stream-select button')).some((b) => b.textContent.trim() === 'pi.default')", 30_000);
+				await tab.eval("Array.from(document.querySelectorAll('.stream-select button')).find((b) => b.textContent.trim() === 'pi.default').click()");
+				await tab.waitFor("document.querySelector('#stream-timeline .stream-events li') !== null", 30_000);
+				const rows = await tab.eval(`document.querySelectorAll("#stream-timeline .stream-events li").length`);
 				const title = await tab.eval("document.title");
 				const outside = tab.seen.requests.filter((url) => !url.startsWith(two.origin) && !url.startsWith("about:") && !url.startsWith("data:"));
 				check(title === "Endophasia Studio" && rows > 0, `the installed page, in a real browser, reads the store and draws its ${rows} recorded events`);

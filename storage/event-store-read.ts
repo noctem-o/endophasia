@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, opendirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EndoEventV0 } from "../protocol/event.ts";
+import type { EndoEventReadCoverageV0, EndoStreamCountV0 } from "../protocol/event-stream.ts";
 import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
 import type { EndoSessionLogReadV0 } from "../runtime/contracts/develop-attempt-execution.ts";
@@ -41,6 +42,8 @@ import {
 	inspectEndoStoreBarrierV0,
 } from "./store-format.ts";
 import type { EndoEventStoreWriterV0 } from "./store-format-write.ts";
+
+export type { EndoEventReadCoverageV0, EndoStreamCountV0 } from "../protocol/event-stream.ts";
 
 export type EndoEventStreamCompletenessV0 =
 	| "absent"
@@ -128,16 +131,6 @@ export interface EndoEventStreamReadV0 {
 	readonly evidenceLength: number;
 	readonly localLength: number;
 	readonly whole: boolean;
-}
-
-export interface EndoEventReadCoverageV0 {
-	readonly scope: "store" | "selected";
-	readonly includedStreams: readonly EndoEventStreamKeyV0[];
-	readonly discoveryComplete: boolean;
-	readonly truncated: { readonly attachments: boolean; readonly bytes: boolean };
-	readonly skippedAttachmentNames: readonly string[];
-	readonly commitmentInventory: "verified" | "unavailable" | "not-required" | "not-read";
-	readonly verification: "global" | "local" | "unavailable";
 }
 
 /** A read whose barrier held from start to finish: per-stream evidence. */
@@ -986,20 +979,6 @@ export function endoSessionStreamsV0(read: EndoEventStoreReadV0, sessionId: stri
 }
 
 /** Counts physical records, not unique event identities or sends. */
-export type EndoStreamCountV0 =
-	| { readonly kind: "exact"; readonly count: number; readonly streams: readonly EndoEventStreamKeyV0[] }
-	| {
-			readonly kind: "atLeast";
-			readonly count: number;
-			readonly streams: readonly EndoEventStreamKeyV0[];
-			readonly uncertainStreams: readonly EndoEventStreamKeyV0[];
-	  }
-	| {
-			readonly kind: "unavailable";
-			readonly coverage: EndoEventReadCoverageV0;
-			readonly reason: "barrier" | "absent" | "insufficient-coverage";
-	  };
-
 export function endoCountStreamEventsV0(read: EndoEventStoreReadV0, matches: (event: EndoEventV0) => boolean) {
 	const perStream: { stream: EndoEventStreamKeyV0; count: EndoStreamCountV0 }[] = [];
 	if (!read.evidence || read.coverage.verification !== "global") {

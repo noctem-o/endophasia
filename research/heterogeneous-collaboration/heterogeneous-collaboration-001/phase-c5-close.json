@@ -1,0 +1,31 @@
+{
+  "phase": "C5",
+  "standing": "pass",
+  "pin": "6f0841daed9d5ebdf7668d6feeaea5f9fcdc1e69",
+  "timingAmendment": "3ce3ab0f3d5171b3d4ce738bd6fb5d07279526a4",
+  "previousAttempt": "phase-c5-reopen.json",
+  "timingsSeconds": {
+    "stageCap": 120,
+    "guaranteedMinimumChild": 90,
+    "guardedCloseRequestFromStageStart": 82.692268,
+    "guardedCloseRoundTrip": 0.213963,
+    "launcherExitFromStageStart": 82.929838,
+    "stageTimeRemainingAtExit": 37.07
+  },
+  "exit": { "guardedClose": 0, "pane": 0, "launcher": 0, "nativePi": 0 },
+  "pi": {
+    "beforeFrames": 49, "afterFrames": 54, "retainedPrefixBytes": 32432,
+    "originalPrefixBytes": 27984, "sameNativeSessionNewProcess": true,
+    "cursorPosition": 40, "leafPosition": 42, "cursorAndLeafAtUniqueNativeTail": true,
+    "nativeEntries": 7, "attachPosition": 51, "resumePosition": 52,
+    "nativeExitPosition": 53, "expectedDetachPosition": 54,
+    "replayedEntries": 0, "duplicateIds": 0, "prompts": 0, "turns": 0
+  },
+  "codex": { "frames": 24, "bytes": 18202, "unchanged": true },
+  "cleanup": { "modelStarts": 0, "remainingOwnedProcesses": 0, "reservedListeners": 0, "previousDeadlineUnchanged": true },
+  "privateEvidenceSha256": {
+    "piPriorLogPrefix": "e2d5f29977caa4d9c998cfa7637a3cf0cb080298d93e2e3debf48f6b6825320b",
+    "piFinalLog": "5d384b3567fe1b777e2972313ccacbcea82854e39714037e2c4b2f34f587d1c5",
+    "codexLog": "3d9ba04711deffcdb9b6fa1f95f3387a2b35cbc8396ef68dc19410608f917c70"
+  }
+}

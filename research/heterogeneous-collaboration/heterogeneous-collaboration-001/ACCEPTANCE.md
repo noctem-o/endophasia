@@ -2,7 +2,7 @@
 
 Frozen PASS criteria are below. [`acceptance.json`](acceptance.json) carries the same criteria plus per-row evidence, outcome, limitations and rationale. Do not change PASS criteria after live work begins. PASS requires positive evidence; FAIL is a tested contradiction; BLOCKED means a prerequisite is unmet; INCONCLUSIVE means the evidence can't decide; NOT RUN means unexercised. Deterministic or fixture-only evidence must be labelled and cannot substitute for an installed inference turn.
 
-Reader and receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifests. The pinned Phase A commit preserves the original criteria and pre-live standings. The C5 components below separate the observed continuation from the unproven close without changing the frozen LA16 criterion.
+Reader and receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifests. The pinned Phase A commit preserves the original criteria and pre-live standings. The C5 components below keep continuation and orderly close separate without changing the frozen LA16 criterion.
 
 | ID | Criterion | PASS requires | Final standing |
 | --- | --- | --- | --- |
@@ -21,7 +21,7 @@ Reader and receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifes
 | LA13 | Observe selection does not retarget control | Show original paired control target persists after selecting the other stream; retain negative regression witness. | INCONCLUSIVE |
 | LA14 | Authorised interruption reaches intended runner | Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement. | FAIL |
 | LA15 | Sibling remains operational after interruption | Independent Pi progress or completion after the stop is observed; both recordings stay readable. | NOT RUN |
-| LA16 | Shutdown and reopen preserve evidence | Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim. | INCONCLUSIVE |
+| LA16 | Shutdown and reopen preserve evidence | Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim. | PASS |
 | LA17 | No unauthorised production-store mutation | All writing commands/environment point to private experimental paths and no production actions are taken. | PASS |
 | LA18 | Approved resource and execution limits respected | Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps. | INCONCLUSIVE |
 | HC01 | Builder and investigator share a frozen objective | Both approved prompts identify the same baseline, component and public functional requirements. | NOT RUN |
@@ -38,4 +38,4 @@ Reader and receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifes
 | C5 component | Standing | Evidence |
 | --- | --- | --- |
 | Same-session continuation | **DEMONSTRATED** | A new Pi process attached to the same native session at #46 and resumed it at #47. The original cursor and leaf still match the one final entry in the seven-entry native session. The verified Pi log grew from 44 to 49 frames with its first 27,984 bytes unchanged, zero replayed entries, duplicate IDs, prompts or new turns. The 24-frame Codex log was byte-identical. |
-| Orderly operator close | **UNPROVEN** | The first reopen's pane watchdog returned 124 after 23.077 s and the launcher returned 1. Expected native exit 0 and detach at #48–49 prove cleanup, not that the guarded operator close ran. [Reopen evidence](phase-c5-reopen.json). |
+| Orderly operator close | **DEMONSTRATED** | The [first reopen](phase-c5-reopen.json) hit the watchdog at 23.077 s and did not establish this milestone. In the [separately approved retry](phase-c5-close.json), the guarded close returned 0 inside the 120 s stage; pane, launcher and native exit also returned 0. The same native cursor and both retained Pi prefixes reverified, with no replay or turn and Codex bytes unchanged. |

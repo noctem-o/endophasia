@@ -79,6 +79,8 @@ Inspected read-only without modifying operator configuration, authentication, or
 | `nativeApprovals` (`ServerRequest`) | Yes | Not triggered offline | Yes (cmd, file, permissions, unknown, broadening) | **Not triggered inside `workspaceWrite`** | **Fail-closed implemented** (one-time cmd/file only; permissions/unknown declined) |
 | Everyday `session-grant` | No | — | Refused `session-grant-not-permitted` | — | **`unsupported`** (`everydayGrantEligible: false`) |
 
+The live adapter commits `codex.stop-requested` with its consumed terminal approval ID before issuing the interrupt. The same attachment stream records `codex.stop-accepted`, `codex.stop-refused`, or `codex.stop-unknown` with that ID and the same instance/thread/turn. A request without an outcome remains unresolved. A reply does not replace the separate native turn status or establish process cleanup.
+
 ---
 
 ## 4. Real workstation validation evidence

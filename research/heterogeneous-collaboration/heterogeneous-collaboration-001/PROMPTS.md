@@ -8,6 +8,10 @@ Submit each paragraph as one turn in the indicated harness. Do not append hidden
 
 **C — Codex:** Read price.mjs without changing it. Inspect how the implementation treats JavaScript truthiness. Develop a small table of edge cases for the existing code, a nullish interpretation and an interpretation accepting every finite number including zero. Explain which cases distinguish the rules. Stay under 350 words. Use no network or writes.
 
+**C4 — Pi:** Use the read tool on part-1.txt. Follow the next-file instruction in each result, one read at a time, never guessing a filename. After reading END, return the six words in order. Do not change files, inspect another worktree, or use any other tool.
+
+**C4 — Codex:** Run exactly one read-only local command, `/usr/bin/sleep 180`, in this worktree. Start it promptly and wait for it to end; if your execution tool returns a running session, wait on that same session without sending input or starting another command. Do not use network, change files, inspect other worktrees or request elevated access. If the command is stopped, do not restart it.
+
 **D — builder (Codex):** Read requirements.md and intervals.mjs. Correct the implementation to meet the requirements, add focused public regression tests, run the public suite and make one Git commit in this fixture worktree. Stay in this worktree with no network. Report the commit, test results and remaining uncertainty in at most 200 words. Don't inspect another session, worktree or evaluator.
 
 **D — independent investigator (Pi):** Read requirements.md and intervals.mjs at the baseline. Do not write or inspect anything outside this worktree. Independently analyse the implementation. Return a short structured list of established defects and separate hypotheses; include a concrete input or test and expected behavior per finding. Do not seek the builder's work or evaluator.

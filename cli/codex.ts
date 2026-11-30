@@ -644,14 +644,17 @@ async function runCodexWorkbenchWithWriter(
 								`  Type ${code === null ? ctx.prompt.requiredPhrase : `${code} (or ${ctx.prompt.requiredPhrase})`} to approve; anything else declines:\n`,
 						);
 						try {
+							const started = performance.now();
 							const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
-							if (answer === ctx.prompt.requiredPhrase) {
-								return { approved: true, mechanism: "terminal-phrase" };
-							}
-							if (code !== null && answer === code) {
-								return { approved: true, mechanism: "terminal-code" };
-							}
-							return { approved: false, reason: "Approval phrase did not match." };
+							const mechanism =
+								answer === ctx.prompt.requiredPhrase
+									? "terminal-phrase"
+									: answer === code
+										? "terminal-code"
+										: null;
+							if (mechanism === null) return { approved: false, reason: "Approval phrase did not match." };
+							write(`Approval wait (${ctx.prompt.operation}): ${Math.ceil(performance.now() - started)} ms\n`);
+							return { approved: true, mechanism };
 						} catch {
 							if (!shuttingDown && !rlClosed) {
 								rl.write(null, { ctrl: true, name: "u" });

@@ -1,0 +1,27 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "trial": 0,
+  "phase": "B Pi",
+  "standing": "INCONCLUSIVE",
+  "cause": "Operator interruption before an approved prompt or inference",
+  "terminalExit": 143,
+  "nativePaneExit": 0,
+  "modelReadySeconds": 10.822075,
+  "timeFromModelReadyToPaneExitSeconds": 28.140468,
+  "modelFitMiB": {"device": "CUDA0", "self": 15497, "model": 15279},
+  "turns": {"pi": 0, "codex": 0},
+  "legacy": {
+    "classification": "legacy-only",
+    "frames": 9,
+    "standing": "complete",
+    "commitmentInventory": "not-required",
+    "verifiedPrefixSha256": "060d8b992421d9442890af639f9024072787ef4b05966d2506799443eb8ff1a2",
+    "eventLogSha256": "add7bc1b78e1e0d9940d89ecbbaec1776f35aa1dd29fb761959f5757766cda5e",
+    "registryLogSha256": "25272bb2737fee836f3d32757fe64055e3e2b7436d26fcbd2218acbc3bcdf805",
+    "registryRecordCounts": {"fingerprint": 1, "change": 1, "notification": 1, "state": 3, "evidence": 8},
+    "registryLockAfterCopyProbe": {"before": "14 released", "after": "15 released"},
+    "legacyWriterAcquiredAndReleasedOnCopy": true,
+    "sameAttachmentCopyResumeAttempted": false
+  },
+  "windowRebased": "Separately reauthorised after zero recorded dispatches; no phase rerun on original root"
+}

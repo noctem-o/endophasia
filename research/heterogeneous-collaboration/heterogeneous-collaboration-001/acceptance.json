@@ -1,7 +1,8 @@
 {
   "experiment": "HETEROGENEOUS-COLLABORATION-001",
   "baseline": "e8b9d14f021a97f95ad7939b17ee3eb7c12d70c2",
-  "assessmentPhase": "A",
+  "preregistration": "d2ea77b55e60bc109b5f136fdb6f75ce80daae1c",
+  "assessmentPhase": "B",
   "criteria": [
     {
       "id": "LA01",
@@ -10,38 +11,38 @@
       "standing": "PASS",
       "evidence": "BASELINE.md",
       "outcome": "Both absolute installed entrypoints, versions and digests observed.",
-      "limitations": "Entrypoint identity only; in-session fingerprints and effective policy not yet recorded.",
+      "limitations": "Both entrypoints verified; Pi runtime fingerprint recorded, Codex live fingerprint and policy not exercised.",
       "rationale": "Passive executable identity satisfies this criterion."
     },
     {
       "id": "LA02",
       "criterion": "Sequential installed Pi control",
       "pass": "Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-b-trial-1.json",
+      "outcome": "Two installed Pi setups attached, then detached; no approved inference turn was recorded.",
+      "limitations": "Trial 0 was interrupted and trial 1 expired at the pane watchdog. No assistant output or usage.",
+      "rationale": "Attachment and readable lifecycle do not establish installed-provider inference."
     },
     {
       "id": "LA03",
       "criterion": "Sequential installed Codex control",
       "pass": "A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown.",
-      "standing": "BLOCKED",
-      "evidence": "PROTOCOL.md#gate-and-budget",
-      "outcome": "Native zero-retry override refused without starting a session.",
-      "limitations": "No inference attempted; not a compatibility defect or concurrent-store result.",
-      "rationale": "Intended built-in route retries and the operator's no-automatic-retry constraint is in effect."
+      "standing": "NOT RUN",
+      "evidence": "phase-b-trial-1.json",
+      "outcome": "No Codex attachment started after the stop condition.",
+      "limitations": "The operator accepted native retry defaults, but no Codex session or provider turn was exercised.",
+      "rationale": "A copy-only legacy writer probe is not a real installed Codex attachment."
     },
     {
       "id": "LA04",
       "criterion": "Effective harness policies verified",
       "pass": "Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "INCONCLUSIVE",
+      "evidence": "RESULTS.md#phase-b-trial-1--expired-before-dispatch",
+      "outcome": "Pi's installed runtime completed startup checks; both configured Strict sessions remained without a recorded prompt.",
+      "limitations": "No effective native approval, live tool exercise or Codex policy validation.",
+      "rationale": "Configured policy and local checks are narrower than both verified live policies."
     },
     {
       "id": "LA05",
@@ -167,21 +168,21 @@
       "id": "LA17",
       "criterion": "No unauthorised production-store mutation",
       "pass": "All writing commands/environment point to private experimental paths and no production actions are taken.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "PASS",
+      "evidence": "RESULTS.md",
+      "outcome": "Both launches targeted separate private roots; the copy probe and all store writers used experiment paths only.",
+      "limitations": "Covers this experiment's actions, not global filesystem auditing or hostile-agent isolation.",
+      "rationale": "No writer was pointed at the production store and no production migration, service or configuration action was taken."
     },
     {
       "id": "LA18",
       "criterion": "Approved resource and execution limits respected",
       "pass": "Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-b-trial-1.json",
+      "outcome": "Two separately authorised model starts, zero dispatches, trial 1 watchdog and worker exit before the stage deadline.",
+      "limitations": "Trial 0 lacks its controller cleanup receipt; peak resource utilisation and downstream execution were unmeasured.",
+      "rationale": "Measured bounds held for trial 1 startup and cleanup; full experimental resource and inference standing was not established."
     },
     {
       "id": "HC01",

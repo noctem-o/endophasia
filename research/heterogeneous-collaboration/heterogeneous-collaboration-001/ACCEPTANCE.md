@@ -2,12 +2,14 @@
 
 Frozen PASS criteria are below. [`acceptance.json`](acceptance.json) carries the same criteria plus per-row evidence, outcome, limitations and rationale. Do not change PASS criteria after live work begins. PASS requires positive evidence; FAIL is a tested contradiction; BLOCKED means a prerequisite is unmet; INCONCLUSIVE means the evidence can't decide; NOT RUN means unexercised. Deterministic or fixture-only evidence must be labelled and cannot substitute for an installed inference turn.
 
-| ID | Criterion | PASS requires | Phase A standing |
+Outcome after the Phase B stop: reader/receipt evidence is in [RESULTS.md](RESULTS.md) and the two trial manifests. The pinned Phase A commit preserves the original criteria and pre-live standings.
+
+| ID | Criterion | PASS requires | Final standing |
 | --- | --- | --- | --- |
 | LA01 | Actual Pi and Codex executable identities verified | Absolute entrypoints, versions and SHA-256 agree with passive checks. | PASS |
-| LA02 | Sequential installed Pi control | Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown. | NOT RUN |
-| LA03 | Sequential installed Codex control | A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown. | BLOCKED |
-| LA04 | Effective harness policies verified | Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling. | NOT RUN |
+| LA02 | Sequential installed Pi control | Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown. | INCONCLUSIVE |
+| LA03 | Sequential installed Codex control | A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown. | NOT RUN |
+| LA04 | Effective harness policies verified | Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling. | INCONCLUSIVE |
 | LA05 | Fresh E4 root correctly initialised | Pinned init establishes new named per-attachment root, sentinel, witness and no shared legacy log. | NOT RUN |
 | LA06 | Distinct live attachments coexist | Both independently owned processes, attachments and sessions coexist in the same experimental E4 root. | NOT RUN |
 | LA07 | Genuine active execution overlap | Positive conservative same-host monotonic overlap with runtime work evidence; report inference overlap separately if available. | NOT RUN |
@@ -20,8 +22,8 @@ Frozen PASS criteria are below. [`acceptance.json`](acceptance.json) carries the
 | LA14 | Authorised interruption reaches intended runner | Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement. | NOT RUN |
 | LA15 | Sibling remains operational after interruption | Independent Pi progress or completion after the stop is observed; both recordings stay readable. | NOT RUN |
 | LA16 | Shutdown and reopen preserve evidence | Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim. | NOT RUN |
-| LA17 | No unauthorised production-store mutation | All writing commands/environment point to private experimental paths and no production actions are taken. | NOT RUN |
-| LA18 | Approved resource and execution limits respected | Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps. | NOT RUN |
+| LA17 | No unauthorised production-store mutation | All writing commands/environment point to private experimental paths and no production actions are taken. | PASS |
+| LA18 | Approved resource and execution limits respected | Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps. | INCONCLUSIVE |
 | HC01 | Builder and investigator share a frozen objective | Both approved prompts identify the same baseline, component and public functional requirements. | NOT RUN |
 | HC02 | Separate worktrees and inference contexts | Distinct registered Git worktrees, clean baseline, harness/provider/session/attachment identities and independent initial inference. | NOT RUN |
 | HC03 | Investigator findings recorded before exposure | Retained report and hash predate exact-candidate handoff; disclose advisory isolation. | NOT RUN |

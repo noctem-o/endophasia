@@ -132,6 +132,15 @@ def start_owned(argv, env, logfile):
                                 start_new_session=True)
 
 
+def process_identity(proc):
+    try:
+        fields = Path(f"/proc/{proc.pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        start_ticks = int(fields[19])
+    except FileNotFoundError:
+        start_ticks = None
+    return {"pid": proc.pid, "linuxStartTicks": start_ticks, "processGroup": proc.pid}
+
+
 def stop_owned(proc):
     if proc.poll() is None:
         try:
@@ -262,6 +271,7 @@ def live(run, phase):
             if phase in ("b-pi", "c", "d"):
                 model = start_owned(model_argv(), {"PATH": "/usr/bin:/bin", "HOME": str(run),
                                                    "CUDA_VISIBLE_DEVICES": "0"}, run / "logs" / f"{phase}.llama.log")
+                save(run / "logs" / f"{phase}.model-owner.json", process_identity(model))
                 ready_model(model, min(deadline - 15, clock() + 75))
                 save(run / "logs" / f"{phase}.model-ready.json", {"bootSeconds": clock()})
             if phase == "c":
@@ -283,8 +293,10 @@ def live(run, phase):
                 if proc is None:
                     continue
                 try:
+                    code = stop_owned(proc)
                     save(run / "logs" / f"{phase}.{name}-exit.json",
-                         {"exit": stop_owned(proc), "endBootSeconds": clock()})
+                         {"exit": code, "ownedProcessExited": True, "endBootSeconds": clock()})
+                    print(f"{phase}: owned {name} process exited ({code}).", flush=True)
                 except (OSError, subprocess.SubprocessError) as error:
                     errors.append(f"{name}: {error}")
             if errors:
@@ -314,8 +326,35 @@ def main():
         return pane(run, args.phase, args.attachment, args.deadline)
     if args.phase in ("b-codex", "c", "d") and not args.accept_codex_native_retries:
         parser.error("built-in Codex retries violate the current constraint; get the operator's decision first")
-    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
-    return live(run, args.phase)
+    def terminate(*_):
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, terminate)
+    exit_status = 1
+    started = run / "logs" / f"{args.phase}.started.json"
+    receipt = run / "logs" / f"{args.phase}.launcher-exit.json"
+    previously_started = started.exists()
+    try:
+        live(run, args.phase)
+        exit_status = 0
+    except SystemExit as error:
+        if isinstance(error.code, int):
+            exit_status = error.code
+        raise
+    except KeyboardInterrupt:
+        exit_status = 130
+        raise
+    finally:
+        if not previously_started and started.is_file():
+            saved = {
+                "launcherExit": exit_status, "endBootSeconds": clock(),
+                "modelCleanupReceipt": (run / "logs" / f"{args.phase}.model-exit.json").is_file(),
+                "harnessPanes": [attachment for _, attachment, _ in PHASES[args.phase][2]
+                                 if (run / "logs" / f"{args.phase}.{attachment}.exit.json").is_file()],
+            }
+            save(receipt, saved)
+            print(f"{args.phase}: launcher receipt: {json.dumps(saved)}", flush=True)
+    return exit_status
 
 
 if __name__ == "__main__":

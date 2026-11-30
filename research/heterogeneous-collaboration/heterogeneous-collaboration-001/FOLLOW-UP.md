@@ -1,5 +1,5 @@
 # Follow-up
 
-Resolve the native Codex retry policy before the sequential installed-provider control. If unchanged, report the Codex control as blocked and do not treat it as an E4 failure.
+Before another live window, rehearse the installed workbench's browser/terminal pairing path end to end with a fake provider on the operator's device. Observe whether pairing, prompt delivery and the terminal confirmation actually arrive; keep timing and cleanup receipts separate. This is a recommendation, not a diagnosed pairing bug. A new live control needs a separately approved plan, not another dispatch from these interrupted roots. The native Codex retry policy was resolved by explicit operator approval; it was not exercised.
 
 Only after this mission, consider a comparative study: A, one Codex builder plus deterministic verification; B, sequential Codex builder then Inkling reviewer; C, concurrent Codex builder and independent Inkling investigator then exact-candidate review. Use matched tasks, repeated trials, randomised condition order, fresh contexts and matched compute/time budgets. Keep evaluation hidden, register precision, recall, residual defects, accepted changes, time/interventions and compute as distinct measures, and analyse variation rather than attributing a one-trial difference to collaboration. This proposal authorises no runs.

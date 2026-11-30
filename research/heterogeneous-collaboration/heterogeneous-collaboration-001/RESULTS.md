@@ -48,11 +48,15 @@ The full closure gate did not pass. There was no operator-close marker; the watc
 
 **Ghostty closure rehearsal passed (trial 3, synthetic).** The operator paired, submitted once, typed a Strict approval and completed exactly one fake-provider turn. The observed response → operator close leg took 5.52 s, and the native process exited 0 after another 0.21 s. The launcher reported `done=true`, no watchdog and fake-provider shutdown after 73.70 s from launch. An independent reader verified 32 canonical frames in the separate legacy root. [Sanitised measurements and hashes](rehearsal-trial-3.json) retain this result separately from real inference. This validates the rehearsed approval and closure workflow, not that any later failure necessarily lies at the provider.
 
+**Live Phase B trial 3 — known context refusal.** The Strict terminal approval was recorded as `allow / terminal`, the real Pi turn started, and Inkling received the request. The worker rejected the **7,261-token** rendered request on its **4,096-token** context before generation; Pi recorded a turn error. This is an observed configuration mismatch: the budget was derived from the small visible task without measuring the installed harness's full first request. The reproduction is the frozen price prompt through installed Pi 1.6.0 with the original 4,096-slot worker; the pinned server log retains its explicit refusal. No approved turn was replayed on that root.
+
+After detach, 29 canonical frames validated and the native pane, launcher and owned worker each exited 0; those codes confirm teardown, not inference success. The owned worker's exit receipt was recorded by 164.98 s from stage start. [Sanitised live trial 3 manifest](phase-b-trial-3.json). The separately approved 32,768-context amendment preserves the completion and reasoning limits and the original wall deadline. The amended setting is not yet an acceptance result.
+
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
-| INSTALLED-HARNESS ACCEPTANCE | INCONCLUSIVE. Installed Pi attachment, fingerprinting and legacy lifecycle evidence worked twice; explicitly approved inference was never exercised. Codex was not started. |
+| INSTALLED-HARNESS ACCEPTANCE | FAIL for the tested 4,096-context configuration. Pi attachment and Strict dispatch were observed, but the provider refused before generation. Codex was not started. |
 | CONCURRENT E4 ACCEPTANCE | NOT RUN. Sequential installed-provider gate did not pass; synthetic E4 checks are separate. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |

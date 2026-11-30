@@ -1,0 +1,30 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "B Pi",
+  "liveTrial": 3,
+  "standing": "FAIL",
+  "synthetic": false,
+  "approval": {"decision": "allow", "confirmation": "terminal"},
+  "dispatches": 1,
+  "successfulInferenceTurns": 0,
+  "providerRefusal": {
+    "kind": "context-capacity",
+    "initialRequestTokens": 7261,
+    "contextTokens": 4096,
+    "message": "request (7261 tokens) exceeds the available context size (4096 tokens), try increasing it"
+  },
+  "stageSeconds": {"modelReady": 9.568879, "ownedWorkerExited": 164.982384},
+  "cleanup": {"paneExit": 0, "launcherExit": 0, "modelExit": 0, "workerReceipt": true},
+  "store": {
+    "format": "legacy-only",
+    "standing": "complete",
+    "frames": 29,
+    "bytes": 18972,
+    "verifiedPrefixSha256": "84a7bce5e47f0c023ec3a1d65a7f110fef7bce837175775386cf940007520f99"
+  },
+  "privateEvidenceSha256": {
+    "serverLog": "ab5c3d5dc85aa229cf1c9547c61a11a252db5231b173529eaf9224b1d62aeee2",
+    "eventLog": "3b11c9ae281229ee6edd90bacbc04ca0b2a63a6cd8113b9617a2755a4ecad8fe",
+    "modelExit": "0f9f10a4c726eb45be103ab3ee4342952975ac6a0a80d2d8b4c2f48671d571f7"
+  }
+}

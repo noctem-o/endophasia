@@ -18,11 +18,11 @@
       "id": "LA02",
       "criterion": "Sequential installed Pi control",
       "pass": "Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-b-trial-1.json",
-      "outcome": "Two installed Pi setups attached, then detached; no approved inference turn was recorded.",
-      "limitations": "Trial 0 was interrupted and trial 1 expired at the pane watchdog. No assistant output or usage.",
-      "rationale": "Attachment and readable lifecycle do not establish installed-provider inference."
+      "standing": "FAIL",
+      "evidence": "phase-b-trial-3.json",
+      "outcome": "A real approved Pi turn reached Inkling; the 7,261-token request was refused on the chosen 4,096 context.",
+      "limitations": "Known setup-specific incompatibility before generation. No successful answer or inference usage.",
+      "rationale": "The approved turn's failed provider result does not meet the completion criterion."
     },
     {
       "id": "LA03",

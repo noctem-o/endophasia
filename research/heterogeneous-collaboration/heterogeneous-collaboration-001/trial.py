@@ -25,6 +25,7 @@ GGUF = Path.home() / f"models/inkling-2-mini/atomicchat/{MODEL}.gguf"
 PORT = 18091
 BASE_URL = f"http://127.0.0.1:{PORT}"
 B_PI_ATTACHMENT_SECONDS = 252
+CONTEXT_WINDOW = 32768
 PHASES = {
     "b-pi": ("legacy", 348, [("pi", "pi.control", "control")]),
     "b-codex": ("legacy", 135, [("codex", "codex.control", "control")]),
@@ -80,7 +81,7 @@ def prepare():
     save(run / "pi-agent" / "models.json", {"providers": {"inkling-local": {
         "baseUrl": f"{BASE_URL}/v1", "api": "openai-completions", "apiKey": "loopback-no-auth",
         "compat": {"maxTokensField": "max_tokens", "supportsStore": False, "supportsReasoningEffort": False},
-        "models": [{"id": MODEL, "name": MODEL, "input": ["text"], "contextWindow": 4096,
+        "models": [{"id": MODEL, "name": MODEL, "input": ["text"], "contextWindow": CONTEXT_WINDOW,
                     "reasoning": True, "maxTokens": 768,
                     "samplingParams": {"temperature": 0, "max_tokens": 768}}],
     }}})
@@ -94,7 +95,7 @@ def prepare():
 def model_argv():
     return [str(ENGINE), "--model", str(GGUF), "--alias", MODEL,
             "--host", "127.0.0.1", "--port", str(PORT), "--parallel", "1",
-            "--ctx-size", "4096", "--n-predict", "768", "--reasoning", "on", "--reasoning-budget", "192",
+            "--ctx-size", str(CONTEXT_WINDOW), "--n-predict", "768", "--reasoning", "on", "--reasoning-budget", "192",
             "--no-context-shift", "--n-gpu-layers", "all", "--device", "CUDA0",
             "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
             "--batch-size", "256", "--ubatch-size", "32", "--threads", "4", "--threads-batch", "4",
@@ -240,7 +241,28 @@ def tmux_session(run, phase, deadline):
                 subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, check=False)
 
 
-def live(run, phase):
+def private_trial_root(run):
+    return (run is not None and run.parent == PRIVATE_BASE and run.name.startswith("endo-hc001-")
+            and not run.is_symlink() and run.is_dir() and run.stat().st_uid == os.getuid()
+            and stat.S_IMODE(run.stat().st_mode) == 0o700 and (run / "prepared.json").is_file())
+
+
+def previous_window(run, source):
+    if not private_trial_root(source) or source == run:
+        raise SystemExit("The previous attempt must be a separate private prepared root")
+    logs = source / "logs"
+    exited = logs / "b-pi.model-exit.json"
+    launcher_exit = logs / "b-pi.launcher-exit.json"
+    if not exited.is_file() or not launcher_exit.is_file() or not json.loads(exited.read_text())["ownedProcessExited"]:
+        raise SystemExit("Close the previous operator attachment and confirm its worker cleanup first")
+    if "request (7261 tokens) exceeds the available context size (4096 tokens)" not in (
+        logs / "b-pi.llama.log"
+    ).read_text():
+        raise SystemExit("The previous trial does not have the recognised context refusal")
+    return {**json.loads((source / "live-window.json").read_text()), "continuesFrom": source.name}
+
+
+def live(run, phase, continue_window_from=None):
     if not os.isatty(0) or not os.isatty(2):
         raise SystemExit("Use the operator's interactive requested terminal")
     with (run / "controller.lock").open("a") as lock:
@@ -250,7 +272,11 @@ def live(run, phase):
         if not state.exists() and phase != "b-pi":
             raise SystemExit("The first authorised phase must be b-pi")
         if not state.exists():
-            save(state, {"end": clock() + 1800, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()})
+            if continue_window_from is None:
+                initial = {"end": clock() + 1800, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
+            else:
+                initial = previous_window(run, continue_window_from)
+            save(state, initial)
         window = json.loads(state.read_text())
         if window["boot"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
             raise SystemExit("Boot changed; the live window cannot be reconstructed")
@@ -330,14 +356,15 @@ def main():
     parser.add_argument("attachment", nargs="?")
     parser.add_argument("deadline", nargs="?", type=float)
     parser.add_argument("--accept-codex-native-retries", action="store_true")
+    parser.add_argument("--continue-window-from", type=Path)
     args = parser.parse_args()
     if args.action == "prepare":
         return prepare()
     run = args.root
-    if (run is None or args.phase is None or run.parent != PRIVATE_BASE or not run.name.startswith("endo-hc001-")
-        or run.is_symlink() or not run.is_dir() or run.stat().st_uid != os.getuid()
-        or stat.S_IMODE(run.stat().st_mode) != 0o700 or not (run / "prepared.json").is_file()):
+    if args.phase is None or not private_trial_root(run):
         parser.error("expected a private, prepared ~/.capy/work/endo-hc001-* root and a phase")
+    if args.continue_window_from is not None and (args.action != "live" or args.phase != "b-pi"):
+        parser.error("--continue-window-from is only for one explicitly re-authorised Phase B Pi launch")
     if args.action == "argv":
         return print_plan(run, args.phase)
     if args.action == "pane":
@@ -363,7 +390,7 @@ def main():
     receipt = run / "logs" / f"{args.phase}.launcher-exit.json"
     previously_started = started.exists()
     try:
-        live(run, args.phase)
+        live(run, args.phase, args.continue_window_from)
         exit_status = 0
     except SystemExit as error:
         if isinstance(error.code, int):

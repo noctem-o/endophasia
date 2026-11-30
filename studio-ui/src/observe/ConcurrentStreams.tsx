@@ -24,7 +24,11 @@ function Standing({ row, readAt }: { row: CockpitStream; readAt: number }) {
 	const last = row.newestEventAtMs;
 	return (
 		<>
-			<span>{row.verification === "local" ? `Unverified · local ${row.localStanding}` : row.standing}</span>
+			<span>
+				{row.verification === "local"
+					? `Global verification unavailable · local ${row.localStanding}`
+					: row.standing}
+			</span>
 			{row.count === null ? null : (
 				<span>
 					{" "}

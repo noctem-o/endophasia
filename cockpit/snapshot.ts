@@ -152,7 +152,7 @@ export function readCockpitStreamWindow(
 	if (!store.evidence) return { state: "unavailable" } as const;
 	const read = store.streams.find(({ standing }) => standing.key === stream);
 	if (read === undefined) return { state: store.discoveryComplete ? "not-found" : "unavailable" } as const;
-	const observation = cockpitStreamObservation(read, key);
+	const observation = cockpitStreamObservation(read, key, "selected");
 	const cursorAt = (position: number) => {
 		const cursor = endoEventStreamCursorV0(read, position);
 		return `e1-${position}-${cockpitTokenV0(key, "endo.cockpit.stream-page.v0", { ...cursor })}`;
@@ -163,7 +163,7 @@ export function readCockpitStreamWindow(
 		(observation.source.watermark === null ||
 			!Number.isSafeInteger(afterSequence) ||
 			afterSequence < 0 ||
-			afterSequence > read.evidenceLength ||
+			afterSequence > observation.events.length ||
 			options.cursor !== cursorAt(afterSequence))
 	)
 		return { state: "continuation-invalid" } as const;

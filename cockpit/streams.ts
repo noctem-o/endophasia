@@ -96,15 +96,24 @@ export function unavailableCockpitObservation(): EndoCockpitObservationV0 {
 export function cockpitStreamObservation(
 	stream: EndoEventStreamReadV0,
 	digestKey: EndoDigestKeyV0,
+	scope: "global" | "selected" = "global",
 ): EndoCockpitObservationV0 {
 	const key = requireAdmittedKeyV0(digestKey);
-	const events = stream.events.slice(0, stream.evidenceLength);
-	const { completeness, recovery, watermark } = stream.standing;
+	const { completeness, localCompleteness, verification, recovery, watermark, findings } = stream.standing;
+	const local = scope === "selected" && verification === "local";
+	const standing = local ? localCompleteness : completeness;
+	const events = stream.events.slice(0, local ? (watermark?.length ?? 0) : stream.evidenceLength);
+	const prefixAdmitted =
+		(standing === "complete" || standing === "torn-tail" || standing === "sealed") &&
+		(!local ||
+			(watermark !== null &&
+				watermark.length === stream.localLength &&
+				(!recovery?.sealed || recovery.corruptAt === watermark.length + 1) &&
+				!findings.some(({ code }) => code === "pre-watermark")));
 	const condition: EndoCockpitEventLogSourceV0["condition"] =
-		completeness === "absent"
+		standing === "absent"
 			? { state: "absent", tornTail: null, sealedAt: null, error: null }
-			: recovery !== null &&
-					(completeness === "complete" || completeness === "torn-tail" || completeness === "sealed")
+			: recovery !== null && prefixAdmitted
 				? conditionOf(key, recovery, events.length)
 				: unreadable("invalid-store");
 	const last = events.at(-1);

@@ -46,6 +46,8 @@ Expiry fired a stop condition. No replay, Codex control, C/E4 root, pilot, candi
 
 The full closure gate did not pass. There was no operator-close marker; the watchdog detached the session 664.859 s after turn end and closed the fake provider. The launcher explicitly recorded `done=false` and `timeout=true`. The watchdog interval is not a human closure measurement. Neither the absence of a marker nor the late detach says whether an operator tried Ctrl-C. [Sanitised rehearsal measurements](rehearsal-trial-2.json) separate UI and machine intervals. A fresh synthetic closure rehearsal uses the explicit attachment-named manual close printed by the launcher. No live trial is authorised by this result.
 
+**Ghostty closure rehearsal passed (trial 3, synthetic).** The operator paired, submitted once, typed a Strict approval and completed exactly one fake-provider turn. The observed response → operator close leg took 5.52 s, and the native process exited 0 after another 0.21 s. The launcher reported `done=true`, no watchdog and fake-provider shutdown after 73.70 s from launch. An independent reader verified 32 canonical frames in the separate legacy root. [Sanitised measurements and hashes](rehearsal-trial-3.json) retain this result separately from real inference. This validates the rehearsed approval and closure workflow, not that any later failure necessarily lies at the provider.
+
 ## Final verdicts
 
 | Verdict | Standing |

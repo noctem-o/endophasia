@@ -24,8 +24,9 @@ ENGINE = Path.home() / "llama-cpp/llama.cpp/build/bin/llama-server"
 GGUF = Path.home() / f"models/inkling-2-mini/atomicchat/{MODEL}.gguf"
 PORT = 18091
 BASE_URL = f"http://127.0.0.1:{PORT}"
+B_PI_ATTACHMENT_SECONDS = 252
 PHASES = {
-    "b-pi": ("legacy", 195, [("pi", "pi.control", "control")]),
+    "b-pi": ("legacy", 348, [("pi", "pi.control", "control")]),
     "b-codex": ("legacy", 135, [("codex", "codex.control", "control")]),
     "c": ("concurrent", 450, [
         ("pi", "pi.concurrent", "concurrent-pi"),
@@ -195,9 +196,13 @@ def pane(run, phase, attachment, deadline):
     proc = subprocess.Popen(["/usr/bin/timeout", "--foreground", "--kill-after=5s", f"{seconds}s",
                              *harness_argv(run, phase, harness, attachment, cwd)],
                             env=environment(run, harness), cwd=run / cwd)
-    signal.signal(signal.SIGINT, lambda *_: None)
-    signal.signal(signal.SIGTERM, lambda *_: proc.terminate() if proc.poll() is None else None)
-    code = proc.wait()
+    previous_int = signal.signal(signal.SIGINT, lambda *_: None)
+    previous_term = signal.signal(signal.SIGTERM, lambda *_: proc.terminate() if proc.poll() is None else None)
+    try:
+        code = proc.wait()
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
     save(run / "logs" / f"{phase}.{attachment}.exit.json", {"exit": code, "endBootSeconds": clock()})
     return code
 
@@ -263,6 +268,16 @@ def live(run, phase):
             raise SystemExit("Previous stage did not shut down normally; stop for review")
         save(run / "logs" / f"{phase}.started.json", {"startBootSeconds": clock(), "deadlineBootSeconds": deadline})
         try:
+            if phase == "b-pi":
+                prefix = "**B — both, sequentially:** "
+                prompt = next(line.removeprefix(prefix) for line in (BUNDLE / "PROMPTS.md").read_text().splitlines()
+                              if line.startswith(prefix))
+                print("LIVE Phase B Pi only. In your browser, pair without session control and submit this prompt once:",
+                      prompt, sep="\n", flush=True)
+                print("Answer the approval here. When the reply lands, you must close the session.",
+                      "To close after the reply, paste in a second Ghostty tab:",
+                      shlex.join(["/usr/bin/python3", str(Path(__file__).resolve()), "close", str(run), phase]),
+                      sep="\n", flush=True)
             if phase in ("b-pi", "c", "d"):
                 check_resources()
             if phase in ("c", "d"):
@@ -282,7 +297,10 @@ def live(run, phase):
                 witness = start_owned(["/usr/bin/node", str(BUNDLE / "witness.mjs"), str(run / PHASES[phase][0]),
                                        str(ttl), *(row[1] for row in PHASES[phase][2])],
                                       environment(run), run / "logs" / f"{phase}.witness.log")
-            tmux_session(run, phase, deadline - 15)
+            if phase == "b-pi":
+                pane(run, phase, "pi.control", min(deadline - 15, clock() + B_PI_ATTACHMENT_SECONDS + 6))
+            else:
+                tmux_session(run, phase, deadline - 15)
             for _, attachment, _ in PHASES[phase][2]:
                 exit_file = run / "logs" / f"{phase}.{attachment}.exit.json"
                 if not exit_file.is_file() or json.loads(exit_file.read_text())["exit"] != 0:
@@ -306,7 +324,7 @@ def live(run, phase):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "argv", "live", "pane"))
+    parser.add_argument("action", choices=("prepare", "argv", "live", "pane", "close"))
     parser.add_argument("root", nargs="?", type=Path)
     parser.add_argument("phase", nargs="?", choices=PHASES)
     parser.add_argument("attachment", nargs="?")
@@ -324,6 +342,16 @@ def main():
         return print_plan(run, args.phase)
     if args.action == "pane":
         return pane(run, args.phase, args.attachment, args.deadline)
+    if args.action == "close":
+        if args.phase != "b-pi" or not os.isatty(0) or not os.isatty(2):
+            parser.error("only the operator's terminal can close the Phase B Pi attachment")
+        root = run / "legacy"
+        endpoint = root / "control/pi.control/endpoint.sock"
+        if not endpoint.is_socket() or not (run / "logs/b-pi.started.json").is_file():
+            raise SystemExit("No open Phase B Pi attachment to close")
+        save(run / "logs/b-pi.operator-close.json", {"bootSeconds": clock()})
+        return subprocess.run([*CLI, "steer", "close", "--root", str(root), "--attachment", "pi.control"],
+                              env=environment(run), timeout=5).returncode
     if args.phase in ("b-codex", "c", "d") and not args.accept_codex_native_retries:
         parser.error("built-in Codex retries violate the current constraint; get the operator's decision first")
     def terminate(*_):

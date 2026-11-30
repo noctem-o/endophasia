@@ -36,6 +36,10 @@ The pane watchdog returned 124. The launcher and requested-terminal wrapper retu
 
 Expiry fired a stop condition. No replay, Codex control, C/E4 root, pilot, candidate, receipt or neural Coordinator invocation followed. The copy-only writer probe was storage-admission evidence, not a sequential installed-Codex run.
 
+**Replicated positive result — interrupted legacy lifecycle recording.** Two real installed Pi attachments on distinct legacy roots, ending by different paths (operator exit and watchdog), independently left nine validated canonical events and one attributed detached session with zero runs or turns. The recorder did not mistake either attachment for a completed turn. This supports legacy lifecycle attribution and readable teardown under these two interruptions; it does not satisfy installed inference, concurrent storage, targeted interruption, or E4 reopen.
+
+**Observed process deficiency — Phase B pacing.** The 195 s stage allocated only 166.18 s from model readiness to the trial 1 pane cutoff, and there was no independent margin for serial browser pairing, submitting the prompt, terminal approval and closure. Neither trial using the Capy terminal surface completed this sequence: trial 0 ended before a prompt by operator interruption, and trial 1 ran to the automatic cutoff without a recorded prompt or turn. This is a mismatch between the proposed timer and the observed workflow on that surface. The evidence does not say how much each human interaction took, or establish an operator or harness fault. The subsequent surface and timing amendments are in [PROTOCOL.md](PROTOCOL.md).
+
 ## Final verdicts
 
 | Verdict | Standing |

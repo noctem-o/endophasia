@@ -10,11 +10,11 @@ if (
 	!root ||
 	!isAbsolute(root) ||
 	!resolve(root).startsWith(resolve(homedir(), ".capy/work") + "/") ||
-	!/\/endo-hc001-[a-zA-Z0-9_]+\/(legacy|concurrent|pilot)$/.test(resolve(root)) ||
+	!/\/endo-hc001-[a-zA-Z0-9_]+\/(legacy|concurrent|interrupt|pilot)$/.test(resolve(root)) ||
 	!/^\d+$/.test(duration) ||
 	Number(duration) > 720 ||
 	attachments.length > 2 ||
-	attachments.some((attachment) => !/^(pi|codex)\.(concurrent|pilot)$/.test(attachment))
+	attachments.some((attachment) => !/^(?:(?:pi|codex)\.(?:concurrent|pilot)|pi\.c4-sibling|codex\.c4-target)$/.test(attachment))
 ) throw new Error("usage: node witness.mjs <private trial store> [duration seconds [attachment ...]]");
 
 const types = new Set([
@@ -22,6 +22,8 @@ const types = new Set([
 	"message.completed", "tool.started", "tool.finished", "retry.started", "retry.finished",
 	"codex.thread-started", "codex.thread-closed", "codex.prompt-dispatched", "codex.turn-started",
 	"codex.turn-completed", "codex.item-started", "codex.item-completed", "codex.token-usage-updated",
+	"workbench.prompt-proposed", "workbench.prompt-authorized",
+	"codex.stop-requested", "codex.stop-accepted", "codex.stop-refused", "codex.stop-unknown",
 ]);
 const start = process.hrtime.bigint();
 const ms = () => Number(process.hrtime.bigint() - start) / 1e6;
@@ -57,6 +59,7 @@ do {
 					return true;
 				}).map(({ id, sequence, producer, kind, coordinates, payload }) => ({
 					id, sequence, producer, kind, coordinates,
+					...(kind === "codex.item-started" ? { itemType: payload.itemType } : {}),
 					...((kind === "codex.turn-completed" || kind === "agent.turn-finished")
 						? { terminal: payload.status ?? payload.stopReason ?? null } : {}),
 				})),

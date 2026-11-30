@@ -32,7 +32,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClientV0, type CodexTransportFaultV0 } from "../adapters/codex/app-server-client.ts";
 import { CODEX_LOCAL_PROTOCOL_CHECK_DEF_V0, deriveCodexCapabilityStateV0 } from "../adapters/codex/capabilities.ts";
 import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
@@ -756,6 +756,41 @@ describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy &
 		}
 	});
 
+	it.each([
+		["runtime-refuse-interrupt", "refused", "codex.stop-refused"],
+		["disconnect-mid-interrupt", "unknown", "codex.stop-unknown"],
+	] as const)("commits the exact stop outcome for %s", async (scenario, status, kind) => {
+		const fx = await createCheckedFixture({ scenario: `slow-turn,${scenario}` });
+		try {
+			await fx.adapter.open();
+			const controller = new CodexLiveControllerV0({
+				adapter: fx.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const prompt = await controller.requestPrompt("run a slow turn");
+			if (prompt.status !== "accepted" || prompt.turnId === null) throw new Error("expected active turn");
+			expect(await controller.requestStop(prompt.turnId)).toMatchObject({ status, operation: "stop" });
+			const read = readEndoEventStoreV0(fx.root);
+			expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
+			if (!read.evidence) throw new Error("expected attachment evidence");
+			const events = read.streams.find((s) => s.standing.key === `attachment:${fx.attachmentId}`)?.events ?? [];
+			const stops = events.filter((event) => event.kind.startsWith("codex.stop-"));
+			expect(stops.map((event) => event.kind)).toEqual(["codex.stop-requested", kind]);
+			expect(stops[0]).toMatchObject({
+				source: "authority-decision",
+				payload: { turnId: prompt.turnId, mechanism: "terminal-phrase", authorizationId: expect.any(String) },
+			});
+			expect(stops[1]).toMatchObject({
+				payload: {
+					turnId: prompt.turnId,
+					authorizationId: (stops[0]!.payload as { authorizationId: string }).authorizationId,
+				},
+			});
+		} finally {
+			await fx.adapter.close();
+		}
+	});
+
 	it("returns unknown (dispatched: true) on transport disconnect mid-dispatch and isolates foreign-thread events", async () => {
 		const fx1 = await createCheckedFixture({ scenario: "disconnect-mid-turn" });
 		try {
@@ -1319,21 +1354,23 @@ describe("DEVELOP-CODEX-LIVE-001: D5 fail-closed native approvals", () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe("DEVELOP-CODEX-LIVE-001: cross-harness event-store writer admission", () => {
-	it("keeps Pi and Codex live in distinct E4 streams, refusing a second writer to the same attachment", async () => {
-		const fx = await createCheckedFixture();
+	it("keeps Pi working when an exact Codex stop is committed in its own E4 stream", async () => {
+		const logFile = join(makeTempDir(), "codex-rpc.json");
+		const piLog = join(makeTempDir(), "pi-rpc.txt");
+		const fx = await createCheckedFixture({ scenario: "slow-turn", logFile });
 		const fakePi = installFakePi("1.0.0");
 		const writer = attachEndoEventStoreWriterV0(fx.root, fx.attachmentId);
 		const piOptions = {
 			root: fx.root,
 			cwd: fx.projectScope,
 			executable: fakePi.bin,
-			env: fakePiEnv({ FAKE_PI_STEP_MS: "10" }),
+			env: fakePiEnv({ FAKE_PI_STEP_MS: "100", FAKE_PI_LOG: piLog }),
 		};
 		const pi = new PiAttachmentV0({ ...piOptions, attachment: "pi.test" });
 		const sameAttachment = new PiAttachmentV0({ ...piOptions, attachment: fx.attachmentId });
 		const piLock = attachmentLockPath(fx.root, pi.attachment);
 		try {
-			await fx.adapter.open(writer);
+			const { threadId } = await fx.adapter.open(writer);
 			const piSession = await pi.openSession();
 			try {
 				expect(piSession.live).toBe(true);
@@ -1343,6 +1380,32 @@ describe("DEVELOP-CODEX-LIVE-001: cross-harness event-store writer admission", (
 				await expect(sameAttachment.openSession()).rejects.toMatchObject({ path: fx.lockPath });
 				expect(piSession.live).toBe(true);
 				expect(fx.adapter.snapshot().connection.state).toBe("connected");
+
+				const controller = new CodexLiveControllerV0({
+					adapter: fx.adapter,
+					approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+				});
+				const prompt = await controller.requestPrompt("run a slow turn");
+				if (prompt.status !== "accepted" || prompt.turnId === null) throw new Error("expected active turn");
+				const { turnId } = prompt;
+				await piSession.prompt("count to forty");
+				await vi.waitFor(() => expect(piSession.runActive).toBe(true));
+				expect(await controller.requestStop("foreign-turn-id")).toMatchObject({
+					status: "refused",
+					code: "target-turn-mismatch",
+				});
+				expect(await controller.requestStop(turnId)).toMatchObject({
+					status: "accepted",
+					consequenceObserved: false,
+				});
+				expect(await fx.adapter.waitForTurnCompletion(turnId, 5_000)).toBe("interrupted");
+				expect(piSession.runActive).toBe(true);
+				await vi.waitFor(() => expect(piSession.runActive).toBe(false), { timeout: 8_000 });
+				const interrupts = (JSON.parse(readFileSync(logFile, "utf8")) as { msg?: { method: string } }[]).flatMap(
+					({ msg }) => (msg?.method === "turn/interrupt" ? [msg] : []),
+				);
+				expect(interrupts).toEqual([expect.objectContaining({ params: { threadId, turnId } })]);
+				expect(readFileSync(piLog, "utf8").split("\n")).not.toContain("abort");
 
 				const read = readEndoEventStoreV0(fx.root);
 				expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
@@ -1355,6 +1418,24 @@ describe("DEVELOP-CODEX-LIVE-001: cross-harness event-store writer admission", (
 					const stream = read.streams.find((item) => item.standing.key === `attachment:${attachment}`);
 					expect(stream?.standing.completeness).toBe("complete");
 					expect(stream?.events.some((event) => event.producer === `${producer}:${attachment}`)).toBe(true);
+					const stops = stream?.events.filter((event) => event.kind.startsWith("codex.stop-")) ?? [];
+					if (attachment === fx.attachmentId) {
+						expect(stops.map((event) => event.kind)).toEqual(["codex.stop-requested", "codex.stop-accepted"]);
+						expect(stops[0]).toMatchObject({
+							source: "authority-decision",
+							payload: { threadId, turnId, mechanism: "terminal-phrase" },
+						});
+						expect(stops[1]).toMatchObject({
+							payload: {
+								threadId,
+								turnId,
+								authorizationId: (stops[0]!.payload as { authorizationId: string }).authorizationId,
+							},
+						});
+					} else {
+						expect(stops).toEqual([]);
+						expect(stream?.events.some((event) => event.kind === "agent.settled")).toBe(true);
+					}
 				}
 			} finally {
 				await piSession.close();
@@ -1372,7 +1453,7 @@ describe("DEVELOP-CODEX-LIVE-001: cross-harness event-store writer admission", (
 		}
 		expect(existsSync(fx.lockPath)).toBe(false);
 		expect(existsSync(join(fx.root, "events", "session-attachment.lock"))).toBe(true);
-	});
+	}, 15_000);
 
 	it("refuses a borrowed writer to a different root or attachment without releasing it", async () => {
 		const fx = await createCheckedFixture();

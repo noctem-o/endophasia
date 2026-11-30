@@ -770,6 +770,8 @@ export class WorkbenchInterventionsV0 {
 		}
 		if (result.status === "accepted") {
 			c.view = { ...c.view, state: "accepted", disposition: result.disposition };
+		} else if (result.status === "unknown") {
+			c.view = { ...c.view, state: "unknown" };
 		} else if (result.status === "refused") {
 			// Refused with no request: the gate stopped it, nothing was sent. With a request: only Pi's own refusal is a refusal; a timeout,
 			// a lost connection or a fault rejected a request that was already written, so its outcome is unknown.

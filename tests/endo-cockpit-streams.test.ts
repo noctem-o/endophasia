@@ -1,4 +1,5 @@
-import { appendFileSync, rmSync, unlinkSync } from "node:fs";
+import { appendFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
@@ -122,6 +123,60 @@ it("separates verified prefixes and structural counts, then exposes no inventory
 	expect(legacy.source.watermark).toBeNull();
 	expect(legacy.source.condition.state).toBe("unopenable");
 	expect((await get(server, "/api/v0/compare/candidates")).status).toBe(503);
+});
+
+it("pages only the admitted local prefix when a sibling commitment cannot be verified", async () => {
+	const root = tempRoot();
+	initEndoEventStoreV0(root);
+	write(root, "pi.alpha", 1, 2);
+	write(root, "pi.beta", 1);
+	const child = attachEndoEventStoreWriterV0(root, "pi.child");
+	try {
+		child.store.ingest({ ...concurrentEvent("pi.child"), derivedFrom: [concurrentEvent("pi.beta").id] });
+	} finally {
+		child.close();
+	}
+	const log = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.beta" });
+	renameSync(dirname(log), join(root, "withheld-attachment"));
+	write(root, "pi.torn", 1);
+	appendFileSync(endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.torn" }), "xyz");
+
+	const server = await serve(root);
+	const base = "/api/v0/streams";
+	const alpha = `${base}/attachment:pi.alpha/timeline`;
+	const first = await get(server, `${alpha}?limit=1`);
+	expect(first.status).toBe(200);
+	const page = JSON.parse(first.body);
+	expect(page).toMatchObject({
+		stream: { verification: "local", standing: "incomplete-uncertain", localStanding: "complete", count: null },
+		record: { source: { watermark: { length: 2 } }, entries: [{ storageSequence: 1 }] },
+		nextCursor: expect.stringMatching(/^e1-1-[a-f0-9]{64}$/),
+	});
+	const next = await get(server, `${alpha}?cursor=${page.nextCursor}`);
+	expect(next.status).toBe(200);
+	expect(JSON.parse(next.body)).toMatchObject({ record: { entries: [{ storageSequence: 2 }] }, nextCursor: null });
+	const torn = await get(server, `${base}/attachment:pi.torn/timeline`);
+	expect(torn.status).toBe(200);
+	expect(JSON.parse(torn.body)).toMatchObject({
+		stream: { verification: "local", standing: "incomplete-uncertain", localStanding: "torn-tail", count: null },
+		record: {
+			source: { condition: { state: "degraded" }, watermark: { length: 1 } },
+			entries: [{ storageSequence: 1 }],
+		},
+		nextCursor: null,
+	});
+	for (const [attachment, finding] of [
+		["pi.beta", "committed-log-loss"],
+		["pi.child", "unresolved-derivation"],
+	]) {
+		const reply = await get(server, `${base}/attachment:${attachment}/timeline`);
+		expect(reply.status).toBe(200);
+		expect(JSON.parse(reply.body)).toMatchObject({
+			stream: { verification: "local", count: null, findings: [finding] },
+			record: { source: { watermark: null }, entries: [] },
+			nextCursor: null,
+		});
+	}
 });
 
 it("binds Develop generation to every watermark and compares only the two selected complete streams", async () => {

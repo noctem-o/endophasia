@@ -159,10 +159,10 @@
       "criterion": "Shutdown and reopen preserve evidence",
       "pass": "Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim.",
       "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-completed.json",
-      "outcome": "Both independently complete histories read again after normal launcher and model teardown.",
-      "limitations": "No native Pi attachment reopen or continuation cursor test was performed, and no Codex process resume is claimed.",
-      "rationale": "Read-only preservation passed; native continuation remains unexercised."
+      "evidence": "phase-c5-reopen.json",
+      "outcome": "Same native Pi session resumed in a new process. Cursor, leaf and original prefix matched, no new or replayed turns or entries were recorded, and the Codex sibling bytes were unchanged.",
+      "limitations": "An empty successful cursor read is not separately emitted. The guarded operator close was not established; the pane watchdog returned 124, although native Pi exited and detached as expected. No Codex process resume is claimed.",
+      "rationale": "Continuation is demonstrated; orderly operator close remains unproven."
     },
     {
       "id": "LA17",

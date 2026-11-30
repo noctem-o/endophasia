@@ -2,7 +2,7 @@
 
 Frozen PASS criteria are below. [`acceptance.json`](acceptance.json) carries the same criteria plus per-row evidence, outcome, limitations and rationale. Do not change PASS criteria after live work begins. PASS requires positive evidence; FAIL is a tested contradiction; BLOCKED means a prerequisite is unmet; INCONCLUSIVE means the evidence can't decide; NOT RUN means unexercised. Deterministic or fixture-only evidence must be labelled and cannot substitute for an installed inference turn.
 
-Outcome through the direct-pane Phase C adjudication: reader/receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifests. The pinned Phase A commit preserves the original criteria and pre-live standings.
+Reader and receipt evidence is in [RESULTS.md](RESULTS.md) and the trial manifests. The pinned Phase A commit preserves the original criteria and pre-live standings. The C5 components below separate the observed continuation from the unproven close without changing the frozen LA16 criterion.
 
 | ID | Criterion | PASS requires | Final standing |
 | --- | --- | --- | --- |
@@ -34,3 +34,8 @@ Outcome through the direct-pane Phase C adjudication: reader/receipt evidence is
 | HC08 | Candidate and review revisions remain distinct | If C2 exists, C1 findings remain historical; if not exercised, mark the revision check NOT RUN. | NOT RUN |
 | HC09 | Operator authority preserved throughout | Each prompt, intervention and review handoff remains explicit; no autonomous task movement, scheduling, dispatch, grants or acceptance. | NOT RUN |
 | HC10 | Reproducible evidence bundle produced | Pinned methods, sanitised hashes, results including failures, limitations, cleanup and reproduction instructions are reviewable. | NOT RUN |
+
+| C5 component | Standing | Evidence |
+| --- | --- | --- |
+| Same-session continuation | **DEMONSTRATED** | A new Pi process attached to the same native session at #46 and resumed it at #47. The original cursor and leaf still match the one final entry in the seven-entry native session. The verified Pi log grew from 44 to 49 frames with its first 27,984 bytes unchanged, zero replayed entries, duplicate IDs, prompts or new turns. The 24-frame Codex log was byte-identical. |
+| Orderly operator close | **UNPROVEN** | The first reopen's pane watchdog returned 124 after 23.077 s and the launcher returned 1. Expected native exit 0 and detach at #48–49 prove cleanup, not that the guarded operator close ran. [Reopen evidence](phase-c5-reopen.json). |

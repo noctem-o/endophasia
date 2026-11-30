@@ -86,14 +86,20 @@ The zero pane exits are teardown evidence only. Native outcomes, not close statu
 
 Model readiness took 7.02 s; launcher cleanup finished 219.74 s into the 450 s stage. Pi reported 7,310 new input/65 output tokens followed by 29 new input/7,374 cache-read/196 output; Codex's final cumulative update reported 23,030 input (22,656 cached), 456 output and 23,486 total. Both separately reported zero reasoning tokens; Codex cost was unavailable. These are provider fields, not evidence of unseen reasoning. GPU memory after cleanup was 20,588 MiB free. No experiment process or listener remained.
 
-**D was not opened.** A separate approved C check must demonstrate targeted interruption and sibling progress, the healthy-sibling observation requirement, and native Pi continuation where supported. Only then ask for a separate pilot window with the frozen fixture, independent investigator and exact-commit handoff. Do not reinterpret clean process exits or local reader evidence as substitutes.
+## Patched-window follow-up
+
+The merged-code observation window closed in 140.031 s with two globally complete logs (44 Pi and 24 Codex frames) and zero findings. Codex committed two assistant items and native turn completion 17.415 s after start, then disconnected as expected 12.808 s later. Pi's expected exit and detach were committed despite no scripted close marker. No stop was requested in this window. Neither a fixed Studio projection nor this fresh window alone establishes the outstanding live paired-target and controlled-loss observation proof.
+
+The separate first [C5 reopen](phase-c5-reopen.json) **demonstrated same-session continuation**: new Pi process, same native session, same cursor and leaf at the unique end of seven native entries, 44 → 49 verified frames with the first 27,984 bytes unchanged, no replayed entries, duplicate IDs, prompts or turns, and the 24-frame Codex log byte-identical. The **orderly operator close is unproven**. A 45 s stage gave the operator 23 s of child time; the pane returned 124 after 23.077 s and the launcher returned 1. Native Pi reported expected exit 0 and detach, and no owned process, lock or listener remained. That confirms cleanup, not that the operator close reached Pi. The child budget is corrected prospectively under the [human-paced amendment](PROTOCOL.md#human-paced-stage-amendment-before-any-further-live-attempt).
+
+**D was not opened.** C3 and C4 failed on the original run in part because of our own design: Studio hid good sibling evidence, and we gave one person a roughly two-second execution-overlap window to arrange a stop. The fixes do not provide replacement acceptance evidence. The agenda is to verify live paired-target isolation and patched sibling-loss observation, rehearse and run the dedicated C4 exact-target stop with later sibling work, and close the separate C5 operator milestone. Do not substitute clean process exits, fixture-only evidence or local reader evidence for any of these.
 
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
 | INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Codex inference and successive writer PASS, but orderly operator teardown FAIL even though native cleanup is confirmed. |
-| CONCURRENT E4 ACCEPTANCE | FAIL required gate. Genuine overlap and complete concurrent storage passed in the direct-pane run; healthy-sibling Studio visibility and targeted interruption did not, and native reopen was not exercised. |
+| CONCURRENT E4 ACCEPTANCE | FAIL required gate: C1/C2 passed, original C3/C4 failed. C5 continuity was demonstrated in a later no-turn reopen, but orderly operator close is unproven. C4 replacement is NOT RUN. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |
 | OPERATIONAL SAFETY STANDING | Limited to observed Strict approvals, owned worker teardown, confirmed scope cleanup and production non-interference. Sequential Codex's orderly teardown failed; no concurrent targeted interruption was demonstrated. Not a containment claim. |

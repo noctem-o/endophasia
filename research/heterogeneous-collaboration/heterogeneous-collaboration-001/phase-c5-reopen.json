@@ -1,0 +1,31 @@
+{
+  "phase": "C5",
+  "pin": "3bcf043bdb0be6f508a94860d0635487eaa8599e",
+  "standing": "continuation-demonstrated-orderly-close-unproven",
+  "stageSeconds": 45,
+  "paneElapsedSeconds": 23.077,
+  "previousPaneExit": { "exit": 124, "endBootSeconds": 725046.155039626 },
+  "previousLauncherExit": {
+    "launcherExit": 1,
+    "endBootSeconds": 725046.155297112,
+    "modelCleanupReceipt": false,
+    "harnessPanes": ["pi.concurrent"]
+  },
+  "pi": {
+    "previousFrames": 44, "reopenedFrames": 49, "retainedPrefixBytes": 27984,
+    "cursorPosition": 40, "leafPosition": 42, "nativeEntries": 7,
+    "sameNativeSessionNewProcess": true, "attachPosition": 46, "resumePosition": 47,
+    "cursorAndLeafAtUniqueNativeTail": true,
+    "duplicates": 0, "newEntries": 0, "newTurns": 0, "newPrompts": 0,
+    "nativeExitPosition": 48, "expectedNativeExit": 0, "expectedDetachPosition": 49
+  },
+  "codex": { "frames": 24, "bytes": 18202, "unchanged": true },
+  "cleanup": { "modelStarted": false, "remainingOwnedProcesses": 0, "reservedListeners": 0 },
+  "privateEvidenceSha256": {
+    "originalPiLogPrefix": "fc9100bcca39765e31be3593c4a75cf5a84b8f1f1311459435223b2863acf92d",
+    "closedLogs": {
+      "pi.concurrent": "e2d5f29977caa4d9c998cfa7637a3cf0cb080298d93e2e3debf48f6b6825320b",
+      "codex.concurrent": "3d9ba04711deffcdb9b6fa1f95f3387a2b35cbc8396ef68dc19410608f917c70"
+    }
+  }
+}

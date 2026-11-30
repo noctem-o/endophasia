@@ -29,6 +29,9 @@ B_PI_ATTACHMENT_SECONDS = 252
 CONTEXT_WINDOW = 32768
 C_WINDOW_SECONDS = 600
 C4_WINDOW_SECONDS = 450
+C5_CLOSE_PHASE = "c-reopen-close"
+C5_CLOSE_WINDOW_SECONDS = 120
+C5_CLOSE_MIN_CHILD_SECONDS = 90
 PAIRED_PHASES = ("c", "c4")
 PHASES = {
     "b-pi": ("legacy", 348, [("pi", "pi.control", "control")]),
@@ -38,6 +41,7 @@ PHASES = {
         ("codex", "codex.concurrent", "concurrent-codex"),
     ]),
     "c-reopen": ("concurrent", 45, [("pi", "pi.concurrent", "concurrent-pi")]),
+    C5_CLOSE_PHASE: ("concurrent", C5_CLOSE_WINDOW_SECONDS, [("pi", "pi.concurrent", "concurrent-pi")]),
     "c4": ("interrupt", C4_WINDOW_SECONDS, [
         ("pi", "pi.c4-sibling", "interrupt-pi"),
         ("codex", "codex.c4-target", "interrupt-codex"),
@@ -132,7 +136,7 @@ def environment(run, harness=None):
 
 
 def print_plan(run, phase):
-    print("Model:", shlex.join(model_argv()) if phase not in ("b-codex", "c-reopen") else "none")
+    print("Model:", shlex.join(model_argv()) if phase not in ("b-codex", "c-reopen", C5_CLOSE_PHASE) else "none")
     for harness, attachment, cwd in PHASES[phase][2]:
         print(shlex.join(harness_argv(run, phase, harness, attachment, cwd)))
 
@@ -203,6 +207,10 @@ def pane(run, phase, attachment, deadline):
     seconds = int(deadline - clock()) - 6
     if seconds <= 0:
         raise SystemExit("Live window expired")
+    if phase == C5_CLOSE_PHASE:
+        if seconds < C5_CLOSE_MIN_CHILD_SECONDS:
+            raise SystemExit("Fewer than 90 usable seconds remain for the operator close")
+        print(f"{phase}: Pi child budget {seconds} s; no prompt, no model.", flush=True)
     proc = subprocess.Popen(["/usr/bin/timeout", "--foreground", "--kill-after=5s", f"{seconds}s",
                              *harness_argv(run, phase, harness, attachment, cwd)],
                             env=environment(run, harness), cwd=run / cwd)
@@ -281,6 +289,28 @@ def context_prompt(harness, phase):
                 if line.startswith(prefix))
 
 
+def c5_close_evidence(run):
+    logs = run / "logs"
+    try:
+        old_window = json.loads((run / "live-window.json").read_text())
+        old_pane = json.loads((logs / "c-reopen.pi.concurrent.exit.json").read_text())
+        old_launcher = json.loads((logs / "c-reopen.launcher-exit.json").read_text())
+        baseline = json.loads((BUNDLE / "phase-c5-reopen.json").read_text())
+        if old_pane != baseline["previousPaneExit"] or old_launcher != baseline["previousLauncherExit"]:
+            raise SystemExit("Previous C5 exit receipts differ from the reviewed attempt")
+        if old_window["boot"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip() and clock() < old_window["end"]:
+            raise SystemExit("The preceding Phase C clock has not expired")
+        root = run / "concurrent"
+        for attachment, expected in baseline["privateEvidenceSha256"]["closedLogs"].items():
+            stream = root / "events" / "attachments" / attachment
+            if (stream / "attachment.lock").exists() or hashlib.sha256((stream / "events.log").read_bytes()).hexdigest() != expected:
+                raise SystemExit("A C5 attachment is locked or no longer matches the reviewed log")
+        if (root / "control/pi.concurrent/endpoint.sock").exists():
+            raise SystemExit("The previous Pi control endpoint is still present")
+    except (OSError, ValueError, KeyError) as error:
+        raise SystemExit("The reviewed C5 evidence is not available") from error
+
+
 def codex_pane(run, phase):
     logs = run / "logs"
     store, _, ((_, sibling, _), (_, target, _)) = PHASES[phase]
@@ -315,8 +345,12 @@ def live(run, phase, continue_window_from=None, phase_b_root=None):
     with (run / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         ttl = PHASES[phase][1]
-        state = run / "live-window.json"
-        if not state.exists() and phase not in ("b-pi", *PAIRED_PHASES):
+        state = run / (f"{C5_CLOSE_PHASE}.window.json" if phase == C5_CLOSE_PHASE else "live-window.json")
+        if phase == C5_CLOSE_PHASE:
+            if state.exists():
+                raise SystemExit("The single C5 close retry window has already been used")
+            c5_close_evidence(run)
+        if not state.exists() and phase not in ("b-pi", *PAIRED_PHASES, C5_CLOSE_PHASE):
             raise SystemExit("The first authorised phase must be b-pi")
         if phase == "c" and (state.exists() or (run / "concurrent").exists()):
             raise SystemExit("Phase C requires a fresh root; preserve and abandon a stopped prior attempt")
@@ -326,7 +360,9 @@ def live(run, phase, continue_window_from=None, phase_b_root=None):
             if phase == "c":
                 phase_b_evidence(run, phase_b_root)
             if continue_window_from is None:
-                seconds = C_WINDOW_SECONDS if phase == "c" else C4_WINDOW_SECONDS if phase == "c4" else 1800
+                seconds = {
+                    "c": C_WINDOW_SECONDS, "c4": C4_WINDOW_SECONDS, C5_CLOSE_PHASE: C5_CLOSE_WINDOW_SECONDS,
+                }.get(phase, 1800)
                 initial = {"end": clock() + seconds, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
             else:
                 initial = previous_window(run, continue_window_from)
@@ -354,6 +390,10 @@ def live(run, phase, continue_window_from=None, phase_b_root=None):
             raise SystemExit("Phase B Pi's operator close and released legacy writer are required")
         save(run / "logs" / f"{phase}.started.json", {"startBootSeconds": clock(), "deadlineBootSeconds": deadline})
         try:
+            if phase == C5_CLOSE_PHASE:
+                print("Do not submit a prompt. After Pi prints its control endpoint, close it once in the other Ghostty window:",
+                      shlex.join(["/usr/bin/python3", str(Path(__file__).resolve()), "close", str(run), phase]),
+                      sep="\n", flush=True)
             if phase in ("b-pi", "b-codex"):
                 prefix = "**B — both, sequentially:** "
                 prompt = next(line.removeprefix(prefix) for line in (BUNDLE / "PROMPTS.md").read_text().splitlines()
@@ -452,6 +492,7 @@ def main():
     parser.add_argument("--continue-window-from", type=Path)
     parser.add_argument("--accept-b-codex-watchdog", action="store_true")
     parser.add_argument("--accept-c4", action="store_true")
+    parser.add_argument("--accept-c5-close-retry", action="store_true")
     parser.add_argument("--phase-b-root", type=Path)
     parser.add_argument("--harness")
     parser.add_argument("--store", type=Path)
@@ -470,6 +511,8 @@ def main():
         return abandon_c(run)
     if args.action == "live" and args.phase in (*PAIRED_PHASES, "d"):
         parser.error("C and C4 use two explicit pane invocations; Phase D is not yet authorised")
+    if (args.action == "live" and args.phase == C5_CLOSE_PHASE) != args.accept_c5_close_retry:
+        parser.error("the single C5 close retry needs its own operator-approved window")
     if args.action == "argv":
         return print_plan(run, args.phase)
     if args.action == "pane":
@@ -487,16 +530,30 @@ def main():
         if args.phase == "c" and (args.phase_b_root is None or not args.accept_b_codex_watchdog):
             parser.error("the first pane needs the reviewed Phase B root and explicit operator window approval")
     if args.action == "close":
-        if args.phase not in ("b-pi", *PAIRED_PHASES) or not os.isatty(0) or not os.isatty(2):
+        if args.phase not in ("b-pi", *PAIRED_PHASES, C5_CLOSE_PHASE) or not os.isatty(0) or not os.isatty(2):
             parser.error("only the operator's terminal can close the named Pi attachment")
         root = run / PHASES[args.phase][0]
         attachment = PHASES[args.phase][2][0][1]
         endpoint = root / "control" / attachment / "endpoint.sock"
-        if not endpoint.is_socket() or not (run / "logs" / f"{args.phase}.started.json").is_file():
+        started = run / "logs" / f"{args.phase}.started.json"
+        if not endpoint.is_socket() or not started.is_file():
             raise SystemExit("No open Pi attachment to close")
+        if args.phase == C5_CLOSE_PHASE and (
+            (run / "logs" / f"{args.phase}.launcher-exit.json").exists()
+            or clock() >= json.loads(started.read_text())["deadlineBootSeconds"]
+        ):
+            raise SystemExit("The C5 close retry window has ended")
         save(run / "logs" / f"{args.phase}.operator-close.json", {"bootSeconds": clock()})
-        return subprocess.run([*CLI, "steer", "close", "--root", str(root), "--attachment", attachment],
-                              env=environment(run), timeout=5).returncode
+        try:
+            code = subprocess.run([*CLI, "steer", "close", "--root", str(root), "--attachment", attachment],
+                                  env=environment(run), timeout=5).returncode
+        except subprocess.TimeoutExpired:
+            if args.phase != C5_CLOSE_PHASE:
+                raise
+            code = 124
+        if args.phase == C5_CLOSE_PHASE:
+            save(run / "logs" / f"{args.phase}.operator-close-exit.json", {"exit": code, "endBootSeconds": clock()})
+        return code
     if args.phase == "b-codex" and not args.accept_codex_native_retries:
         parser.error("built-in Codex retries violate the current constraint; get the operator's decision first")
     def terminate(*_):

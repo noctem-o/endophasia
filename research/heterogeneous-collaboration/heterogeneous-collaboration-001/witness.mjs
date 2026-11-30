@@ -43,13 +43,14 @@ do {
 		emit({
 			readStartMs, readEndMs: ms(), format: read.format, coverage: read.coverage,
 			discoveryComplete: read.discoveryComplete, aggregate: read.aggregate, findings: read.findings.map(({ code }) => code),
-			streams: read.streams.map(({ standing, events, evidenceLength, whole }) => ({
+			streams: read.streams.map(({ standing, events, evidenceLength, localLength, whole }) => ({
 				key: standing.key, completeness: standing.completeness, localCompleteness: standing.localCompleteness,
 				verification: standing.verification, whole, evidenceLength, watermark: standing.watermark,
+				factBasis: standing.verification === "local" ? "selected-local" : "committed-global",
 				bytes: statSync(endoEventStreamPathV0(root, standing.stream), { throwIfNoEntry: false })?.size ?? null,
 				producers: [...new Set(events.map(({ producer }) => producer))],
 				sessions: [...new Set(events.map(({ coordinates }) => coordinates.sessionId).filter(Boolean))],
-				facts: events.slice(0, evidenceLength).filter((event) => {
+				facts: events.slice(0, standing.verification === "local" ? localLength : evidenceLength).filter((event) => {
 					const key = standing.key + ":" + event.id;
 					if (!types.has(event.kind) || seen.has(key)) return false;
 					seen.add(key);

@@ -2,7 +2,7 @@
 
 This is an operator-mediated experiment over Endophasia's existing Pi, Codex, E4, Studio and Coordinator surfaces. It does not install services, dispatch prompts, grant approvals, migrate a store or measure activation capture.
 
-The installed Pi control passed at 32,768 context. Codex completed a real turn as the successive legacy writer, but its orderly operator teardown did not pass. Phase C reached two E4 attachments and stopped before an approved turn; the collaboration pilot did not run. See [results](RESULTS.md) and [deficiencies](DEFICIENCIES.md) before asking for another window.
+The installed Pi control passed at 32,768 context. Codex completed a real turn as the successive legacy writer, but its orderly operator teardown did not pass. Phase C showed verified active overlap and separate committed histories. It did not demonstrate targeted interruption or healthy-sibling Studio visibility under copied log loss, so the collaboration pilot did not run. See [results](RESULTS.md) and [deficiencies](DEFICIENCIES.md) before asking for another window.
 
 At the pinned Endophasia checkout, run `npm ci --no-audit --no-fund && npm run build`. From this directory, `RUN=$(python3 trial.py prepare)` makes three disposable fixture repositories, linked worktrees, an empty legacy root and isolated Pi configuration in a new 0700 directory under `~/.capy/work`. Use `python3 trial.py argv "$RUN" b-pi` (or `b-codex`, `c`, `c-reopen`, `d`) to print the exact commands without starting anything.
 

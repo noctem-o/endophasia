@@ -2,7 +2,7 @@
   "experiment": "HETEROGENEOUS-COLLABORATION-001",
   "baseline": "e8b9d14f021a97f95ad7939b17ee3eb7c12d70c2",
   "preregistration": "d2ea77b55e60bc109b5f136fdb6f75ce80daae1c",
-  "assessmentPhase": "C-aborted-setup",
+  "assessmentPhase": "C-adjudicated",
   "criteria": [
     {
       "id": "LA01",
@@ -58,111 +58,111 @@
       "id": "LA06",
       "criterion": "Distinct live attachments coexist",
       "pass": "Both independently owned processes, attachments and sessions coexist in the same experimental E4 root.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-aborted.json",
-      "outcome": "Two separately attributed attachment startup histories reached the same E4 store.",
-      "limitations": "Abort left incomplete Codex teardown evidence; no full live co-observation or inference was captured.",
-      "rationale": "Distinct startup records are narrower than the two live contexts as fully specified."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Two independently owned native harnesses attached to the same E4 root; their pane lifetimes overlapped for 137.42 s.",
+      "limitations": "Pane coexistence is not active run overlap; that is measured separately.",
+      "rationale": "Each attachment has an independent runtime lifecycle and authored stream."
     },
     {
       "id": "LA07",
       "criterion": "Genuine active execution overlap",
       "pass": "Positive conservative same-host monotonic overlap with runtime work evidence; report inference overlap separately if available.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Verified monotonic prefix observations bound active overlap to 2.03–2.55 s, including active Pi continuation and Codex runtime work.",
+      "limitations": "Exact simultaneous provider inference is unavailable; 1,570 local watermark observations were matched to final global prefixes.",
+      "rationale": "A positive conservative active-execution interval is established without comparing stream-local positions."
     },
     {
       "id": "LA08",
       "criterion": "Independent event writers and locks",
       "pass": "Both attachment locks are distinct and held for their writers, then released; no shared legacy writer.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-aborted.json",
-      "outcome": "Separate attachment directories and logs were written, with no shared legacy event log.",
-      "limitations": "An unclean Codex exit left an attachment lock record; neither complete simultaneous lock observation nor normal release of both was captured.",
-      "rationale": "Separate storage is established but full writer ownership and release are not."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Distinct attachment writer logs were committed under the pinned per-attachment lock requirement; neither lock survived shutdown and no legacy writer log was created.",
+      "limitations": "Kernel lock inodes were not sampled live; the writer assertion and attributable commits establish the required lock domains.",
+      "rationale": "Both real streams committed overlapping work without entering a shared legacy writer."
     },
     {
       "id": "LA09",
       "criterion": "Committed event evidence validates",
       "pass": "Readers validate per-stream prefixes and commitment inventory; explain loss or disagreements rather than accepting them.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-aborted.json",
-      "outcome": "Inventory verified, Pi prefix complete and two Codex committed frames readable; Codex suffix correctly rejected as uncommitted.",
-      "limitations": "The aborted Codex history is incomplete; this is not full concurrent-run evidence.",
-      "rationale": "The reader preserved evidence standing rather than treating a partial abort as a completed run."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Closed live C root validates 44 Pi and 21 Codex committed frames and a verified inventory with no findings.",
+      "limitations": "The prior aborted C suffix remains uncertain in its separate root; no crash-durability generalization.",
+      "rationale": "Pinned global reader verified the complete evidence produced by both actual writes."
     },
     {
       "id": "LA10",
       "criterion": "Correct producer and session attribution",
       "pass": "Both histories are attributable; no conflicting event identity or cross-stream positional derivation is accepted.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-aborted.json",
-      "outcome": "Separate Pi and Codex producer and session startup records identified in their own streams.",
-      "limitations": "No approved C turn and no full end-to-end Codex history.",
-      "rationale": "Attribution passed for the retained startup prefix only."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Each full stream has its own attributed producer and session and no integrity findings or accepted cross-stream positional joins.",
+      "limitations": "One bounded two-session trial; no merged causal order.",
+      "rationale": "Pinned independent stream reads preserved their producer, session and local positions."
     },
     {
       "id": "LA11",
       "criterion": "Stream-specific Observe selection works",
       "pass": "Select each stream explicitly; positions, labels and evidence are local, including a healthy sibling on controlled loss.",
       "standing": "FAIL",
-      "evidence": "phase-c-aborted.json",
-      "outcome": "The independent Studio refused startup because the experiment supplied the installation key as its cockpit key.",
-      "limitations": "The expected security refusal preceded browser selection and does not establish an Observe reader defect.",
-      "rationale": "The observed initial configuration failed to provide the required independent UI."
+      "evidence": "phase-c-completed.json",
+      "outcome": "Intact Studio selected both timelines; on a copy missing the Codex stream, Studio showed Pi's timeline as unavailable despite its complete local standing.",
+      "limitations": "Post-shutdown controlled fault only, not a failure to read either intact stream; originals untouched.",
+      "rationale": "The frozen healthy-sibling inspection requirement was not met."
     },
     {
       "id": "LA12",
       "criterion": "Coordinator correctly represents evidence standing",
       "pass": "Projection distinguishes local evidence and whole-store standing, and never infers process liveness from recorded activity.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Coordinator v1 showed both intact streams and marked global count unavailable while reporting Pi locally complete in the controlled loss copy.",
+      "limitations": "Post-shutdown host projection; not a live process probe.",
+      "rationale": "Projection preserved coverage and stated liveness was not established."
     },
     {
       "id": "LA13",
       "criterion": "Observe selection does not retarget control",
       "pass": "Show original paired control target persists after selecting the other stream; retain negative regression witness.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-c-completed.json",
+      "outcome": "A separate read-only Studio selected the intended closed streams and labelled selection non-retargeting.",
+      "limitations": "No paired live authority target was exercised during the browser replay.",
+      "rationale": "A read-only label and existing deterministic regressions do not prove the particular live paired interaction."
     },
     {
       "id": "LA14",
       "criterion": "Authorised interruption reaches intended runner",
       "pass": "Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "FAIL",
+      "evidence": "phase-c-completed.json",
+      "outcome": "No committed authorised stop request or acceptance; Pi and Codex recorded normal completion.",
+      "limitations": "Operator's recollection differs, and an unrecorded or too-late attempt cannot be adjudicated. Target and effect are unverified.",
+      "rationale": "Clean wrapper exits do not demonstrate delivery of a bound intervention."
     },
     {
       "id": "LA15",
       "criterion": "Sibling remains operational after interruption",
       "pass": "Independent Pi progress or completion after the stop is observed; both recordings stay readable.",
       "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "evidence": "phase-c-completed.json",
+      "outcome": "Codex continued after natural Pi completion, not after a demonstrated targeted interruption.",
+      "limitations": "No verified stop target or effect to anchor sibling progress.",
+      "rationale": "A prerequisite for this control observation was missing."
     },
     {
       "id": "LA16",
       "criterion": "Shutdown and reopen preserve evidence",
       "pass": "Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim.",
-      "standing": "NOT RUN",
-      "evidence": null,
-      "outcome": "No live evidence collected.",
-      "limitations": null,
-      "rationale": "Preregistration gate precedes live work."
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Both independently complete histories read again after normal launcher and model teardown.",
+      "limitations": "No native Pi attachment reopen or continuation cursor test was performed, and no Codex process resume is claimed.",
+      "rationale": "Read-only preservation passed; native continuation remains unexercised."
     },
     {
       "id": "LA17",

@@ -70,12 +70,30 @@ The pinned reader verified the new E4 format and inventory with **two separately
 
 The original 08:31:33 UTC window does not admit a full new 450 s stage. The aborted root is kept intact apart from moving its exclusive start marker into a retained archive. A separately prepared root and new operator authorisation are required; the original deadline was not extended.
 
+## Phase C — direct Ghostty panes, separate later window
+
+Both installed harnesses ran one approved work unit and closed normally on a new E4 root. The later setup did not overwrite the aborted root. One task each is not a collaboration pilot. The [C evidence manifest](phase-c-completed.json) records local positions, measurements and private hashes.
+
+| Criterion | Verdict | Evidence |
+| --- | --- | --- |
+| C1 Genuine concurrency | **PASS** (active agent execution) | Pane coexistence was 137.42 s; actual active overlap was much shorter. From 1,570 sampled local watermarks matched by hash to the final globally verified prefixes, the later start was observed by 64,624.03 ms and the earlier finish could not precede 66,653.89 ms, on the same observer clock. Overlap is bounded at **2.03–2.55 s**. Pi's read continuation was active; Codex completed its user-input item during that interval and went on to emit assistant output and run a command. Exact provider-side inference overlap is unavailable. |
+| C2 Concurrent storage | **PASS** | The closed root was `e4-sentinel-only` with verified inventory and no findings. Two globally complete histories validated: Pi positions 1–44, Codex 1–21. No legacy event log, conflicting identities, or cross-stream positional joins were found. The pinned writer requires a distinct attachment lock to append each history; both lock paths were absent after native close. Active lock inodes were not separately sampled. |
+| C3 Shared observation | **FAIL** (sibling-loss case) | On the intact closed root, the built Studio in Chromium selected Pi 1–44 and Codex 1–21 separately. Coordinator v1 returned two complete streams without inferring liveness. On a disposable copy with only the Codex attachment directory set aside and its commitment receipt preserved, Coordinator correctly degraded the global count and Pi was locally complete at 44. Studio still discovered Pi but showed **“Verified timeline unavailable”** and zero entries. The original root was unchanged. Observe was labelled read-only; there was no witnessed paired control target during the closed-store browser test. |
+| C4 Independent interruption | **FAIL** (delivery not demonstrated) | Neither committed stream records an authorised stop dispatch or accepted stop. Pi's final provider `stop` is a normal completion (positions 34–39); Codex recorded `turn-completed: completed` (position 17), not `interrupted`. The operator believed Codex stopped and reported Pi may have been interrupted, but there is no verified target or effect on either runner. Codex kept working after Pi's normal completion, **not** after a demonstrated targeted interruption. The record does not establish whether a stop was attempted too late or declined before dispatch. |
+| C5 Reopen and continuation | **INCONCLUSIVE** | Both closed histories reopened independently through pinned readers and the intact Studio view. The launcher, two panes, model and Studio exited 0, while the observer exited via the expected TERM. No native zero-turn Pi attachment reopen or continuation-cursor test was performed; no Codex resume claim. |
+
+The zero pane exits are teardown evidence only. Native outcomes, not close statuses, distinguish interruption from normal completion. No deliberately incorrect live stop was sent. The live witness had a separate analysis defect: it serialised facts only from the global evidence slice of a selected-local read, so factual rows were empty even though prefix hashes survived. `node overlap.mjs "$ROOT" "$RUN/logs/c.witness.log"` verifies each usable watermark against its own closed stream and re-derives the preregistered conservative bounds. The corrected collector labels selected facts local instead of implying store-wide evidence.
+
+Model readiness took 7.02 s; launcher cleanup finished 219.74 s into the 450 s stage. Pi reported 7,310 new input/65 output tokens followed by 29 new input/7,374 cache-read/196 output; Codex's final cumulative update reported 23,030 input (22,656 cached), 456 output and 23,486 total. Both separately reported zero reasoning tokens; Codex cost was unavailable. These are provider fields, not evidence of unseen reasoning. GPU memory after cleanup was 20,588 MiB free. No experiment process or listener remained.
+
+**D was not opened.** A separate approved C check must demonstrate targeted interruption and sibling progress, the healthy-sibling observation requirement, and native Pi continuation where supported. Only then ask for a separate pilot window with the frozen fixture, independent investigator and exact-commit handoff. Do not reinterpret clean process exits or local reader evidence as substitutes.
+
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
 | INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Codex inference and successive writer PASS, but orderly operator teardown FAIL even though native cleanup is confirmed. |
-| CONCURRENT E4 ACCEPTANCE | INCONCLUSIVE. Live setup reached separate E4 streams, but stopped before either prompt; Codex's suffix was uncommitted and no active-overlap or interruption test ran. |
+| CONCURRENT E4 ACCEPTANCE | FAIL required gate. Genuine overlap and complete concurrent storage passed in the direct-pane run; healthy-sibling Studio visibility and targeted interruption did not, and native reopen was not exercised. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |
-| OPERATIONAL SAFETY STANDING | Limited to observed Strict approvals, owned worker teardown, confirmed sequential Codex scope cleanup, and production non-interference. Orderly Codex close and concurrent interruption are unestablished; not a containment claim. |
+| OPERATIONAL SAFETY STANDING | Limited to observed Strict approvals, owned worker teardown, confirmed scope cleanup and production non-interference. Sequential Codex's orderly teardown failed; no concurrent targeted interruption was demonstrated. Not a containment claim. |

@@ -52,11 +52,15 @@ The full closure gate did not pass. There was no operator-close marker; the watc
 
 After detach, 29 canonical frames validated and the native pane, launcher and owned worker each exited 0; those codes confirm teardown, not inference success. The owned worker's exit receipt was recorded by 164.98 s from stage start. [Sanitised live trial 3 manifest](phase-b-trial-3.json). The separately approved 32,768-context amendment preserves the completion and reasoning limits and the original wall deadline. The amended setting is not yet an acceptance result.
 
+**Live Phase B trial 4 — installed Pi control PASS at 32,768.** The same installed Pi and intended standalone Inkling provider completed one operator-approved prompt with two provider requests (tool call plus its continuation). The terminal confirmation is recorded as `allow / terminal`, and the canonical stream shows one successful `read`, a final assistant stop and one completed run. The fixture answer independently matched actual 5 versus expected 0 and the relevant regression test. The pinned reader validated 44 attributable frames with no anomalies; Pi detached, the shared writer lock was released, and both the pane and owned model exited 0 after explicit operator close, with a separate cleanup receipt. This passes LA02 only; the old 4,096 refusal stands and the Codex shared-writer observation is still required.
+
+The provider reported 7,261 new input / 70 output tokens on the first request and 29 new input / 7,330 cache-read / 293 output on the continuation. The usage records supply zeros for separately reported reasoning and cache writes; these are recorded fields, not evidence about hidden reasoning or unseen costs. The engine's final slot length was 7,651, with no truncation; slot length is not the same counter as the provider usage totals. Model readiness took 4.84 s and owned cleanup completed by 121.07 s. Actual 32k CUDA fit was 16,146 MiB self (15,279 model, 657 context, 209 compute) versus the 16,764 MiB projection, and 3,434 MiB free in the engine's final fit report. See the [trial 4 manifest](phase-b-trial-4.json) for hashes and the Pi prefix to check after Codex.
+
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
-| INSTALLED-HARNESS ACCEPTANCE | FAIL for the tested 4,096-context configuration. Pi attachment and Strict dispatch were observed, but the provider refused before generation. Codex was not started. |
+| INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Combined installed acceptance awaits Codex's sequential control on the same store. |
 | CONCURRENT E4 ACCEPTANCE | NOT RUN. Sequential installed-provider gate did not pass; synthetic E4 checks are separate. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |

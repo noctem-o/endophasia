@@ -18,11 +18,11 @@
       "id": "LA02",
       "criterion": "Sequential installed Pi control",
       "pass": "Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown.",
-      "standing": "FAIL",
-      "evidence": "phase-b-trial-3.json",
-      "outcome": "A real approved Pi turn reached Inkling; the 7,261-token request was refused on the chosen 4,096 context.",
-      "limitations": "Known setup-specific incompatibility before generation. No successful answer or inference usage.",
-      "rationale": "The approved turn's failed provider result does not meet the completion criterion."
+      "standing": "PASS",
+      "evidence": "phase-b-trial-4.json",
+      "outcome": "Terminal-approved installed Pi completed a real Inkling run at 32,768, with a read-tool continuation and per-request usage.",
+      "limitations": "One corrected configuration and fixture only. The separate 4,096 trial remains a pre-generation failure.",
+      "rationale": "The verified legacy prefix, attributed usage and operator/worker teardown establish the installed Pi control."
     },
     {
       "id": "LA03",
@@ -30,7 +30,7 @@
       "pass": "A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown.",
       "standing": "NOT RUN",
       "evidence": "phase-b-trial-1.json",
-      "outcome": "No Codex attachment started after the stop condition.",
+      "outcome": "Pi's corrected sequential control has released its writer; no Codex attachment has yet started.",
       "limitations": "The operator accepted native retry defaults, but no Codex session or provider turn was exercised.",
       "rationale": "A copy-only legacy writer probe is not a real installed Codex attachment."
     },

@@ -292,17 +292,31 @@ def live(run, phase, continue_window_from=None):
             or json.loads(path.read_text())["exit"] != 0 for _, attachment, _ in PHASES[previous][2]
         ):
             raise SystemExit("Previous stage did not shut down normally; stop for review")
+        if phase == "b-codex" and (
+            not (run / "logs/b-pi.operator-close.json").is_file()
+            or not (run / "logs/b-pi.model-exit.json").is_file()
+            or (run / "legacy/events/session-attachment.lock").exists()
+        ):
+            raise SystemExit("Phase B Pi's operator close and released legacy writer are required")
         save(run / "logs" / f"{phase}.started.json", {"startBootSeconds": clock(), "deadlineBootSeconds": deadline})
         try:
-            if phase == "b-pi":
+            if phase in ("b-pi", "b-codex"):
                 prefix = "**B — both, sequentially:** "
                 prompt = next(line.removeprefix(prefix) for line in (BUNDLE / "PROMPTS.md").read_text().splitlines()
                               if line.startswith(prefix))
+            if phase == "b-pi":
                 print("LIVE Phase B Pi only. In your browser, pair without session control and submit this prompt once:",
                       prompt, sep="\n", flush=True)
                 print("Answer the approval here. When the reply lands, you must close the session.",
                       "To close after the reply, paste in a second Ghostty tab:",
                       shlex.join(["/usr/bin/python3", str(Path(__file__).resolve()), "close", str(run), phase]),
+                      sep="\n", flush=True)
+            if phase == "b-codex":
+                print("LIVE Phase B Codex only, opening the same legacy store Pi closed.",
+                      "Wait for the ready line: gpt-6.2-sol, readOnly, approvalPolicy on-request, reviewer user.",
+                      "At the codex> prompt paste this line once, then independently answer its approval here:",
+                      f"prompt {prompt}",
+                      "Wait for the finished turn (use status or view); then type quit at codex> to close.",
                       sep="\n", flush=True)
             if phase in ("b-pi", "c", "d"):
                 check_resources()
@@ -325,6 +339,8 @@ def live(run, phase, continue_window_from=None):
                                       environment(run), run / "logs" / f"{phase}.witness.log")
             if phase == "b-pi":
                 pane(run, phase, "pi.control", min(deadline - 15, clock() + B_PI_ATTACHMENT_SECONDS + 6))
+            elif phase == "b-codex":
+                pane(run, phase, "codex.control", deadline - 15)
             else:
                 tmux_session(run, phase, deadline - 15)
             for _, attachment, _ in PHASES[phase][2]:

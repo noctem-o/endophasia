@@ -1,5 +1,5 @@
-import { appendFileSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
@@ -81,6 +81,48 @@ async function openConcurrent(root: string, workbench?: WorkbenchBrokerV0) {
 }
 
 suite("Concurrent Studio Observe", () => {
+	it("browses the locally verified prefix when a committed sibling log is missing", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		const missing = "codex.concurrent";
+		const pi = attachEndoEventStoreWriterV0(root, ATTACHMENT);
+		const codex = attachEndoEventStoreWriterV0(root, missing);
+		try {
+			for (let i = 1; i <= 44; i++) pi.store.ingest(concurrentEvent(ATTACHMENT, i));
+			codex.store.ingest({
+				...concurrentEvent(missing),
+				producer: `codex-app-server:${missing}`,
+				kind: "codex.turn-started",
+			});
+		} finally {
+			codex.close();
+			pi.close();
+		}
+		const log = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: missing });
+		renameSync(dirname(log), join(root, "withheld-attachment"));
+		const page = await openConcurrent(root);
+		try {
+			await page.click(".stream-select li:nth-child(2) button");
+			await page.waitFor("document.querySelector('#stream-timeline select, #stream-timeline .note-warn')");
+			expect(
+				await page.eval("[...document.querySelectorAll('.stream-events li code')].map(x => x.textContent)"),
+			).toEqual(Array.from({ length: 44 }, (_, index) => `#${index + 1}`));
+			expect(await page.text("#stream-timeline")).toContain("Global verification unavailable · local complete");
+			expect(await page.text(".stream-select li:first-child")).toContain("committed-log-loss");
+			if (screenshots) writeFileSync(join(screenshots, "observe-local-sibling.png"), await page.screenshot());
+
+			await page.click(".stream-select li:first-child button");
+			await page.waitFor("document.querySelector('#stream-timeline .note-warn')");
+			expect(await page.text("#stream-timeline")).toContain("local incomplete-uncertain");
+			expect(await page.text("#stream-timeline")).toContain("committed-log-loss");
+			expect(await page.text("#stream-timeline .note-warn")).toBe("Verified timeline unavailable.");
+			expect(await page.eval("document.querySelector('.stream-events li')")).toBe(null);
+			if (screenshots) writeFileSync(join(screenshots, "observe-missing-sibling.png"), await page.screenshot());
+		} finally {
+			await page.close();
+		}
+	});
+
 	it.each(["recorded", "live"] as const)("opens the %s session beyond the first stream page", async (kind) => {
 		const root = tempRoot();
 		initEndoEventStoreV0(root);

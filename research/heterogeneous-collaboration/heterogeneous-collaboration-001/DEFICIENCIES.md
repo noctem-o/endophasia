@@ -1,0 +1,15 @@
+# Observed deficiencies
+
+These entries record failures that occurred, not hypothetical risks or reasons to reinterpret the frozen criteria.
+
+| Observed problem | Reproduction and disposition |
+| --- | --- |
+| Requested-terminal completion lost shutdown standing | Trial 0: close an attached, unused Pi workbench. The terminal wrapper returned 143 and did not report the pane's exit 0 or a model cleanup receipt. The store recorded the detached zero-turn session correctly; a copy-only probe disproved a stale-lock failure. Later runs record pane, launcher and owned model exits separately. |
+| Initial Phase B timer did not cover the observed operator flow | Trials 0–1 ended without an approved prompt under the pre-measurement 195 s stage. Trial 0 was operator-interrupted; trial 1 spent 166.18 s after readiness and hit its watchdog. Two Ghostty fake-provider rehearsals separated machine work and operator interaction and supplied the new budget and explicit close step. No cause was assigned to operator speed or harness failure. |
+| Context planned from the visible task | Live Pi trial 3: the frozen price task produced a 7,261-token installed request, which the 4,096-slot Inkling worker refused before generation. At 32,768 the separately authorised fresh trial completed, including the continuation. Keep both results and baseline the actual harness request before configuring a local provider. |
+| Codex native teardown and outer timeout disagree | Sequential Codex completed its turn, but the effective pane timer returned 124 at 113.27 s inside the 135 s stage. Native scope cleanup was confirmed with zero processes. A fake SIGTERM handler exiting 0 also yields 124 through this GNU wrapper. Orderly operator quit was not established; no quit race was proved. |
+| One tmux surface was not usable for independent operator control | The operator could not get Ctrl-B to switch Ghostty panes and closed Phase C. The replacement has one direct controlling Ghostty terminal per harness. No C inference turn occurred. |
+| Exclusive Phase C start marker had no documented recovery | Launch C, close the terminals, then attempt the original command again: it reports `FileExistsError: [Errno 17] File exists: '<run>/logs/c.started.json'` in the exclusive start-marker write. The refusal correctly prevents overwrite. The operator-visible recovery archives only the marker after receipt and lock checks and requires a different prepared root and separately authorised window. It never truncates the original E4 data. |
+| Independent Studio was given the installation digest key | Aborted C: the Studio log said that its cockpit key must be separate from the installation key, and the service exited 1. This was a runner configuration error. The replacement uses a fresh private Studio key and refuses to start either harness if the read-only listener cannot be reached. |
+
+The nondeterministic absolute-path `ENOENT` observations are a workstation limitation, not an attributed product defect. The aborted Codex E4 suffix is preserved and uncommitted; the reader labels it uncertain rather than treating it as committed data.

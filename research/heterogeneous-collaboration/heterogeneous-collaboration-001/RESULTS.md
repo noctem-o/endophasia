@@ -62,12 +62,20 @@ The pinned reader verified **one legacy stream**, complete at 65 frames: 44 Pi f
 
 **Observed integration deficiency — watchdog termination and native cleanup have different standing.** The stage was 135 s, but the pane's GNU timeout receives `floor(stage remaining − 15 s) − 6 s` at launch. It returned 124 after 113.27 s, leaving 21.73 s of the stage; the launcher returned 1. Meanwhile `codex.connection-lost` recorded an expected close, confirmed scope cleanup and zero remaining processes, and host postflight found no experiment worker/model. A synthetic process that handles TERM and exits 0 inside the same GNU timeout independently reproduced outer exit 124. No marker proves that the operator's `quit` arrived before the timer; this is not evidence of a native cleanup failure or a proven quit race. The experiment reserves time for cleanup, so native cleanup confirmation does not mean the operator closed before the effective pane cutoff. [Sanitised Codex manifest](phase-b-codex.json).
 
+## Phase C — aborted setup, no rerun in this window
+
+The operator could not switch the two tmux panes with Ctrl-B in Ghostty and closed the session. An attempted second launch hit the exclusive `c.started.json` marker before resetting anything; the operator reported `FileExistsError: [Errno 17] File exists: '<run>/logs/c.started.json'`. That refusal is correct. The missing abandon procedure and the interface mismatch are recorded in the [deficiencies](DEFICIENCIES.md). The independent Studio also exited 1: the experimental runner passed the installation digest key as its cockpit key. That configuration is corrected separately and the runner now checks Studio readiness before admitting either harness.
+
+The pinned reader verified the new E4 format and inventory with **two separately attributed streams**. Pi's nine frames are complete; Codex's two committed frames are readable but the stream is `incomplete-uncertain` due to an uncommitted suffix. The detached Pi history did not turn Codex's partial tail into a complete result. Neither harness recorded an approved turn. These are setup and interrupted-storage observations only, not overlap, valid interruption, or complete concurrent acceptance. The standalone worker exited 0 with a receipt and no experiment process or listener survived. [Sanitised aborted C manifest](phase-c-aborted.json).
+
+The original 08:31:33 UTC window does not admit a full new 450 s stage. The aborted root is kept intact apart from moving its exclusive start marker into a retained archive. A separately prepared root and new operator authorisation are required; the original deadline was not extended.
+
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
 | INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Codex inference and successive writer PASS, but orderly operator teardown FAIL even though native cleanup is confirmed. |
-| CONCURRENT E4 ACCEPTANCE | NOT RUN. Sequential installed-provider gate did not pass; synthetic E4 checks are separate. |
+| CONCURRENT E4 ACCEPTANCE | INCONCLUSIVE. Live setup reached separate E4 streams, but stopped before either prompt; Codex's suffix was uncommitted and no active-overlap or interruption test ran. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |
-| OPERATIONAL SAFETY STANDING | Bounded startup and trial 1's owned model exit verified; no observed production mutation or router change. Approval, interruption and multi-agent safety are unestablished; not a containment claim. |
+| OPERATIONAL SAFETY STANDING | Limited to observed Strict approvals, owned worker teardown, confirmed sequential Codex scope cleanup, and production non-interference. Orderly Codex close and concurrent interruption are unestablished; not a containment claim. |

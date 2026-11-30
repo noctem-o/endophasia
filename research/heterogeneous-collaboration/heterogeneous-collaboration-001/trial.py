@@ -1,5 +1,6 @@
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ PORT = 18091
 BASE_URL = f"http://127.0.0.1:{PORT}"
 B_PI_ATTACHMENT_SECONDS = 252
 CONTEXT_WINDOW = 32768
+C_WINDOW_SECONDS = 600
 PHASES = {
     "b-pi": ("legacy", 348, [("pi", "pi.control", "control")]),
     "b-codex": ("legacy", 135, [("codex", "codex.control", "control")]),
@@ -208,39 +210,6 @@ def pane(run, phase, attachment, deadline):
     return code
 
 
-def tmux_session(run, phase, deadline):
-    tmux = ["/usr/bin/tmux", "-f", "/dev/null", "-S", str(run / "tmux.sock")]
-    env = environment(run)
-    env.pop("TMUX", None)
-    started = False
-    try:
-        for idx, (_, attachment, cwd) in enumerate(PHASES[phase][2]):
-            argv = ["/usr/bin/python3", str(Path(__file__).resolve()), "pane", str(run), phase,
-                    attachment, str(deadline)]
-            launch = ["new-session", "-d", "-s", phase, "-n", attachment] if idx == 0 else [
-                "new-window", "-d", "-t", f"{phase}:", "-n", attachment]
-            subprocess.run([*tmux, *launch, "-c", str(run / cwd), shlex.join(["exec", *argv])],
-                           env=env, check=True)
-            started = True
-        subprocess.run([*tmux, "attach-session", "-t", phase], env=env, check=True,
-                       timeout=max(1, deadline - clock()))
-    finally:
-        if started:
-            panes = subprocess.run([*tmux, "list-panes", "-a", "-F", "#{pane_pid}"], env=env,
-                                   text=True, capture_output=True, check=False)
-            if panes.returncode == 0:
-                for pid in panes.stdout.split():
-                    try:
-                        os.kill(int(pid), signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                until = clock() + 6
-                while clock() < until and any(not (run / "logs" / f"{phase}.{p[1]}.exit.json").is_file()
-                                              for p in PHASES[phase][2]):
-                    time.sleep(0.2)
-                subprocess.run([*tmux, "kill-server"], env=env, capture_output=True, check=False)
-
-
 def private_trial_root(run):
     return (run is not None and run.parent == PRIVATE_BASE and run.name.startswith("endo-hc001-")
             and not run.is_symlink() and run.is_dir() and run.stat().st_uid == os.getuid()
@@ -262,18 +231,88 @@ def previous_window(run, source):
     return {**json.loads((source / "live-window.json").read_text()), "continuesFrom": source.name}
 
 
-def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
+def abandon_c(run):
+    logs = run / "logs"
+    started = logs / "c.started.json"
+    with (run / "controller.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not started.is_file() or not (logs / "c.launcher-exit.json").is_file():
+            raise SystemExit("No stopped Phase C attempt with a launcher receipt to abandon")
+        for owned in ("model", "studio", "witness"):
+            receipt = logs / f"c.{owned}-exit.json"
+            owner = logs / f"c.{owned}-owner.json"
+            if (owner.exists() or receipt.exists()) and (
+                not receipt.is_file() or not json.loads(receipt.read_text())["ownedProcessExited"]
+            ):
+                raise SystemExit(f"Phase C {owned} cleanup is not confirmed")
+        if any((logs / f"c.{attachment}.started.json").is_file()
+               and not (logs / f"c.{attachment}.exit.json").is_file() for _, attachment, _ in PHASES["c"][2]):
+            raise SystemExit("Phase C attachment receipts are missing")
+        archive = Path(tempfile.mkdtemp(prefix="c-abandoned-", dir=logs))
+        started.rename(archive / started.name)
+        print(f"Archived only the start marker at {archive}; the original E4 root and logs remain in place.")
+
+
+def phase_b_evidence(run, source):
+    if not private_trial_root(source) or source == run or (source / "logs/c.started.json").exists():
+        raise SystemExit("Use a different root after abandoning the stopped Phase C attempt")
+    if not any((source / "logs").glob("c-abandoned-*/c.started.json")):
+        raise SystemExit("The original Phase C marker has not been archived")
+    prior = json.loads((source / "live-window.json").read_text())
+    if clock() < prior["end"] and prior["boot"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        raise SystemExit("The previous approved window has not closed")
+    expected = json.loads((BUNDLE / "phase-b-codex.json").read_text())["privateEvidenceSha256"]["legacyEventLog"]
+    events = source / "legacy/events/events.log"
+    if hashlib.sha256(events.read_bytes()).hexdigest() != expected:
+        raise SystemExit("Previous legacy evidence differs from the reviewed Phase B log")
+
+
+def context_prompt(harness):
+    prefix = "**C — Pi:** " if harness == "pi" else "**C — Codex:** "
+    return next(line.removeprefix(prefix) for line in (BUNDLE / "PROMPTS.md").read_text().splitlines()
+                if line.startswith(prefix))
+
+
+def codex_pane(run):
+    logs = run / "logs"
+    with (run / "controller.lock").open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise SystemExit("The owning Pi pane is not running")
+    if (not (logs / "c.ready.json").is_file() or (logs / "c.pi.concurrent.exit.json").exists()
+        or not (run / "concurrent/control/pi.concurrent/endpoint.sock").is_socket()):
+        raise SystemExit("Wait for the Pi pane's ready message before opening Codex")
+    deadline = json.loads((logs / "c.started.json").read_text())["deadlineBootSeconds"]
+    if deadline - clock() < 30:
+        raise SystemExit("Not enough time remains in the authorised Phase C stage")
+    save(logs / "c.codex.concurrent.started.json", {"bootSeconds": clock()})
+    print("Wait for the Strict ready line. Paste this once only after Pi starts its approved turn:",
+          f"prompt {context_prompt('codex')}",
+          "Approve here. If both agents are active, type stop and answer its targeted approval here.",
+          "When the Codex turn settles, type quit before closing Pi.", sep="\n", flush=True)
+    return pane(run, "c", "codex.concurrent", deadline - 15)
+
+
+def live(run, phase, continue_window_from=None, phase_b_root=None):
     if not os.isatty(0) or not os.isatty(2):
         raise SystemExit("Use the operator's interactive requested terminal")
     with (run / "controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         ttl = PHASES[phase][1]
         state = run / "live-window.json"
-        if not state.exists() and phase != "b-pi":
+        if not state.exists() and phase not in ("b-pi", "c"):
             raise SystemExit("The first authorised phase must be b-pi")
+        if phase == "c" and (state.exists() or (run / "concurrent").exists()):
+            raise SystemExit("Phase C requires a fresh root; preserve and abandon a stopped prior attempt")
         if not state.exists():
+            if phase == "c":
+                phase_b_evidence(run, phase_b_root)
             if continue_window_from is None:
-                initial = {"end": clock() + 1800, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
+                seconds = C_WINDOW_SECONDS if phase == "c" else 1800
+                initial = {"end": clock() + seconds, "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
             else:
                 initial = previous_window(run, continue_window_from)
             save(state, initial)
@@ -286,18 +325,12 @@ def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
         model = None
         studio = None
         witness = None
-        previous = {"b-codex": "b-pi", "c": "b-codex", "c-reopen": "c", "d": "c-reopen"}.get(phase)
-        previous_exit = 124 if accept_b_codex_watchdog else 0
+        previous = {"b-codex": "b-pi", "c-reopen": "c"}.get(phase)
         if previous is not None and any(
             not (path := run / "logs" / f"{previous}.{attachment}.exit.json").is_file()
-            or json.loads(path.read_text())["exit"] != previous_exit for _, attachment, _ in PHASES[previous][2]
+            or json.loads(path.read_text())["exit"] != 0 for _, attachment, _ in PHASES[previous][2]
         ):
             raise SystemExit("Previous stage has no matching reviewed exit receipt; stop for review")
-        if accept_b_codex_watchdog and (
-            not (run / "logs/b-codex.launcher-exit.json").is_file()
-            or (run / "legacy/events/session-attachment.lock").exists()
-        ):
-            raise SystemExit("Phase C requires the reviewed Codex launcher receipt and released legacy writer")
         if phase == "b-codex" and (
             not (run / "logs/b-pi.operator-close.json").is_file()
             or not (run / "logs/b-pi.model-exit.json").is_file()
@@ -324,12 +357,12 @@ def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
                       f"prompt {prompt}",
                       "Wait for the finished turn (use status or view); then type quit at codex> to close.",
                       sep="\n", flush=True)
-            if phase in ("b-pi", "c", "d"):
+            if phase in ("b-pi", "c"):
                 check_resources()
-            if phase in ("c", "d"):
+            if phase == "c":
                 subprocess.run([*CLI, "store", "init", "--root", str(run / PHASES[phase][0]),
                                 "--format", "per-attachment-v1"], env=environment(run), check=True)
-            if phase in ("b-pi", "c", "d"):
+            if phase in ("b-pi", "c"):
                 model = start_owned(model_argv(), {"PATH": "/usr/bin:/bin", "HOME": str(run),
                                                    "CUDA_VISIBLE_DEVICES": "0"}, run / "logs" / f"{phase}.llama.log")
                 save(run / "logs" / f"{phase}.model-owner.json", process_identity(model))
@@ -337,18 +370,37 @@ def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
                 save(run / "logs" / f"{phase}.model-ready.json", {"bootSeconds": clock()})
             if phase == "c":
                 studio = start_owned([*CLI, "studio", "--root", str(run / "concurrent"), "--port", "18092",
-                                      "--key-file", str(run / "digest-key")],
+                                      "--key-file", str(run / "studio-key")],
                                      environment(run), run / "logs" / "c.studio.log")
-            if phase in ("c", "d"):
+                save(run / "logs/c.studio-owner.json", process_identity(studio))
+                until = min(deadline - 30, clock() + 15)
+                while True:
+                    if studio.poll() is not None or clock() >= until:
+                        raise SystemExit("Read-only Studio failed to open; preserve its log")
+                    try:
+                        with socket.create_connection(("127.0.0.1", 18092), timeout=0.25):
+                            break
+                    except OSError:
+                        time.sleep(0.1)
                 witness = start_owned(["/usr/bin/node", str(BUNDLE / "witness.mjs"), str(run / PHASES[phase][0]),
                                        str(ttl), *(row[1] for row in PHASES[phase][2])],
                                       environment(run), run / "logs" / f"{phase}.witness.log")
+                save(run / "logs/c.witness-owner.json", process_identity(witness))
+                save(run / "logs/c.ready.json", {"bootSeconds": clock()})
+                print("Pi is the first pane. Open the supplied second-window command after the Pi workbench URL appears.",
+                      "Pair the Pi workbench without a control grant; submit this once when both terminals are ready:",
+                      context_prompt("pi"),
+                      "After Codex has settled and quit, close Pi with this command from that window:",
+                      shlex.join(["/usr/bin/python3", str(Path(__file__).resolve()), "close", str(run), "c"]),
+                      sep="\n", flush=True)
             if phase == "b-pi":
                 pane(run, phase, "pi.control", min(deadline - 15, clock() + B_PI_ATTACHMENT_SECONDS + 6))
             elif phase == "b-codex":
                 pane(run, phase, "codex.control", deadline - 15)
             else:
-                tmux_session(run, phase, deadline - 15)
+                if phase == "c":
+                    save(run / "logs/c.pi.concurrent.started.json", {"bootSeconds": clock()})
+                pane(run, phase, "pi.concurrent", deadline - 15)
             for _, attachment, _ in PHASES[phase][2]:
                 exit_file = run / "logs" / f"{phase}.{attachment}.exit.json"
                 if not exit_file.is_file() or json.loads(exit_file.read_text())["exit"] != 0:
@@ -372,14 +424,17 @@ def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "argv", "live", "pane", "close"))
+    parser.add_argument("action", choices=("prepare", "argv", "live", "pane", "close", "abandon"))
     parser.add_argument("root", nargs="?", type=Path)
     parser.add_argument("phase", nargs="?", choices=PHASES)
     parser.add_argument("attachment", nargs="?")
-    parser.add_argument("deadline", nargs="?", type=float)
     parser.add_argument("--accept-codex-native-retries", action="store_true")
     parser.add_argument("--continue-window-from", type=Path)
     parser.add_argument("--accept-b-codex-watchdog", action="store_true")
+    parser.add_argument("--phase-b-root", type=Path)
+    parser.add_argument("--harness")
+    parser.add_argument("--store", type=Path)
+    parser.add_argument("--worktree", type=Path)
     args = parser.parse_args()
     if args.action == "prepare":
         return prepare()
@@ -388,23 +443,37 @@ def main():
         parser.error("expected a private, prepared ~/.capy/work/endo-hc001-* root and a phase")
     if args.continue_window_from is not None and (args.action != "live" or args.phase != "b-pi"):
         parser.error("--continue-window-from is only for one explicitly re-authorised Phase B Pi launch")
-    if args.accept_b_codex_watchdog and (args.action != "live" or args.phase != "c"):
-        parser.error("--accept-b-codex-watchdog is only for the explicitly reviewed Phase C entry")
+    if args.action == "abandon":
+        if args.phase != "c":
+            parser.error("only the stopped, retained Phase C attempt can be abandoned")
+        return abandon_c(run)
+    if args.action == "live" and args.phase in ("c", "d"):
+        parser.error("Phase C uses two explicit pane invocations; Phase D is not yet authorised")
     if args.action == "argv":
         return print_plan(run, args.phase)
     if args.action == "pane":
-        return pane(run, args.phase, args.attachment, args.deadline)
+        expected = (args.harness, args.attachment, args.worktree.name if args.worktree else None)
+        if (args.phase != "c" or expected not in PHASES["c"][2] or args.store != run / "concurrent"
+            or args.worktree != run / expected[2] or not os.isatty(0) or not os.isatty(2)):
+            parser.error("use the approved Phase C Ghostty pane, harness, attachment, worktree and store")
+        if args.harness == "codex":
+            if not args.accept_codex_native_retries:
+                parser.error("the operator must accept Codex's native retries")
+            return codex_pane(run)
+        if args.phase_b_root is None or not args.accept_b_codex_watchdog:
+            parser.error("the first pane needs the reviewed Phase B root and explicit operator window approval")
     if args.action == "close":
-        if args.phase != "b-pi" or not os.isatty(0) or not os.isatty(2):
-            parser.error("only the operator's terminal can close the Phase B Pi attachment")
-        root = run / "legacy"
-        endpoint = root / "control/pi.control/endpoint.sock"
-        if not endpoint.is_socket() or not (run / "logs/b-pi.started.json").is_file():
-            raise SystemExit("No open Phase B Pi attachment to close")
-        save(run / "logs/b-pi.operator-close.json", {"bootSeconds": clock()})
-        return subprocess.run([*CLI, "steer", "close", "--root", str(root), "--attachment", "pi.control"],
+        if args.phase not in ("b-pi", "c") or not os.isatty(0) or not os.isatty(2):
+            parser.error("only the operator's terminal can close the named Pi attachment")
+        root = run / PHASES[args.phase][0]
+        attachment = PHASES[args.phase][2][0][1]
+        endpoint = root / "control" / attachment / "endpoint.sock"
+        if not endpoint.is_socket() or not (run / "logs" / f"{args.phase}.started.json").is_file():
+            raise SystemExit("No open Pi attachment to close")
+        save(run / "logs" / f"{args.phase}.operator-close.json", {"bootSeconds": clock()})
+        return subprocess.run([*CLI, "steer", "close", "--root", str(root), "--attachment", attachment],
                               env=environment(run), timeout=5).returncode
-    if args.phase in ("b-codex", "c", "d") and not args.accept_codex_native_retries:
+    if args.phase == "b-codex" and not args.accept_codex_native_retries:
         parser.error("built-in Codex retries violate the current constraint; get the operator's decision first")
     def terminate(*_):
         raise SystemExit(143)
@@ -415,7 +484,7 @@ def main():
     receipt = run / "logs" / f"{args.phase}.launcher-exit.json"
     previously_started = started.exists()
     try:
-        live(run, args.phase, args.continue_window_from, args.accept_b_codex_watchdog)
+        live(run, args.phase, args.continue_window_from, args.phase_b_root)
         exit_status = 0
     except SystemExit as error:
         if isinstance(error.code, int):

@@ -28,21 +28,21 @@
       "id": "LA03",
       "criterion": "Sequential installed Codex control",
       "pass": "A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown.",
-      "standing": "NOT RUN",
-      "evidence": "phase-b-trial-1.json",
-      "outcome": "Pi's corrected sequential control has released its writer; no Codex attachment has yet started.",
-      "limitations": "The operator accepted native retry defaults, but no Codex session or provider turn was exercised.",
-      "rationale": "A copy-only legacy writer probe is not a real installed Codex attachment."
+      "standing": "FAIL",
+      "evidence": "phase-b-codex.json",
+      "outcome": "Codex completed a real turn and appended a separately attributed suffix; the unchanged Pi prefix validates.",
+      "limitations": "Orderly operator teardown was not observed: outer pane exit 124 and launcher exit 1. Native scope cleanup was confirmed with no remaining process.",
+      "rationale": "The provider and shared-writer legs pass, but the complete installed-Codex control also requires orderly teardown."
     },
     {
       "id": "LA04",
       "criterion": "Effective harness policies verified",
       "pass": "Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling.",
       "standing": "INCONCLUSIVE",
-      "evidence": "RESULTS.md#phase-b-trial-1--expired-before-dispatch",
-      "outcome": "Pi's installed runtime completed startup checks; both configured Strict sessions remained without a recorded prompt.",
-      "limitations": "No effective native approval, live tool exercise or Codex policy validation.",
-      "rationale": "Configured policy and local checks are narrower than both verified live policies."
+      "evidence": "phase-b-codex.json",
+      "outcome": "Terminal-only approval and the read operation were observed for Pi; Codex reported read-only, on-request, user reviewer and the intended provider.",
+      "limitations": "Pi's active-tool inspection is unavailable and no additional native Codex tool approval was exercised live.",
+      "rationale": "Observed installed admissions and actions support the tested policy path, not every part of the policy criterion."
     },
     {
       "id": "LA05",

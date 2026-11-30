@@ -1,0 +1,29 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "B Codex",
+  "synthetic": false,
+  "standing": {"providerTurn": "PASS", "successiveLegacyWriter": "PASS", "operatorOrderlyTeardown": "FAIL", "nativeScopeCleanup": "confirmed"},
+  "effectivePolicy": {"model": "gpt-6.2-sol", "modelProvider": "openai", "sandboxType": "readOnly", "approvalPolicy": "on-request", "approvalsReviewer": "user"},
+  "turn": {"approvedDispatches": 1, "completed": true, "elapsedSeconds": 6.073, "fixtureAnswerWitness": "captain-observed terminal output; canonical agent-message content is not retained"},
+  "lastCumulativeUsage": {"inputTokens": 22981, "cachedInputTokens": 22656, "outputTokens": 74, "reasoningTokens": 0, "cacheWriteTokens": 0, "costUsd": null, "totalTokens": 23055},
+  "cleanup": {"paneExit": 124, "launcherExit": 1, "stageCeilingSeconds": 135, "elapsedSeconds": 113.269924, "expectedTransportClose": true, "boundary": "scope", "result": "confirmed", "remainingProcesses": 0},
+  "legacyStore": {
+    "streamCount": 1,
+    "classification": "legacy-only",
+    "standing": "complete",
+    "frames": 65,
+    "bytes": 43343,
+    "piPrefixFrames": 44,
+    "piPrefixBytes": 27646,
+    "piPrefixByteIdentical": true,
+    "piPrefixSha256": "3a05152724f6e6c5cf894635069487d7acce0c9f129e65fb74d3095b352318bf",
+    "codexSuffixFrames": 21,
+    "verifiedPrefixSha256": "8a6cbf2e669f7f2f23d8e487dea440fe704c894f910578099612bbef9d55d8c6",
+    "sharedWriterLockReleased": true
+  },
+  "privateEvidenceSha256": {
+    "legacyEventLog": "5df1b2e9a5b333d8db5cde2e8e50c57a2580752b4793a07d14c1b36a78fe28ca",
+    "paneExit": "2614f5a00973d33f92e2b7f3d7d57d54209a2450fc6e4e0ad71a362efec0bc48",
+    "launcherExit": "1aa51ce7b870adbed57267117e30aebb7e15b608cc4cc04623f9badf5c21cb33"
+  }
+}

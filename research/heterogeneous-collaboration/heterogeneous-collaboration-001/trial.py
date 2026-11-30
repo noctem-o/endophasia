@@ -262,7 +262,7 @@ def previous_window(run, source):
     return {**json.loads((source / "live-window.json").read_text()), "continuesFrom": source.name}
 
 
-def live(run, phase, continue_window_from=None):
+def live(run, phase, continue_window_from=None, accept_b_codex_watchdog=False):
     if not os.isatty(0) or not os.isatty(2):
         raise SystemExit("Use the operator's interactive requested terminal")
     with (run / "controller.lock").open("a") as lock:
@@ -287,11 +287,17 @@ def live(run, phase, continue_window_from=None):
         studio = None
         witness = None
         previous = {"b-codex": "b-pi", "c": "b-codex", "c-reopen": "c", "d": "c-reopen"}.get(phase)
+        previous_exit = 124 if accept_b_codex_watchdog else 0
         if previous is not None and any(
             not (path := run / "logs" / f"{previous}.{attachment}.exit.json").is_file()
-            or json.loads(path.read_text())["exit"] != 0 for _, attachment, _ in PHASES[previous][2]
+            or json.loads(path.read_text())["exit"] != previous_exit for _, attachment, _ in PHASES[previous][2]
         ):
-            raise SystemExit("Previous stage did not shut down normally; stop for review")
+            raise SystemExit("Previous stage has no matching reviewed exit receipt; stop for review")
+        if accept_b_codex_watchdog and (
+            not (run / "logs/b-codex.launcher-exit.json").is_file()
+            or (run / "legacy/events/session-attachment.lock").exists()
+        ):
+            raise SystemExit("Phase C requires the reviewed Codex launcher receipt and released legacy writer")
         if phase == "b-codex" and (
             not (run / "logs/b-pi.operator-close.json").is_file()
             or not (run / "logs/b-pi.model-exit.json").is_file()
@@ -373,6 +379,7 @@ def main():
     parser.add_argument("deadline", nargs="?", type=float)
     parser.add_argument("--accept-codex-native-retries", action="store_true")
     parser.add_argument("--continue-window-from", type=Path)
+    parser.add_argument("--accept-b-codex-watchdog", action="store_true")
     args = parser.parse_args()
     if args.action == "prepare":
         return prepare()
@@ -381,6 +388,8 @@ def main():
         parser.error("expected a private, prepared ~/.capy/work/endo-hc001-* root and a phase")
     if args.continue_window_from is not None and (args.action != "live" or args.phase != "b-pi"):
         parser.error("--continue-window-from is only for one explicitly re-authorised Phase B Pi launch")
+    if args.accept_b_codex_watchdog and (args.action != "live" or args.phase != "c"):
+        parser.error("--accept-b-codex-watchdog is only for the explicitly reviewed Phase C entry")
     if args.action == "argv":
         return print_plan(run, args.phase)
     if args.action == "pane":
@@ -406,7 +415,7 @@ def main():
     receipt = run / "logs" / f"{args.phase}.launcher-exit.json"
     previously_started = started.exists()
     try:
-        live(run, args.phase, args.continue_window_from)
+        live(run, args.phase, args.continue_window_from, args.accept_b_codex_watchdog)
         exit_status = 0
     except SystemExit as error:
         if isinstance(error.code, int):

@@ -56,11 +56,17 @@ After detach, 29 canonical frames validated and the native pane, launcher and ow
 
 The provider reported 7,261 new input / 70 output tokens on the first request and 29 new input / 7,330 cache-read / 293 output on the continuation. The usage records supply zeros for separately reported reasoning and cache writes; these are recorded fields, not evidence about hidden reasoning or unseen costs. The engine's final slot length was 7,651, with no truncation; slot length is not the same counter as the provider usage totals. Model readiness took 4.84 s and owned cleanup completed by 121.07 s. Actual 32k CUDA fit was 16,146 MiB self (15,279 model, 657 context, 209 compute) versus the 16,764 MiB projection, and 3,434 MiB free in the engine's final fit report. See the [trial 4 manifest](phase-b-trial-4.json) for hashes and the Pi prefix to check after Codex.
 
+**Sequential installed Codex — inference and successive writer passed; orderly teardown failed.** Codex recorded one Strict approved dispatch, a completed OpenAI `gpt-6.2-sol` turn (6.07 s from start), a successful command item and attributed assistant items. The Captain observed the correct fixture JSON at the terminal; canonical evidence supports completed output items, not independent recovery of raw answer text. The installed session reported read-only sandbox, `on-request` approvals and `user` reviewer. Recorded final cumulative usage was 22,981 input (22,656 cached), 74 output, 23,055 total; separately reported reasoning and cache-write were zero, and cost was unavailable. Do not sum the cumulative updates. There is no measured claim about whether native retries occurred.
+
+The pinned reader verified **one legacy stream**, complete at 65 frames: 44 Pi frames followed by 21 Codex frames, one separately attributed session each. The first 27,646 bytes matched the final Pi log's SHA-256 exactly; only the Codex suffix was appended. The shared writer lock was released. This is live evidence of successive installed writers on **legacy**, not two E4 streams or concurrent writes.
+
+**Observed integration deficiency — watchdog termination and native cleanup have different standing.** The stage was 135 s, but the pane's GNU timeout receives `floor(stage remaining − 15 s) − 6 s` at launch. It returned 124 after 113.27 s, leaving 21.73 s of the stage; the launcher returned 1. Meanwhile `codex.connection-lost` recorded an expected close, confirmed scope cleanup and zero remaining processes, and host postflight found no experiment worker/model. A synthetic process that handles TERM and exits 0 inside the same GNU timeout independently reproduced outer exit 124. No marker proves that the operator's `quit` arrived before the timer; this is not evidence of a native cleanup failure or a proven quit race. The experiment reserves time for cleanup, so native cleanup confirmation does not mean the operator closed before the effective pane cutoff. [Sanitised Codex manifest](phase-b-codex.json).
+
 ## Final verdicts
 
 | Verdict | Standing |
 | --- | --- |
-| INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Combined installed acceptance awaits Codex's sequential control on the same store. |
+| INSTALLED-HARNESS ACCEPTANCE | Pi PASS at 32,768; earlier 4,096 configuration FAIL. Codex inference and successive writer PASS, but orderly operator teardown FAIL even though native cleanup is confirmed. |
 | CONCURRENT E4 ACCEPTANCE | NOT RUN. Sequential installed-provider gate did not pass; synthetic E4 checks are separate. |
 | HETEROGENEOUS COLLABORATION FEASIBILITY | NOT RUN. No pilot agents or candidate. |
 | COLLABORATION EFFECTIVENESS | NOT RUN. No candidate or comparative evidence. |

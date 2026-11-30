@@ -8,7 +8,7 @@ Outcome after the Phase B stop: reader/receipt evidence is in [RESULTS.md](RESUL
 | --- | --- | --- | --- |
 | LA01 | Actual Pi and Codex executable identities verified | Absolute entrypoints, versions and SHA-256 agree with passive checks. | PASS |
 | LA02 | Sequential installed Pi control | Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown. | PASS |
-| LA03 | Sequential installed Codex control | A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown. | NOT RUN |
+| LA03 | Sequential installed Codex control | A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown. | FAIL |
 | LA04 | Effective harness policies verified | Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling. | INCONCLUSIVE |
 | LA05 | Fresh E4 root correctly initialised | Pinned init establishes new named per-attachment root, sentinel, witness and no shared legacy log. | NOT RUN |
 | LA06 | Distinct live attachments coexist | Both independently owned processes, attachments and sessions coexist in the same experimental E4 root. | NOT RUN |

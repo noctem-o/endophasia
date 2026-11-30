@@ -1,0 +1,34 @@
+# Acceptance matrix
+
+Frozen PASS criteria are below. [`acceptance.json`](acceptance.json) carries the same criteria plus per-row evidence, outcome, limitations and rationale. Do not change PASS criteria after live work begins. PASS requires positive evidence; FAIL is a tested contradiction; BLOCKED means a prerequisite is unmet; INCONCLUSIVE means the evidence can't decide; NOT RUN means unexercised. Deterministic or fixture-only evidence must be labelled and cannot substitute for an installed inference turn.
+
+| ID | Criterion | PASS requires | Phase A standing |
+| --- | --- | --- | --- |
+| LA01 | Actual Pi and Codex executable identities verified | Absolute entrypoints, versions and SHA-256 agree with passive checks. | PASS |
+| LA02 | Sequential installed Pi control | Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown. | NOT RUN |
+| LA03 | Sequential installed Codex control | A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown. | BLOCKED |
+| LA04 | Effective harness policies verified | Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling. | NOT RUN |
+| LA05 | Fresh E4 root correctly initialised | Pinned init establishes new named per-attachment root, sentinel, witness and no shared legacy log. | NOT RUN |
+| LA06 | Distinct live attachments coexist | Both independently owned processes, attachments and sessions coexist in the same experimental E4 root. | NOT RUN |
+| LA07 | Genuine active execution overlap | Positive conservative same-host monotonic overlap with runtime work evidence; report inference overlap separately if available. | NOT RUN |
+| LA08 | Independent event writers and locks | Both attachment locks are distinct and held for their writers, then released; no shared legacy writer. | NOT RUN |
+| LA09 | Committed event evidence validates | Readers validate per-stream prefixes and commitment inventory; explain loss or disagreements rather than accepting them. | NOT RUN |
+| LA10 | Correct producer and session attribution | Both histories are attributable; no conflicting event identity or cross-stream positional derivation is accepted. | NOT RUN |
+| LA11 | Stream-specific Observe selection works | Select each stream explicitly; positions, labels and evidence are local, including a healthy sibling on controlled loss. | NOT RUN |
+| LA12 | Coordinator correctly represents evidence standing | Projection distinguishes local evidence and whole-store standing, and never infers process liveness from recorded activity. | NOT RUN |
+| LA13 | Observe selection does not retarget control | Show original paired control target persists after selecting the other stream; retain negative regression witness. | NOT RUN |
+| LA14 | Authorised interruption reaches intended runner | Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement. | NOT RUN |
+| LA15 | Sibling remains operational after interruption | Independent Pi progress or completion after the stop is observed; both recordings stay readable. | NOT RUN |
+| LA16 | Shutdown and reopen preserve evidence | Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim. | NOT RUN |
+| LA17 | No unauthorised production-store mutation | All writing commands/environment point to private experimental paths and no production actions are taken. | NOT RUN |
+| LA18 | Approved resource and execution limits respected | Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps. | NOT RUN |
+| HC01 | Builder and investigator share a frozen objective | Both approved prompts identify the same baseline, component and public functional requirements. | NOT RUN |
+| HC02 | Separate worktrees and inference contexts | Distinct registered Git worktrees, clean baseline, harness/provider/session/attachment identities and independent initial inference. | NOT RUN |
+| HC03 | Investigator findings recorded before exposure | Retained report and hash predate exact-candidate handoff; disclose advisory isolation. | NOT RUN |
+| HC04 | Candidate commit and tree identity | Actual builder Git commit differs from baseline, exact commit/tree verified, declared through existing facility. | NOT RUN |
+| HC05 | Reviewer evaluates the exact candidate | C1 clean reviewer checkout before and after; review names the same C1 and earlier findings. | NOT RUN |
+| HC06 | Advisory review recorded correctly | Existing record binds correct candidate and clearly carries advisory rather than verification or decision standing. | NOT RUN |
+| HC07 | Independent host acceptance tests executed | Evaluator-controlled fixed oracle executes against exact commit; preserve attribution and exit status, no fake receipt. | NOT RUN |
+| HC08 | Candidate and review revisions remain distinct | If C2 exists, C1 findings remain historical; if not exercised, mark the revision check NOT RUN. | NOT RUN |
+| HC09 | Operator authority preserved throughout | Each prompt, intervention and review handoff remains explicit; no autonomous task movement, scheduling, dispatch, grants or acceptance. | NOT RUN |
+| HC10 | Reproducible evidence bundle produced | Pinned methods, sanitised hashes, results including failures, limitations, cleanup and reproduction instructions are reviewable. | NOT RUN |

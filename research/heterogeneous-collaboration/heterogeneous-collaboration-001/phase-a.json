@@ -1,0 +1,31 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "A",
+  "realHarnessSessions": 0,
+  "localWorkerStarts": 0,
+  "inferenceTurns": {
+    "pi": 0,
+    "codex": 0
+  },
+  "nativeConfigCheck": {
+    "exit": 1,
+    "diagnostic": "reserved built-in provider IDs: openai",
+    "didStartAppServer": false,
+    "privateDiagnosticSha256": "c26715b77fe42819f33230fce7f200001aaa24aeb2481525af32784fff76fc41"
+  },
+  "syntheticPilotBaseline": {
+    "publicPass": 2,
+    "publicFail": 0,
+    "oraclePass": 2,
+    "oracleFail": 5,
+    "oracleFailClasses": [
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5"
+    ]
+  },
+  "targetedDeterministicChecks": {"filesPassed": 9, "testsPassed": 259, "testsFailed": 0, "testsSkipped": 6},
+  "syntheticTerminalCheck": {"distinctControllingTerminals": 2, "normalExits": 2}
+}

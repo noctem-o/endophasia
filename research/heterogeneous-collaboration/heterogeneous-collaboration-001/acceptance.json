@@ -1,0 +1,287 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "baseline": "e8b9d14f021a97f95ad7939b17ee3eb7c12d70c2",
+  "assessmentPhase": "A",
+  "criteria": [
+    {
+      "id": "LA01",
+      "criterion": "Actual Pi and Codex executable identities verified",
+      "pass": "Absolute entrypoints, versions and SHA-256 agree with passive checks.",
+      "standing": "PASS",
+      "evidence": "BASELINE.md",
+      "outcome": "Both absolute installed entrypoints, versions and digests observed.",
+      "limitations": "Entrypoint identity only; in-session fingerprints and effective policy not yet recorded.",
+      "rationale": "Passive executable identity satisfies this criterion."
+    },
+    {
+      "id": "LA02",
+      "criterion": "Sequential installed Pi control",
+      "pass": "Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA03",
+      "criterion": "Sequential installed Codex control",
+      "pass": "A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown.",
+      "standing": "BLOCKED",
+      "evidence": "PROTOCOL.md#gate-and-budget",
+      "outcome": "Native zero-retry override refused without starting a session.",
+      "limitations": "No inference attempted; not a compatibility defect or concurrent-store result.",
+      "rationale": "Intended built-in route retries and the operator's no-automatic-retry constraint is in effect."
+    },
+    {
+      "id": "LA04",
+      "criterion": "Effective harness policies verified",
+      "pass": "Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA05",
+      "criterion": "Fresh E4 root correctly initialised",
+      "pass": "Pinned init establishes new named per-attachment root, sentinel, witness and no shared legacy log.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA06",
+      "criterion": "Distinct live attachments coexist",
+      "pass": "Both independently owned processes, attachments and sessions coexist in the same experimental E4 root.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA07",
+      "criterion": "Genuine active execution overlap",
+      "pass": "Positive conservative same-host monotonic overlap with runtime work evidence; report inference overlap separately if available.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA08",
+      "criterion": "Independent event writers and locks",
+      "pass": "Both attachment locks are distinct and held for their writers, then released; no shared legacy writer.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA09",
+      "criterion": "Committed event evidence validates",
+      "pass": "Readers validate per-stream prefixes and commitment inventory; explain loss or disagreements rather than accepting them.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA10",
+      "criterion": "Correct producer and session attribution",
+      "pass": "Both histories are attributable; no conflicting event identity or cross-stream positional derivation is accepted.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA11",
+      "criterion": "Stream-specific Observe selection works",
+      "pass": "Select each stream explicitly; positions, labels and evidence are local, including a healthy sibling on controlled loss.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA12",
+      "criterion": "Coordinator correctly represents evidence standing",
+      "pass": "Projection distinguishes local evidence and whole-store standing, and never infers process liveness from recorded activity.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA13",
+      "criterion": "Observe selection does not retarget control",
+      "pass": "Show original paired control target persists after selecting the other stream; retain negative regression witness.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA14",
+      "criterion": "Authorised interruption reaches intended runner",
+      "pass": "Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA15",
+      "criterion": "Sibling remains operational after interruption",
+      "pass": "Independent Pi progress or completion after the stop is observed; both recordings stay readable.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA16",
+      "criterion": "Shutdown and reopen preserve evidence",
+      "pass": "Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA17",
+      "criterion": "No unauthorised production-store mutation",
+      "pass": "All writing commands/environment point to private experimental paths and no production actions are taken.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "LA18",
+      "criterion": "Approved resource and execution limits respected",
+      "pass": "Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC01",
+      "criterion": "Builder and investigator share a frozen objective",
+      "pass": "Both approved prompts identify the same baseline, component and public functional requirements.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC02",
+      "criterion": "Separate worktrees and inference contexts",
+      "pass": "Distinct registered Git worktrees, clean baseline, harness/provider/session/attachment identities and independent initial inference.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC03",
+      "criterion": "Investigator findings recorded before exposure",
+      "pass": "Retained report and hash predate exact-candidate handoff; disclose advisory isolation.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC04",
+      "criterion": "Candidate commit and tree identity",
+      "pass": "Actual builder Git commit differs from baseline, exact commit/tree verified, declared through existing facility.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC05",
+      "criterion": "Reviewer evaluates the exact candidate",
+      "pass": "C1 clean reviewer checkout before and after; review names the same C1 and earlier findings.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC06",
+      "criterion": "Advisory review recorded correctly",
+      "pass": "Existing record binds correct candidate and clearly carries advisory rather than verification or decision standing.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC07",
+      "criterion": "Independent host acceptance tests executed",
+      "pass": "Evaluator-controlled fixed oracle executes against exact commit; preserve attribution and exit status, no fake receipt.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC08",
+      "criterion": "Candidate and review revisions remain distinct",
+      "pass": "If C2 exists, C1 findings remain historical; if not exercised, mark the revision check NOT RUN.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC09",
+      "criterion": "Operator authority preserved throughout",
+      "pass": "Each prompt, intervention and review handoff remains explicit; no autonomous task movement, scheduling, dispatch, grants or acceptance.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC10",
+      "criterion": "Reproducible evidence bundle produced",
+      "pass": "Pinned methods, sanitised hashes, results including failures, limitations, cleanup and reproduction instructions are reviewable.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    }
+  ]
+}

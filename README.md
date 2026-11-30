@@ -63,6 +63,10 @@ criterion failed and shows the first line that differs. The task stays open unti
 
 ---
 
+**Choose your starting point:** [Develop](#develop) with an existing harness, [coordinate agents](#coordinator) through shared
+records, or [research agents and models](#research-direction) through replay and controlled activation capture.
+The [five-minute tour](docs/quickstart.md#take-the-five-minute-tour) needs no model, account or GPU.
+
 ## Why it exists
 
 Agents are getting more capable faster than our ability to tell what they did. A harness reports that a prompt was accepted,
@@ -184,19 +188,70 @@ reaches it yet. **F2** (guided operator actions such as acknowledging a proposal
   </tr>
 </table>
 
+#### Independent agents, shared evidence
+
+E4 ([design](docs/designs/event-store-concurrent.md)) allows Pi and Codex attachments to write independent event streams in
+one local store. Each has its own writer lock, committed prefix and identity; shared task, assignment and attempt-route records
+remain in one governance domain. Selecting a recording in Observe does not change the runner controlled by a live workbench.
+If one attachment's commitment is missing, a healthy sibling's locally verified history remains browsable, with global uncertainty
+shown explicitly. There is no invented total event order or merged positional cursor.
+
+```mermaid
+flowchart TB
+    P["Pi attachment<br/>own process and provider"] --> A["Stream A<br/>writer lock · committed prefix"]
+    C["Codex attachment<br/>own process and provider"] --> B["Stream B<br/>writer lock · committed prefix"]
+    A --> V["Stream-aware readers<br/>local standing · global coverage"]
+    B --> V
+    G["Shared governance records<br/>tasks · assignments · reservations"] --> V
+    V --> O["Observe · Coordinator · Replay"]
+```
+
+This is a record-flow diagram, not an authority map or a security boundary. Distinct attachments can coexist on an E4 root;
+existing legacy roots remain single-writer until explicitly migrated. The [implementation results](research/event-store-concurrent/event-store-concurrent-001/RESULTS.md)
+include simultaneous fake providers and real OS process tests. The separate
+[installed-provider study](https://github.com/noctem-o/endophasia/pull/202) demonstrates bounded active overlap and complete
+concurrent streams, but full acceptance and the collaboration pilot remain gated. Assignment dispatch is still library-only;
+autonomous collaboration, agent messaging and automatic task redistribution are not implemented.
+
 ### Observe & compare
 
 Inspect what agents did after the fact, with every source labelled for what it is. Live Pi and Codex sessions are
 **recorded**. Saved DeepSeek Harness sessions are **cold-imported** with explicit mapping losses. Oh My Pi's saved files are
 **read in place** as metadata only. Neither of those two is a live integration. Pi trajectories are compared layer by layer
 (lifecycle, tool calls, tool results, outcome) as `EXACT`, `DIVERGED` or `UNAVAILABLE`. Studio's Compare workspace accepts
-Pi and DSH recordings.
+Pi and DSH recordings. Per-attachment stores expose independent histories and distinguish local from global verification.
+Replay selects a verified stream rather than reconstructing a global order.
+
+| Harness | Live integration | Historical inspection |
+| :--- | :--- | :--- |
+| Pi | Yes | Recorded sessions, trajectory comparison and replay |
+| Codex | Yes, Strict-only | Recorded sessions |
+| DeepSeek Harness | No | Cold import with mapping losses |
+| Oh My Pi | No | Saved-session metadata, read in place |
 
 <img src="docs/images/observe-representation-explorer-1440.png" width="100%" alt="Observe Representation Explorer showing a 2D PCA projection of a SmolLM2 residual stream with Observed, Derived, Interpreted and Unavailable badges.">
 <p><sub><strong>Observe → Representation Explorer.</strong> Offline TransformerLens <code>TransformerBridge</code> captures (<code>endo studio --representations &lt;dir&gt;</code>) with strict <code>OBSERVED</code> / <code>DERIVED</code> / <code>INTERPRETED</code> / <code>UNAVAILABLE</code> separation. These are captures made offline, not live inspection of a serving model.</sub></p>
 
 Model-provided reasoning is relayed as emitted and labelled by provenance, for example Codex's *Reasoning summary* against raw
 thinking. It is never presented as a verified trace of the model's internal computation.
+
+#### Mechanistic interpretability
+
+Two observation paths complement one another: the harness reports behaviour, while controlled inference can acquire selected
+internal activations. Neither, on its own, establishes what a model's computation means.
+
+MECH-INTERP-001 adds a bounded native GGUF acquisition tool using a [pinned llama.cpp fork](https://github.com/noctem-o/llama.cpp-endophasia).
+It records selected named tensor rows during fixed single-sequence inference on CPU or CUDA, with physical-layer, recurrent-pass
+and token/schedule coordinates. A closed manifest and binary payload are validated before import; unavailable rows are explicit.
+A selected slice converts to the existing Representation Explorer format. Studio does not start inference or inspect a serving worker.
+
+- [Acquisition and conversion](research/native-activation-capture/README.md) — opt-in research procedure with resource and tensor bounds.
+- [CPU calibration](research/native-activation-capture/CPU-RESULT.md) and [CUDA calibration](research/native-activation-capture/CUDA-RESULT.md) — real TinyStories 15M Q8_0 observations.
+- [Research design](docs/designs/mechanistic-interpretability.md) — schedule-aware comparison, provenance and limits.
+
+The fixed-schedule CUDA comparisons found bit-identical logits and public embedding witnesses, but collection affected timing
+and graph behaviour. Cross-schedule prefix witnesses did not all match. Recurrent Inkling acquisition remains unvalidated;
+this is neither general-model conformance nor live serving-time instrumentation.
 
 ### Experiment & evolve
 
@@ -245,6 +300,17 @@ Open the private loopback URL the terminal prints and pair it with the one-time 
 and may cost money. Modes, controls and every other entry point (recording from the CLI, Coordinator commands, DSH import,
 Oh My Pi, representation captures, protected experiments, demo fixtures) are in [docs/quickstart.md](docs/quickstart.md#more-ways-in) and the
 [live workbench guide](docs/develop-workbench.md).
+
+**Try a fresh concurrent store (experimental).** Initialise a new, explicitly named root without starting either harness:
+
+```sh
+endo store status --root /path/to/new-experimental-store
+endo store init --root /path/to/new-experimental-store --format per-attachment-v1
+```
+
+See [concurrent-store design](docs/designs/event-store-concurrent.md) before attaching multiple writers. Existing stores are
+not upgraded implicitly. Migration is irreversible in place and requires stopped writers, a backup and E4-aware entry points.
+Read the [migration guide](research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) first; never remove a valid sentinel.
 
 **Browse the Coordinator with no agent and no model.** `node scripts/demo-coordinator-studio-f1.mjs` builds a synthetic multi-agent
 store in a temporary directory, serves the paired workspace and prints the URL and pairing code. A sentinel endpoint stands in for a model, and the script exits non-zero if anything contacts it.
@@ -299,7 +365,7 @@ Design records: [work attempts](docs/designs/develop-work-attempts.md) · [recei
 <a id="current-state"></a>
 ## What works today
 
-This table reflects source-tree `main` at `d2024ac51` (28 November 2026). Maturity labels mean different things and
+This table reflects source-tree `main` at `e7383345` (30 November 2026). Maturity labels mean different things and
 are not interchangeable:
 
 **Implemented**: on `main` with an operator surface and deterministic tests. **Narrow**: implemented, but validated only in the
@@ -314,6 +380,7 @@ non-authoritative or opt-in. **Design only**: specification without implementati
 | | Pi Everyday grants | Narrow (one attested configuration) | `develop --mode everyday` |
 | | Live Codex App Server: offline check, terminal session, Strict-only workbench | Implemented | `codex check\|session`, `develop --harness codex` |
 | | Prepared-attempt dispatch from the workbench | Implemented on Pi; not available on Codex | Workbench `attempt <id>` |
+| | Concurrent Pi and Codex attachments in one E4 store | Implemented; full installed-provider acceptance pending | `store init`, `develop`, `store status` |
 | | Governed protected execution of a prepared attempt | Implemented (offline v2 template) | `attempt protected-run` |
 | **Coordinate** | Status projection, Mission Board, OpenClaw status plugin | Implemented | `coordinator status`, `workspace open` |
 | | Coordination intent: assignments, dependencies, candidates, worktrees, reviews | Implemented (records only) | `assign`, `dep`, `candidate`, `worktree`, `review` |
@@ -329,18 +396,20 @@ non-authoritative or opt-in. **Design only**: specification without implementati
 | | Read-only Studio: Observe, Compare, recorded Develop | Implemented | `studio` |
 | | DSH cold import with loss accounting | Implemented (pinned DSH version) | `dsh import` |
 | | Oh My Pi saved-session metadata, read in place | Implemented (OMP 18.x format 3) | `studio --omp-sessions` |
-| | Offline representation captures | Implemented (offline only) | `studio --representations` |
+| | Independent stream browsing and healthy-sibling visibility | Implemented; local and global standing separate | `studio`, stream-selected `events`, `replay` |
+| | Offline representation captures | Implemented (read-only) | `studio --representations` |
+| | Bounded native GGUF activation acquisition and conversion | Experimental; calibrated on one small checkpoint, not serving-time | [research CLI](research/native-activation-capture/README.md) |
 | **Experiment** | Model-boundary capture and cassette replay | Implemented | `proxy record\|replay`, `replay` |
 | | Controlled Pi experiments with declared conditions | Implemented | `experiment run\|report` |
 | | Bubblewrap protected experiments (`v0`–`v3`) and read-only inspector | Implemented (Linux); evaluation experimental | `experiment protected-run`, `experiment protected-report`, `studio --protected-runs` |
 | | Scratch copies, governed continuation, A/A workflow | Library and research scripts | Source-tree APIs |
 
 Evidence and limits for every row, plus the library-only surfaces, are in [docs/status.md](docs/status.md). The claim-by-claim
-reconciliation behind this table is in [docs/audits/documentation-reconciliation-2026-11.md](docs/audits/documentation-reconciliation-2026-11.md).
+reconciliation behind the 28 November baseline is in [docs/audits/documentation-reconciliation-2026-11.md](docs/audits/documentation-reconciliation-2026-11.md); the 30 November additions link to their own design and result records.
 
-**Not shipped:** Studio F2 operator actions, concurrent Pi and Codex sessions in one store (E4), live control of harnesses other
-than Pi and Codex, live serving-time activation capture, governed experiment execution from Evolve, an `endo web` command and a
-native desktop app. Studio's **Research** and **Hardware** tabs are explicit placeholders.
+**Not shipped:** Studio F2 operator actions, operator-facing assignment-linked dispatch, autonomous agent collaboration,
+live control of harnesses other than Pi and Codex, ordinary serving-time activation capture, governed experiment execution
+from Evolve, an `endo web` command and a native desktop app. Push event delivery remains deferred. Studio's **Research** and **Hardware** tabs are explicit placeholders.
 
 ### What Endophasia does not claim
 
@@ -351,7 +420,8 @@ native desktop app. Studio's **Research** and **Hardware** tabs are explicit pla
 | **Evidence / authority** | A passing check, a matching comparison, a capability descriptor or a model proposal grants no permission. |
 | **Approval / containment** | Terminal approval governs what is dispatched. It doesn't sandbox an agent's tools. |
 | **Reasoning / cognition** | Model-provided reasoning is relayed as emitted, within size bounds and with redaction marked, never as a verified trace of internal computation. |
-| **Captured / live** | Offline representation captures aren't inference-time activation inspection. |
+| **Captured / live** | Native acquisition observes selected tensors during controlled inference; imported artifacts are read-only, not a live view into an ordinary serving session. |
+| **Local / global** | A locally verified prefix need not establish complete store-wide history. Independent streams have no shared positional order; missing or conflicting evidence stays visible as uncertainty. |
 | **Mechanism / competence** | That a Coordinator mechanism works end to end doesn't show that its model output is reliable or useful. |
 | **Local / trusted** | Records are unsigned local files. Re-hashing detects records that are inconsistent with themselves. It can't detect a same-UID writer who rewrites a record and recomputes its digests. Workstation H0 remains blocked. |
 
@@ -376,14 +446,15 @@ flowchart TB
     subgraph EXE["Execution"]
         direction LR
         GATE{"Dispatch gate<br/>controlling terminal"}
-        HAR["Pi · Codex<br/>own loop, tools, provider"]
+        PI["Pi<br/>own loop, tools, provider"]
+        CX["Codex<br/>own loop, tools, provider"]
         PROT["Protected runner<br/>Bubblewrap + evaluator"]
     end
 
     subgraph DET["Deterministic environment · no model required"]
         direction LR
         TICK["S1 tick<br/>zero-token health GETs"]
-        REC[("Local records<br/>events · develop/ · automation/")]
+        REC[("Local records<br/>independent E4 streams · shared develop/ · automation/")]
         PROJ["Projections<br/>status · coordination · attention"]
     end
 
@@ -397,12 +468,14 @@ flowchart TB
     LM[("Local model endpoint")]
 
     OP ==>|"approves on the terminal"| GATE
-    GATE ==>|"approved send"| HAR
+    GATE ==>|"approved send · Pi runner"| PI
+    GATE ==>|"approved send · Codex runner"| CX
     GATE ==>|"approved run"| PROT
     OP ==>|"enables and grants"| TURN
     OP -->|"CLI: commands · intent · schedules"| REC
     WBP -->|"requests"| GATE
-    HAR -->|"recorded events"| REC
+    PI -->|"own recorded stream on E4"| REC
+    CX -->|"own recorded stream on E4"| REC
     PROT -->|"sealed run records"| REC
     TICK -->|"observations"| REC
     TICK -->|"health GET"| LM
@@ -444,8 +517,16 @@ behaviour, then tests changes under declared, independently verified conditions.
 | [Isolated acceptance & trust](research/develop-acceptance-001/README.md) | Real Pi 1.5.2 + local Ornith inside a verified sandbox scored 5/5 on a hidden evaluator; tamper and timeout fixtures failed closed | Linux host; same-UID writer remains outside reader authority |
 | [Counterfactual replay](research/counterfactual-replay/COUNTERFACTUAL-REPLAY-001.md) | Replay missed at exchange 2 on file mtimes; 4 live runs from identical first requests took 4 paths to the same answer | Distributional attribution only; no causal trace claims |
 | [Coordinator consolidation](docs/designs/coordinator-consolidation-001.md) | The advisory machinery worked end to end on real hardware, but Inkling 2 Mini published 0/6 turns under the experimental `grounded-v1` contract, even at 16,384 completion tokens with clean stops. Advisory value above deterministic rules was not demonstrated | One local model; evidence archived in open research PRs #192–#194; `grounded-v1` not promoted |
+| [E4 concurrent storage and admission](research/event-store-concurrent/event-store-concurrent-001/RESULTS.md) | 50/50 first-write admission cases; simultaneous fake Pi and Codex with separate streams; same-attachment contention refused | Arch Linux, finite tested entry-point matrix; not full installed-provider acceptance |
+| [Healthy sibling observation](https://github.com/noctem-o/endophasia/pull/203) | Pi's visible local timeline recovered from 0 to 44 positions under controlled Codex log loss, while global count stayed unavailable | Disposable copy of real experimental store; regression tests; replacement live gate pending |
+| [Native activation calibration](research/native-activation-capture/CUDA-RESULT.md) | 300 matched-schedule CUDA logit comparisons and 40 public embedding witnesses bit-identical; 6/15 cross-schedule prefix witnesses failed | TinyStories 15M Q8_0; pinned binary and schedule; no recurrent Inkling or serving-time claim |
 
-The last row is why the Coordinator is built deterministic-first. Full catalogues: [research/README.md](research/README.md),
+The Coordinator consolidation result is why the Coordinator is built deterministic-first. The
+[installed-harness acceptance study](https://github.com/noctem-o/endophasia/pull/202) remains open research: C1/C2 demonstrated
+2.030–2.546 s of bounded active overlap and complete streams; C5 passed a later no-turn reopen and orderly close.
+C3/C4 originally failed; replacement acceptance remains outstanding. The builder/reviewer pilot has not started.
+
+Full catalogues: [research/README.md](research/README.md),
 [docs/research-index.md](docs/research-index.md), [docs/thread-results-summary.md](docs/thread-results-summary.md) and [research/DATA.md](research/DATA.md).
 
 <a id="roadmap"></a>
@@ -456,7 +537,7 @@ track doesn't wait on neural cognition research succeeding.
 
 | Product | Intelligence research | Execution and platform |
 | :--- | :--- | :--- |
-| **F1** deterministic operational visibility (*implemented*) | Grounding-failure diagnostics (*contract on `main`, instrumentation under research*) | **E3/E4** structured event streaming and heterogeneous session infrastructure (*planned*) |
+| **F1** deterministic operational visibility (*implemented*) | Grounding-failure diagnostics (*contract on `main`, instrumentation under research*) | **E4** per-attachment storage and stream-aware readers (*implemented; installed acceptance under research; push deferred*) |
 | **F2** guided operator actions (*next product milestone*) | Candidate model and cognition-contract evaluation (*under research*) | **G1/G2** execution governance and workspace lifecycle safety (*planned*) |
 | | Showing advisory value beyond deterministic rules (*unproven*) | Continued trust-boundary hardening (*ongoing*) |
 | | Renewable leases, revocation-responsive abort, resource-policy remediation (*under research*) | |
@@ -464,8 +545,14 @@ track doesn't wait on neural cognition research succeeding.
 **Separately gated, not promoted:** experimental `grounded-v1` cognition, unattended extended-resource leases, hosted model pool
 M2, the 24-hour naturalistic Coordinator trial and S3 higher-authority scheduling. Each has a written entry gate.
 
-**Exploratory, not commitments:** persistent agents with richer cognition (WORK and DREAM profiles), live serving-time activation
-capture, a dedicated Research workspace, hardware and robotics workflows, deeper systems integration and a native client.
+**Next execution research:** finish installed-harness acceptance, then investigate operator-mediated heterogeneous collaboration
+with exact-candidate handoffs and independent host verification. An operator-facing E2 dispatch command is still planned.
+
+**Exploratory, not commitments:** persistent agents with richer cognition (WORK and DREAM profiles), controlled communication,
+live serving-time activation capture, a dedicated Research workspace, hardware and robotics workflows, deeper systems
+integration and a native client. The longer-term research question is how independently operating models can specialise,
+collaborate through shared evidence and improve through controlled experiments — at the model, harness and collective-system
+levels. None of those ambitions confers execution authority.
 See [docs/roadmap.md](docs/roadmap.md) and [docs/vision.md](docs/vision.md).
 
 ---
@@ -478,9 +565,9 @@ See [docs/roadmap.md](docs/roadmap.md) and [docs/vision.md](docs/vision.md).
 | Get going | [Quick start and tour](docs/quickstart.md) · [Installation](docs/install.md) · [Studio guide](docs/studio.md) · [Changelog](CHANGELOG.md) |
 | Develop | [Live workbench](docs/develop-workbench.md) · [Projects & tasks](docs/develop-tasks.md) · [Adapter contract](docs/designs/develop-adapter-contract.md) · [Codex live](docs/designs/develop-codex-live.md) · [Codex in Studio](docs/designs/develop-codex-studio.md) · [Protected attempts](docs/designs/protected-attempt-execution.md) · [Private activity](docs/private-activity.md) · [Reasoning](docs/develop-reasoning.md) · [Course](docs/develop-course.md) · [Field](docs/develop-field.md) · [Atmospheres](docs/develop-atmospheres.md) |
 | Coordinate | [Roadmap (Nov 2026)](docs/designs/coordinator-roadmap-2026-11.md) · [Status](docs/designs/coordinator-status.md) · [Mission Board](docs/designs/coordinator-board.md) · [Studio F1](docs/designs/coordinator-studio-f1-002.md) · [Runtime](docs/designs/coordinator-runtime.md) · [Assignment architecture](docs/designs/coordinator-assignment.md) · [E1](docs/designs/coordinator-assignment-implementation.md) · [E2](docs/designs/coordinator-assignment-e2-implementation.md) · [S0](docs/designs/coordinator-automation.md) · [M1](docs/designs/coordinator-model-pool-m1-implementation.md) · [S1](docs/designs/coordinator-automation-s1-implementation.md) · [S2](docs/designs/coordinator-automation-s2-implementation.md) · [Consolidation](docs/designs/coordinator-consolidation-001.md) |
-| Observe & compare | [Attachment](docs/attachment.md) · [Trajectories](docs/trajectory.md) · [Replay](docs/replay.md) · [Representation Explorer](docs/designs/observe-representation-explorer.md) · [DSH importer](docs/dsh-native-importer.md) · [OMP observer](docs/develop-omp-observer.md) · [Steering](docs/steering.md) |
+| Observe & compare | [Attachment](docs/attachment.md) · [Trajectories](docs/trajectory.md) · [Replay](docs/replay.md) · [Representation Explorer](docs/designs/observe-representation-explorer.md) · [Native GGUF capture](research/native-activation-capture/README.md) · [DSH importer](docs/dsh-native-importer.md) · [OMP observer](docs/develop-omp-observer.md) · [Steering](docs/steering.md) |
 | Experiment & evolve | [Experiments](docs/experiments.md) · [Protected experiments](docs/protected-experiments.md) · [Protected model access](docs/protected-model-access.md) · [Staged change sets](docs/designs/protected-staged-changeset.md) · [Evolve](docs/evolve.md) |
-| Architecture & internals | [Architecture](docs/architecture.md) · [Observation bridge](docs/cockpit.md) · [Frontend architecture](docs/studio-ui-architecture.md) · [Session surface](docs/develop-session-surface.md) · [Schema compatibility](docs/schema-compatibility.md) · [Upstream boundaries](docs/upstream-boundaries.md) · [Migration ledger](docs/migration-ledger.md) |
+| Architecture & internals | [Architecture](docs/architecture.md) · [Concurrent event streams](docs/designs/event-store-concurrent.md) · [Store migration](research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md) · [Observation bridge](docs/cockpit.md) · [Frontend architecture](docs/studio-ui-architecture.md) · [Session surface](docs/develop-session-surface.md) · [Schema compatibility](docs/schema-compatibility.md) · [Upstream boundaries](docs/upstream-boundaries.md) · [Migration ledger](docs/migration-ledger.md) |
 | Status & research | [Detailed status](docs/status.md) · [Roadmap](docs/roadmap.md) · [Vision](docs/vision.md) · [Studies](research/README.md) · [Research index](docs/research-index.md) · [Thread summary](docs/thread-results-summary.md) · [Reconciliation record](docs/audits/documentation-reconciliation-2026-11.md) |
 
 Neighbouring projects keep separate authorities: [Magpie](https://github.com/noctem-o/magpie) (claims, evidence and derived standing),

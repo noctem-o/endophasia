@@ -3,7 +3,7 @@
 This page holds the architecture detail behind the [README's authority map](../README.md#architecture). It has two
 diagrams with different jobs. The **evidence pipeline** shows how observations become validated records and reach a
 surface. The **Coordinator layering** shows how the deterministic operational core relates to optional advisory intelligence.
-Both describe the pinned tree (`d2024ac51`, 28 November 2026). Neither is a permission diagram: execution authority is
+These diagrams reflect the 28 November baseline (`d2024ac51`), updated for E4 and native capture through `e7383345` (30 November 2026). Neither is a permission diagram: execution authority is
 shown only in the README's authority map, and it comes from the operator alone.
 
 ## Evidence pipeline
@@ -19,13 +19,13 @@ flowchart LR
         K["Live Codex session<br/>(App Server, isolated home)"]
         D["Saved DSH session<br/>(cold import)"]
         O["Oh My Pi files<br/>(in-place metadata)"]
-        R["Activation captures<br/>(offline TransformerBridge)"]
+        R["Activation artifacts<br/>(TransformerBridge or native GGUF conversion)"]
         X["Sandboxed agent<br/>(Bubblewrap + relay)"]
         Y["Your commands<br/>(endo attempt check)"]
     end
 
     subgraph Records["Validated Local Records"]
-        S[("Evidence store")]
+        S[("Canonical event store<br/>legacy or independent E4 streams")]
         M[("DEVELOP records<br/>tasks · attempts · receipts")]
         E[("Protected run<br/>staged changeset · evaluator")]
     end
@@ -51,7 +51,7 @@ flowchart LR
     E -.->|"--protected-runs (read-only)"| V
 ```
 
-- **Recording, adapter contract & admission.** Live Pi and Codex sessions implement the harness-neutral `endo.develop-adapter.v0` operational contract and share a single-writer lock on the canonical event store. An optional recording proxy captures the HTTP model boundary for cassette replay and controlled experiments. Harness capabilities are admitted from live transport, identity and conformance evidence; changing runtime or configuration invalidates dependent evidence.
+- **Recording, adapter contract & admission.** Live Pi and Codex sessions implement the harness-neutral `endo.develop-adapter.v0` operational contract and use format-aware writer admission: legacy stores retain one writer, while E4 stores use independent per-attachment locks, logs and commitment receipts. Shared governance records remain root-wide. An optional recording proxy captures the HTTP model boundary for cassette replay and controlled experiments. Harness capabilities are admitted from live transport, identity and conformance evidence; changing runtime or configuration invalidates dependent evidence.
 - **DEVELOP records** live under `<root>/develop/`, separate from the canonical event store — atomic, locked, revisioned and re-validated on every read.
 - **The live workbench** runs inside the process owning the attached Pi or Codex child. Its paired loopback broker keeps transcripts, reasoning and pending native approval summaries memory-only, re-checks every operation against session state and active grants before dispatch, and leaves read-only `endo studio` with zero execution authority.
 - **Protected experiments** isolate untrusted coding agents inside Bubblewrap, verify the boundary from inside before execution, wait for confirmed process termination before staging changes against a controller-pinned baseline, and grade reconstructed candidates inside an independent evaluator sandbox.
@@ -71,7 +71,7 @@ flowchart TB
         T[("Tasks · attempts · receipts<br/>develop/")]
         C[("Coordination intent<br/>develop/coordination.json")]
         A[("Schedule ledger · resource observations<br/>develop/automation/")]
-        ST["Status projection<br/>endo.coordinator-status.v0"]
+        ST["Status projection<br/>legacy v0 · E4 stream-aware v1"]
         CO["Coordination projection<br/>endo.coordinator-coordination.v0"]
         AT["Attention ruleset<br/>endo.coordinator-attention-rules.v1"]
         T --> ST
@@ -112,14 +112,16 @@ flowchart TB
 
 | Location | Holds | Written by |
 | :--- | :--- | :--- |
-| `<root>/events/` | Canonical event store (Pi, Codex, DSH imports) | Harness attachments and importers, one writer at a time |
+| `<root>/events/` | Legacy canonical log and format barrier | Legacy writers, one at a time; sealed on migration |
+| `<root>/events/attachments/` | E4 independent attachment logs, local commitments and format witness | One writer per attachment |
+| `<root>/events/attachment-commitments/` | Separate committed-prefix inventory | Attachment writers, under their own locks |
 | `<root>/develop/tasks.json`, `attempts/`, `receipts/`, `observations/` | DEVELOP records | Operator CLI and paired pages |
 | `<root>/develop/attempt-routes/`, `adapter-authorizations/`, `protected-attempts/` | Write-once dispatch reservations and authorisations | Dispatch paths, after operator approval |
 | `<root>/develop/coordination.json`, `coordination-reviews/` | Coordination intent and agent-reported reviews | Operator CLI |
 | `<root>/develop/automation/` | S1 schedules, fires, leases and resource observations | `endo schedule`, `endo scheduler tick`, `endo resource` |
 | `<root>/develop/automation/advisory/` | S2 schedules, grants, turns, briefings and proposals | `endo advisory` |
 
-All of these are local, unsigned files. Anything that can write the store as the same user can change them. Readers detect
+E4 readers distinguish locally verified prefixes from store-wide completeness; no cross-stream positional order is invented. Missing commitments may prevent global claims while a healthy sibling remains browsable. See [E4 design](designs/event-store-concurrent.md) and [migration](../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md). All of these are local, unsigned files. Anything that can write the store as the same user can change them. Readers detect
 inconsistency and fail closed, but a same-UID writer who rewrites a record and recomputes its digests isn't detected, and nothing prevents it.
 
 Coordinator records: [status](designs/coordinator-status.md) · [Mission Board](designs/coordinator-board.md) · [runtime](designs/coordinator-runtime.md) · [assignment architecture](designs/coordinator-assignment.md) · [E1](designs/coordinator-assignment-implementation.md) · [E2](designs/coordinator-assignment-e2-implementation.md) · [S0](designs/coordinator-automation.md) · [M1](designs/coordinator-model-pool-m1-implementation.md) · [S1](designs/coordinator-automation-s1-implementation.md) · [S2](designs/coordinator-automation-s2-implementation.md) · [consolidation](designs/coordinator-consolidation-001.md) · [F1](designs/coordinator-studio-f1-002.md).

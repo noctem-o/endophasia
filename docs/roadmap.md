@@ -6,7 +6,7 @@ What runs today is in [status.md](status.md) and the [README](../README.md#what-
 
 ## Current direction (November 2026)
 
-*Added 28 November 2026 at `d2024ac51`.* The delivery sequence further down predates the DEVELOP workbench, the Codex
+*Added 28 November 2026 at `d2024ac51`; E4 and native capture standing updated 30 November 2026 at `e7383345`.* The delivery sequence further down predates the DEVELOP workbench, the Codex
 integration and the whole Coordinator programme. It is kept as dated history because research notes cite its item numbers.
 Current direction comes from the [November 2026 Coordinator roadmap](designs/coordinator-roadmap-2026-11.md) and
 [consolidation record](designs/coordinator-consolidation-001.md). There are three **independent** tracks, and the product track
@@ -20,9 +20,10 @@ doesn't depend on neural cognition research succeeding.
 | Intelligence research | Candidate model and cognition-contract evaluation | Under research |
 | Intelligence research | Showing advisory value beyond deterministic rules | Unproven |
 | Intelligence research | Renewable lease heartbeats, revocation-responsive abort, S1 V1-pool parity, resource-policy remediation | Under research; required before any unattended long-budget use |
-| Execution & platform | E4 per-attachment event logs, migration barrier and bounded stream-aware Studio reads | Draft; deterministic and fake-provider evidence. Push delivery deferred. |
-| Execution & platform | E3 sequential compatibility baseline and E4 concurrent Pi + Codex installed-provider acceptance | Separate live acceptance, not established by the implementation tests |
+| Execution & platform | E4 per-attachment event logs, migration barrier and bounded stream-aware Studio reads | Implemented (#199, #200, #203); deterministic and fake-provider evidence. Push delivery deferred. |
+| Execution & platform | E3 sequential compatibility baseline and E4 concurrent Pi + Codex installed-provider acceptance | Under research ([#202](https://github.com/noctem-o/endophasia/pull/202)); C1/C2 and later C5 pass reported, C3/C4 replacement acceptance pending |
 | Execution & platform | An operator dispatch command for E2 assignment-linked attempts, and a first controlled heterogeneous builder/reviewer experiment | Planned |
+| Execution & platform | Bounded native GGUF activation capture and Observe conversion | Experimental implementation (#201); TinyStories CPU/CUDA calibration, recurrent capture and serving-time acquisition not established |
 | Execution & platform | G1/G2 execution governance and workspace lifecycle safety | Planned |
 | Execution & platform | Continued trust-boundary hardening; workstation H0 | Ongoing; H0 blocked |
 

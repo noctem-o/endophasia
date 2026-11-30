@@ -135,7 +135,7 @@ endo develop --harness codex --project endo.project.<id> --model <model-id>
 | Harness | Modes | Live controls | Current boundaries |
 | :--- | :--- | :--- | :--- |
 | **Pi** (`endo develop`) | Requests **Everyday** (narrow attested sandbox only); otherwise **Strict** | `PROMPT`, `STEER`, `QUEUE`, `STOP`, prepared-attempt send (`attempt <id>`) | Terminal approval governs dispatch, not Pi's tools |
-| **Codex** (`endo develop --harness codex`) | **Strict-only** (no Everyday grants; `--mode everyday\|protected` refused) | `PROMPT`, targeted `turn/interrupt` (`STOP`), read-only pending native approval banner | Native Codex tool and file approvals are answered on the terminal: allowed once (`ALLOW ONCE`), cancelled or declined; never session-wide; over-long or unsupported requests are declined, and any requested widening of scope or permissions is withheld; no `STEER`, `QUEUE` or prepared-attempt dispatch yet; shares a single-writer event-store lock with Pi |
+| **Codex** (`endo develop --harness codex`) | **Strict-only** (no Everyday grants; `--mode everyday\|protected` refused) | `PROMPT`, targeted `turn/interrupt` (`STOP`), read-only pending native approval banner | Native Codex tool and file approvals are answered on the terminal: allowed once (`ALLOW ONCE`), cancelled or declined; never session-wide; over-long or unsupported requests are declined, and any requested widening of scope or permissions is withheld; no `STEER`, `QUEUE` or prepared-attempt dispatch yet; legacy stores share a single-writer lock; E4 permits distinct concurrent attachment writers |
 
 **Modes** ([DEVELOP-UX-002](../research/develop-ux/DEVELOP-UX-002.md)). On Pi, `endo develop` *requests* **Everyday**: one terminal authorisation grants bounded page-driven prompts, steers, queues and stops in one workspace (the control grant defaults to 30 minutes and 200 sends) — *only* while Endophasia verifies an enforced sandboxed session. Today that attested configuration is narrow: stock Pi 1.5.2 with local `Ornith-1.5-9B-Q8_0` through the governed relay, no tools, ephemeral session, read-only workspace snapshot, no credentials and no unrestricted network. Its recording relay admits one model exchange of at most 128 completion tokens, and passing `--project` skips Everyday preparation entirely. Everywhere else — and always on Codex — the workbench runs in **Strict** (each request approved on the terminal) and states why. Use `--mode strict` to ask for Strict outright, `--mode protected` to refuse to start where protection cannot be enforced, or `--confirm short` to approve non-attempt Strict requests with a four-character code shown on the terminal.
 
@@ -144,6 +144,11 @@ endo develop --harness codex --project endo.project.<id> --model <model-id>
 3. In Strict mode, approve on the controlling terminal (e.g. `APPROVE PROMPT <digest>`). **The page can ask; only the terminal approves.** When Codex emits a native tool or file approval request, the page shows an unmistakable read-only pending banner while the controlling terminal handles it fail-closed.
 4. On Pi, send a prepared attempt via `attempt <id>` on the terminal or from the **Task** view — its full brief is shown and requires its own `APPROVE ATTEMPT` phrase, at most once per attempt.
 5. Watch the conversation, folded model-provided reasoning (with explicit `Reasoning summary` vs raw-thinking provenance on Codex), **Course** gauges, live usage and Git worktree changes in **Conversation | Changes**. **Follow** starts on (bounded, paused when hidden, toggleable off), or click **Read session** for an explicit read. Stop with **Ctrl-C**.
+
+For a fresh experimental concurrent root, use `endo store init --root <new-dir> --format per-attachment-v1`.
+Inspect with `endo store status --root <dir>`. Existing legacy roots remain single-writer unless explicitly migrated;
+see [migration preconditions](../research/event-store-concurrent/event-store-concurrent-001/MIGRATION.md). Full installed-harness concurrent acceptance remains under research.
+Observe selection is read-only and does not retarget workbench control.
 
 Choose Pi's provider, model or binary with `--provider`, `--model` and `--pi`; choose Codex's model, reasoning effort, sandbox mode or binary with `--model`, `--effort`, `--sandbox` and `--executable`. Approved dispatches perform real agent work and may incur provider costs.
 
@@ -252,7 +257,7 @@ Seeds a new or empty directory with fake-Pi lifecycle fixtures and a recorded Pi
 endo studio ./recordings --representations /path/to/captures
 ```
 
-Loads validated offline TransformerLens 4.x `TransformerBridge` captures (`endo.observe-representation-capture.v0`) read-only, computes a deterministic 2D PCA slice on the server, and renders observed stats, derived coordinates, isolated interpretations and explicit `UNAVAILABLE` gaps — with zero Python, PyTorch or GPU requirement in Studio itself. See [Representation Explorer](designs/observe-representation-explorer.md).
+Loads validated offline TransformerLens 4.x `TransformerBridge` captures (`endo.observe-representation-capture.v0`) read-only, computes a deterministic 2D PCA slice on the server, and renders observed stats, derived coordinates, isolated interpretations and explicit `UNAVAILABLE` gaps — with zero Python, PyTorch or GPU requirement in Studio itself. See [Representation Explorer](designs/observe-representation-explorer.md). The opt-in [native GGUF research runner](../research/native-activation-capture/README.md) can also acquire bounded CPU/CUDA activation rows and convert a validated slice to this same format; Studio does not perform acquisition.
 
 </details>
 

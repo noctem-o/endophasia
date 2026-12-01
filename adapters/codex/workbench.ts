@@ -347,8 +347,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly #interventions = new Map<string, ActiveInterventionRecord>();
 	readonly #interventionNonces = new Map<string, { record: ActiveInterventionRecord; grant: string }>();
 	/** One entry per interrupt nonce: the act it already made, so a replay makes no second one. */
-	readonly #interruptNonces = new Map<string, { grant: string; view: Record<string, unknown> }>();
-	readonly #interruptReceipts = new Map<string, Record<string, unknown>>();
+	readonly #interruptNonces = new Map<string, { grant: string; requestId: string }>();
+	/** The run each interruption named, so a later read says which target it was about. Never the answer itself: that is read live. */
+	readonly #interruptTargets = new Map<string, string | null>();
 	#ended = false;
 	#disposed = false;
 	#closing = false;
@@ -661,7 +662,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.#promptNonces.clear();
 		this.#interventionNonces.clear();
 		this.#interruptNonces.clear();
-		this.#interruptReceipts.clear();
+		this.#interruptTargets.clear();
 		await Promise.resolve();
 	}
 
@@ -793,8 +794,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			request.method === "GET" &&
 			request.query === ""
 		) {
-			const rec = this.#interruptReceipts.get(b);
-			return rec === undefined ? refuse(404, "not-found") : reply(200, { ...rec });
+			return this.#interruptView(b);
 		}
 		if (a === "intervention" && b !== undefined && more.length === 0 && request.query === "") {
 			const body = isRecord(request.body) ? request.body : null;
@@ -947,7 +947,10 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	 * `stale-turn`, and a finished turn can never interrupt its successor. Where no session authority covers `interrupt` the page is told
 	 * `needs-terminal` and nothing is dispatched. The STOP itself is one request class with one ledger; this route is its own door to it.
 	 */
-	#requestInterrupt(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	async #requestInterrupt(
+		grant: string,
+		body: Record<string, unknown> | null,
+	): Promise<{ status: number; body: unknown }> {
 		const members = body === null ? [] : Object.keys(body).sort();
 		const nonce = body === null ? null : (body.nonce ?? null);
 		const target = body === null ? null : (body.targetTurnId ?? null);
@@ -960,8 +963,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return refuse(400, "bad-request");
 		if (typeof nonce === "string") {
 			const prior = this.#interruptNonces.get(nonce);
-			if (prior !== undefined)
-				return prior.grant === grant ? reply(200, { ...prior.view }) : refuse(409, "not-offered");
+			if (prior !== undefined) {
+				return prior.grant === grant ? this.#interruptView(prior.requestId) : refuse(409, "not-offered");
+			}
 		}
 		const open = this.controller.status().activeTurnId;
 		if (open === null)
@@ -979,23 +983,38 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			...(typeof nonce === "string" ? { nonce } : {}),
 		});
 		if (answered.status !== 200 && answered.status !== 202) return answered;
-		const view = this.#interruptViewOf(answered.body, open);
-		this.#interruptReceipts.set(String(view.requestId), view);
-		if (typeof nonce === "string") this.#interruptNonces.set(nonce, { grant, view });
-		return reply(answered.status, view);
+		const requestId =
+			isRecord(answered.body) && typeof answered.body.proposalId === "string" ? answered.body.proposalId : null;
+		if (requestId === null) return answered;
+		this.#interruptTargets.set(requestId, open);
+		if (typeof nonce === "string") this.#interruptNonces.set(nonce, { grant, requestId });
+		// The decision is taken on the controller's approval queue, in order, so it is not in the view this call already holds. Wait for
+		// it, bounded: what the page is told is the decision as it stands, never the state before one was taken.
+		const record = this.#interventions.get(requestId);
+		for (let i = 0; i < 200 && record !== undefined && record.view.state === "awaiting-approval"; i++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		return this.#interruptView(requestId);
+	}
+
+	/** One interruption, read live: the same record as the STOP it is, said in interruption's own vocabulary. */
+	#interruptView(requestId: string): { status: number; body: unknown } {
+		const record = this.#interventions.get(requestId);
+		if (record === undefined) return refuse(404, "not-found");
+		return reply(200, this.#interruptViewOf(record.view, this.#interruptTargets.get(requestId) ?? null));
 	}
 
 	/**
-	 * One interruption, said in interruption's own vocabulary: `accepted` when the runtime took the request, `confirmed-interrupted` only
-	 * after that same turn was observed to end interrupted, `refused` with the closed reason otherwise.
+	 * `accepted` when the runtime took the request, `confirmed-interrupted` only after that same turn was observed to end interrupted, and
+	 * `refused` — with the closed reason — otherwise. A request still waiting on the terminal is `refused` because that is what it is from
+	 * this page's side: the operator must act there, and nothing was dispatched.
 	 */
-	#interruptViewOf(answered: unknown, open: string | null): Record<string, unknown> {
-		const view = isRecord(answered) ? answered : {};
-		const state = view.state;
-		const ended = view.runEnded;
+	#interruptViewOf(view: unknown, open: string | null): Record<string, unknown> {
+		const v = isRecord(view) ? view : {};
+		const state = v.state;
+		const ended = v.runEnded;
 		return {
 			schemaVersion: ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0,
-			requestId: typeof view.proposalId === "string" ? view.proposalId : null,
+			requestId: typeof v.proposalId === "string" ? v.proposalId : null,
 			targetTurnId: open,
 			state:
 				ended === "aborted"
@@ -1003,9 +1022,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					: state === "refused" || state === "awaiting-approval"
 						? "refused"
 						: "accepted",
-			reason:
-				typeof view.reason === "string" ? view.reason : state === "awaiting-approval" ? "needs-terminal" : null,
-			authorizedBy: view.authorizedBy ?? null,
+			reason: typeof v.reason === "string" ? v.reason : state === "awaiting-approval" ? "needs-terminal" : null,
+			authorizedBy: v.authorizedBy ?? null,
 			runEnded: typeof ended === "string" ? ended : null,
 		};
 	}

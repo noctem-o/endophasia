@@ -370,6 +370,131 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		expect(asked).toBe(0);
 	});
 
+	it("Everyday interruption on Codex: accepted with no phrase, and confirmed only when that same turn is reported interrupted", async () => {
+		let asked = 0;
+		const { broker } = await createCodexBroker({
+			scenario: "slow-turn",
+			control: { mode: "everyday" },
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "the terminal is never asked in Everyday" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code: issued.code } }))
+				.body as { grant: string }
+		).grant;
+		const prompt = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "start a slow turn" },
+		});
+		expect(prompt.status).toBe(202);
+		await waitUntil(async () => {
+			const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined });
+			return readWorkbenchStatus(st.body)?.run === "active";
+		});
+		const status = readWorkbenchStatus(
+			(await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined })).body,
+		)!;
+		const turn = status.codex!.activeTurnId!;
+		// Nothing is running but this turn: one act, no text, no phrase, and the target compared rather than counted.
+		const idle = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: {},
+		});
+		expect(idle.status).toBe(200);
+		const first = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: { targetTurnId: turn, nonce: "nonce_interrupt_0001" },
+		});
+		expect(first.status, JSON.stringify(first.body)).toBe(200);
+		expect(first.body).toMatchObject({
+			state: "accepted",
+			targetTurnId: turn,
+			authorizedBy: "session-grant",
+			runEnded: null,
+		});
+		expect(asked).toBe(0);
+		// A run that is not this one is refused before anything is asked of the runtime.
+		const stale = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: { targetTurnId: "019a0000-0000-7000-8000-0000000000ff" },
+		});
+		expect(stale.status).toBe(409);
+		// Acceptance is not confirmation; the page reads the same act, live, until the runtime reports that turn's end.
+		const read = async (id: string) =>
+			(await broker.handle({ method: "GET", route: ["interrupt", id], query: "", grant, body: undefined }))
+				.body as Record<string, unknown>;
+		const requestId = (first.body as { requestId: string }).requestId;
+		expect(await read(requestId)).toMatchObject({ state: "accepted" });
+		await waitUntil(async () => (await read(requestId)).runEnded !== null);
+		const done = await read(requestId);
+		expect(done.state, JSON.stringify(done)).toBe("confirmed-interrupted");
+		expect(done).toMatchObject({ runEnded: "aborted", targetTurnId: turn });
+	});
+
+	it("Strict on Codex: the authority interrupts with no phrase, and every prompt still asks the terminal", async () => {
+		let asked = 0;
+		const { broker } = await createCodexBroker({
+			scenario: "slow-turn",
+			control: { mode: "strict" },
+			approver: async () => {
+				asked += 1;
+				return { approved: true, mechanism: "terminal-phrase" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		// A Strict code carries interrupt alone: sending is still this terminal's.
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code: issued.code } }))
+				.body as { grant: string }
+		).grant;
+		// Nothing is running: the honest answer, before any authority is consulted.
+		expect(
+			(await broker.handle({ method: "POST", route: ["interrupt", "request"], query: "", grant, body: {} })).body,
+		).toMatchObject({ state: "unknown", reason: "no-run" });
+
+		const prompt = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "strict prompt" },
+		});
+		expect(prompt.status).toBe(202);
+		// One terminal question for the send, as Strict has always required.
+		await waitUntil(() => asked === 1);
+		await waitUntil(async () => {
+			const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined });
+			return readWorkbenchStatus(st.body)?.run === "active";
+		});
+		const stop = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: {},
+		});
+		expect(stop.status, JSON.stringify(stop.body)).toBe(200);
+		expect(stop.body).toMatchObject({ state: "accepted", authorizedBy: "session-grant" });
+		// The interruption asked nobody; the prompt had, and the count says so.
+		expect(asked).toBe(1);
+	});
+
 	it("enforces terminal approval, nonce idempotency, streaming partial->completed transcript without duplication, and zero private text in canonical store", async () => {
 		let pendingApproval: {
 			ctx: CodexWorkbenchApprovalContextV0;

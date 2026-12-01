@@ -171,6 +171,34 @@ suite("the supervisory rail", () => {
 	});
 });
 
+suite("a narrow window", () => {
+	it("keeps the rail and the review surface usable in one column, with no sideways scrolling", async () => {
+		const { page, approval, broker } = await openPi(390, 844);
+		// One column: the rail stands above the stages, and the live attachment's row is the way into the conversation.
+		expect(await page.eval<number>("document.querySelectorAll('[data-testid=rail-item]').length")).toBe(3);
+		expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth + 1")).toBe(true);
+		await page.click("[data-testid=live-row]");
+		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
+		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor("document.querySelector('[data-testid=composer]')");
+		await page.settled();
+		await fill(page, "[data-testid=composer]", "Count to three");
+		await page.waitFor("!document.querySelector('[data-testid=send]').disabled");
+		await page.click("[data-testid=send]");
+		await approval.waitForRequest();
+		await page.waitFor("document.querySelector('[data-testid=review-item]')");
+		expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth + 1")).toBe(true);
+		// The decision is one gesture away, and its control is inside the window.
+		const inside = await page.eval<boolean>(`(() => {
+			const b = document.querySelector('[data-testid=review-discard]').getBoundingClientRect();
+			return b.left >= 0 && b.right <= innerWidth + 1 && b.width > 0;
+		})()`);
+		expect(inside).toBe(true);
+		await shot(page, "06-narrow-390x844");
+	});
+});
+
 suite("what is waiting on a person", () => {
 	it("surfaces a waiting prompt above the conversation with its action, target, scope and consequence, and withdraws it from there", async () => {
 		const { page, pair, approval, session } = await openPi();

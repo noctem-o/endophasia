@@ -1,0 +1,25 @@
+{
+  "phase": "C4-rehearsal",
+  "synthetic": true,
+  "standing": "not-passed",
+  "pin": "fee1e86aa680a98694eaf29ab1a8df5071e00dd9",
+  "operatorDisclosure": "alright! seems to have worked! I had a small issue copy pasting the wrong thing into ghostty 1 when I needed to approve the prompt, so timing may be longer than usual, but aside from that, seems okay!",
+  "approvalMs": {
+    "codexPromptTerminal": 7134, "codexStopTerminal": 5646,
+    "piProposalToApprovalUpperObserved": 20940, "piRepresentativeLatencyStanding": "unmeasured"
+  },
+  "witness": {
+    "verifiedPrefixSamples": 725, "siblingActiveToCommittedStopUpperMs": 11886.824932,
+    "twoMaximumObservedSampleGapsMs": 511.276274,
+    "firstLaterSuccessfulReadPosition": 20, "firstLaterReadSeparationLowerMs": 250.339346,
+    "nextLaterSuccessfulReadPosition": 22, "nextLaterReadSeparationLowerMs": 4304.019187,
+    "exactTargetStop": "accepted", "nativeTargetOutcome": "interrupted",
+    "piRunEndedRecorded": false, "piTerminalLifecycle": "interrupted"
+  },
+  "cleanup": { "codexPaneExit": 0, "piPaneExit": 0, "guardedCloseExit": 0 },
+  "privateEvidenceSha256": {
+    "witness": "01292e425a1d5dca4acb615475bf43fc0f23758fd33b07da9a58ae736e9cb1a9",
+    "piLog": "8a84fc0739f1f7ba90bbf4eafb4ccdbadd756f8c7d68608886aa473fa465b160",
+    "codexLog": "0ef014b06003ca45444051fbd3a526f90b28a4d7a2e5ffa281b8ee3f6d0ab801"
+  }
+}

@@ -108,11 +108,11 @@
       "id": "LA11",
       "criterion": "Stream-specific Observe selection works",
       "pass": "Select each stream explicitly; positions, labels and evidence are local, including a healthy sibling on controlled loss.",
-      "standing": "FAIL",
-      "evidence": "phase-c-completed.json",
-      "outcome": "Intact Studio selected both timelines; on a copy missing the Codex stream, Studio showed Pi's timeline as unavailable despite its complete local standing.",
-      "limitations": "Post-shutdown controlled fault only, not a failure to read either intact stream; originals untouched.",
-      "rationale": "The frozen healthy-sibling inspection requirement was not met."
+      "standing": "PASS",
+      "evidence": "phase-c3-redemonstration.json",
+      "outcome": "Patched Studio showed all 54 Pi positions with explicit local standing while the unavailable Codex timeline was isolated, with global count unavailable and all original digests unchanged.",
+      "limitations": "Controlled copy-only fault over newly captured evidence, not a live writer fault; original Studio failure is preserved.",
+      "rationale": "The patched browser satisfies the frozen healthy-sibling inspection requirement."
     },
     {
       "id": "LA12",
@@ -128,11 +128,11 @@
       "id": "LA13",
       "criterion": "Observe selection does not retarget control",
       "pass": "Show original paired control target persists after selecting the other stream; retain negative regression witness.",
-      "standing": "INCONCLUSIVE",
-      "evidence": "phase-c-completed.json",
-      "outcome": "A separate read-only Studio selected the intended closed streams and labelled selection non-retargeting.",
-      "limitations": "No paired live authority target was exercised during the browser replay.",
-      "rationale": "A read-only label and existing deterministic regressions do not prove the particular live paired interaction."
+      "standing": "PASS",
+      "evidence": "phase-c3-redemonstration.json",
+      "outcome": "A real Strict Codex workbench remained bound to codex.c3-pair while Studio read another attachment and returned to Develop. No prompt, stop or grant expansion occurred.",
+      "limitations": "Observer recorded codex.concurrent; operator reported pi.concurrent. Only the observed non-paired read is claimed. The cause of the discrepancy is unknown.",
+      "rationale": "The observed different attachment exercises the frozen non-retargeting condition; the first same-attachment attempt does not."
     },
     {
       "id": "LA14",
@@ -141,7 +141,7 @@
       "standing": "FAIL",
       "evidence": "phase-c-completed.json",
       "outcome": "No committed authorised stop request or acceptance; Pi and Codex recorded normal completion.",
-      "limitations": "Operator's recollection differs, and an unrecorded or too-late attempt cannot be adjudicated. Target and effect are unverified.",
+      "limitations": "Original target and effect remain unverified. The later synthetic rehearsal proved the exact target stop and native interruption on 725 verified samples, but the operator waived another rehearsal before the replacement live run. No live threshold changed.",
       "rationale": "Clean wrapper exits do not demonstrate delivery of a bound intervention."
     },
     {
@@ -151,7 +151,7 @@
       "standing": "NOT RUN",
       "evidence": "phase-c-completed.json",
       "outcome": "Codex continued after natural Pi completion, not after a demonstrated targeted interruption.",
-      "limitations": "No verified stop target or effect to anchor sibling progress.",
+      "limitations": "Original run has no verified stop anchor. The synthetic rehearsal had 4.304 s of later-read separation against 0.511 s required and a 11.887 s sibling-active-to-STOP bound, but failed settlement ordering. The operator accepted the risk of the unrehearsed close-after-settlement fix; the wrong paste makes representative Pi approval latency unmeasured. Neither is a live pass.",
       "rationale": "A prerequisite for this control observation was missing."
     },
     {

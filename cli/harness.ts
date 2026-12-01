@@ -30,7 +30,12 @@ import type { EndoHarnessNotificationV0 } from "../protocol/harness.ts";
 import { isWellFormedKindV0 } from "../protocol/identity.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { endoObserveProtectionV0, endoProtectionAtLeastV0 } from "../runtime/contracts/execution-protection.ts";
-import { ENDO_WORKBENCH_MODES_V0, type EndoWorkbenchModeV0 } from "../runtime/contracts/session-control.ts";
+import {
+	ENDO_INTERACTION_MODES_V0,
+	ENDO_PROTECTION_PROFILES_V0,
+	type EndoInteractionModeV0,
+	type EndoProtectionProfileV0,
+} from "../runtime/contracts/session-authority.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
 import { createEndoDurableEventStoreV0 } from "../storage/event-store.ts";
 import { endoRouteAttemptEvidenceV0, readEndoEventStoreV0 } from "../storage/event-store-read.ts";
@@ -61,6 +66,7 @@ const VALUE_FLAGS = new Set([
 	"--wait",
 	"--project",
 	"--mode",
+	"--protection",
 	"--confirm",
 ]);
 const SWITCHES = new Set(["--force", "--authorize-live-study", "--control", "--workbench"]);
@@ -295,8 +301,8 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	const parsed = parse(
 		argv,
 		everyday
-			? "usage: endo develop [<root> | --root dir] [--pi path] [--cwd dir] [--project id] [--provider p --model m] [--mode everyday|protected|strict] [--confirm phrase|short]"
-			: "usage: endo harness attach [<root> | --root dir] [--pi path] [--prompt text] [--wait ms] [--control [--workbench [--project id] [--mode m] [--confirm c]]]",
+			? "usage: endo develop [<root> | --root dir] [--pi path] [--cwd dir] [--project id] [--provider p --model m] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short]"
+			: "usage: endo harness attach [<root> | --root dir] [--pi path] [--prompt text] [--wait ms] [--control [--workbench [--project id] [--mode m] [--protection p] [--confirm c]]]",
 		true,
 	);
 	if (everyday) {
@@ -321,27 +327,48 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		throw new TypeError("--project belongs to the workbench: use it with --control --workbench");
 	if (project !== undefined && !ENDO_PROJECT_ID_PATTERN_V0.test(project))
 		throw new TypeError("--project is a project id (endo.project.…) from `endo project add` or `endo project list`");
-	// The mode is chosen HERE, on the attached process's own command line, and nowhere else (DEVELOP-UX-002 §4.1). `endo develop` asks for
-	// Everyday; the long spelling stays Strict unless told. Asking is not getting: Everyday is in effect only while an execution boundary
-	// around the agent is observed as enforced, and otherwise Strict runs and the terminal says why.
+	// The interaction mode and the protection profile are chosen HERE, on the attached process's own command line, and nowhere else
+	// (docs/designs/develop-everyday-first-001.md §4.1). `endo develop` asks for Everyday; the long spelling stays Strict unless told.
+	// They are independent: the mode decides who authorises a send, the profile decides what bounds the agent, and a launch refuses to
+	// start rather than quietly serving a weaker one than was asked for.
 	const modeFlag = parsed.flags.get("--mode");
+	const profileFlag = parsed.flags.get("--protection");
 	const confirmFlag = parsed.flags.get("--confirm");
-	if ((modeFlag !== undefined || confirmFlag !== undefined) && !parsed.switches.has("--workbench"))
-		throw new TypeError("--mode and --confirm belong to the workbench: use them with --control --workbench");
-	if (modeFlag !== undefined && !(ENDO_WORKBENCH_MODES_V0 as readonly string[]).includes(modeFlag))
-		throw new TypeError("--mode is everyday, protected or strict");
+	if (
+		(modeFlag !== undefined || profileFlag !== undefined || confirmFlag !== undefined) &&
+		!parsed.switches.has("--workbench")
+	)
+		throw new TypeError(
+			"--mode, --protection and --confirm belong to the workbench: use them with --control --workbench",
+		);
+	if (
+		modeFlag !== undefined &&
+		!(ENDO_INTERACTION_MODES_V0 as readonly string[]).includes(modeFlag) &&
+		modeFlag !== "protected"
+	)
+		throw new TypeError(
+			"--mode is everyday, strict or protected (protected is everyday with the restricted profile)",
+		);
+	if (profileFlag !== undefined && !(ENDO_PROTECTION_PROFILES_V0 as readonly string[]).includes(profileFlag))
+		throw new TypeError("--protection is none, workspace or restricted");
 	if (confirmFlag !== undefined && confirmFlag !== "phrase" && confirmFlag !== "short")
 		throw new TypeError("--confirm is phrase or short");
-	const mode = (modeFlag ?? (everyday ? "everyday" : "strict")) as EndoWorkbenchModeV0;
+	// `--mode protected` keeps its name and its guarantee: Everyday interaction under the `restricted` profile, refused before anything
+	// starts where that profile is not observed as enforced.
+	const mode = (
+		modeFlag === "protected" ? "everyday" : (modeFlag ?? (everyday ? "everyday" : "strict"))
+	) as EndoInteractionModeV0;
+	const profile = (modeFlag === "protected" ? "restricted" : (profileFlag ?? "none")) as EndoProtectionProfileV0;
 	let protection = hostExecutionProtectionV0();
 	if (parsed.switches.has("--workbench")) (await import("./workbench.ts")).requireWorkbenchTerminalV0();
-	// Protected is a promise about the AGENT. Where it cannot be kept, nothing is started: running Strict instead would hand an
-	// unrestricted agent to an operator who asked for a restricted one. (Everyday falls back to Strict: that only keeps authority here.)
-	if (mode === "protected") {
+	// A profile is a promise about the AGENT. Where it cannot be kept, nothing is started: running with a weaker profile would hand an
+	// unrestricted agent to an operator who asked for a restricted one. Authority is a different matter (Everyday needs no boundary).
+	if (profile !== "none") {
 		const seen = endoObserveProtectionV0(protection);
-		if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, "restricted"))
+		const need = profile === "restricted" ? "restricted" : "workspace";
+		if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need))
 			throw new TypeError(
-				`Protected mode cannot be enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --mode strict (every request approved in this terminal; the agent is not restricted) if that is acceptable.`,
+				`--protection ${profile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
 			);
 	}
 	// LIVE-PROCESS-CONTAINMENT-001: Pi, and whatever it starts, runs in a scope of its own where the host can give one.
@@ -376,9 +403,19 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 			throw error;
 		}
 		if (isolated !== null) protection = isolated.protection(() => session.piSessionId);
+		// An isolated launch establishes its own boundary: the profile it was asked for is observed there, after the fact, and reported.
+		if (isolated !== null && profile !== "none") {
+			const seen = endoObserveProtectionV0(protection);
+			const need = profile === "restricted" ? "restricted" : "workspace";
+			if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need))
+				throw new TypeError(
+					`--protection ${profile} was not observed as enforced in this launch, so it was closed. ${seen.limitations.join(" ")}`,
+				);
+		}
 		if (parsed.switches.has("--control"))
 			return await attachWithControl(parsed, identified.change, checked.state, session, {
 				mode,
+				profile,
 				protection,
 				...(isolated === null ? {} : { isolatedWorkspace: isolated.root }),
 				...(confirmFlag === undefined ? {} : { confirm: confirmFlag as "phrase" | "short" }),
@@ -419,7 +456,8 @@ async function attachWithControl(
 	state: unknown,
 	session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>,
 	control: {
-		mode: EndoWorkbenchModeV0;
+		mode: EndoInteractionModeV0;
+		profile: EndoProtectionProfileV0;
 		protection: ReturnType<typeof hostExecutionProtectionV0>;
 		isolatedWorkspace?: string;
 		confirm?: "phrase" | "short";
@@ -439,6 +477,7 @@ async function attachWithControl(
 				...(control.isolatedWorkspace === undefined ? {} : { isolated: true }),
 				...(parsed.flags.has("--project") ? { projectId: parsed.flags.get("--project") as string } : {}),
 				mode: control.mode,
+				...(control.profile === "none" ? {} : { profile: control.profile }),
 				protection: control.protection,
 				...(control.confirm === undefined ? {} : { confirm: control.confirm }),
 			});

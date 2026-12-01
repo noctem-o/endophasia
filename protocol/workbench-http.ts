@@ -17,9 +17,26 @@ export interface EndoCockpitWorkbenchRequestV0 {
 	query: string;
 	/** The value of the single `x-endo-grant` header, or null. */
 	grant: string | null;
+	/**
+	 * The value of the single session-retention cookie the browser sent, or null. It is how the same browser re-attaches to a standing
+	 * session authority after a reload, without a new terminal act (docs/designs/develop-everyday-first-001.md §4.3). Never a token a page
+	 * can read: the server forwards the cookie and the handler compares it, and nothing else about the cookie is used.
+	 */
+	retention?: string | null;
 	/** The parsed JSON body of a POST, or null for a GET. */
 	body: unknown;
 }
+
+export interface EndoCockpitWorkbenchReplyV0 {
+	status: number;
+	body: unknown;
+	/**
+	 * A session-retention value the server should set with THIS answer, or absent. The server owns the cookie's attributes: `HttpOnly`,
+	 * `SameSite=Strict`, `Path=/<capability>/`, and no `Max-Age` (it dies with the browser session).
+	 */
+	retention?: string;
+}
+
 export interface EndoCockpitWorkbenchV0 {
-	handle(request: EndoCockpitWorkbenchRequestV0): Promise<{ status: number; body: unknown }>;
+	handle(request: EndoCockpitWorkbenchRequestV0): Promise<EndoCockpitWorkbenchReplyV0>;
 }

@@ -158,7 +158,7 @@ it
 			broker = authority;
 			const revoked = session.exited().then(() => authority.endSession());
 			const code = authority.issuePairingCode({ control: true });
-			expect(code.control).not.toBeNull();
+			expect(code.authority).not.toBeNull();
 			const answer = await authority.handle({
 				method: "POST",
 				route: ["pair"],
@@ -168,7 +168,7 @@ it
 			});
 			expect(answer.status).toBe(200);
 			const token = (answer.body as { grant: string }).grant;
-			expect(authority.sessionControl().grant).not.toBeNull();
+			expect(authority.sessionControl().current).not.toBeNull();
 			if (piPid === undefined) throw new Error("no owned Pi process");
 			const start = processStartTimeV0(piPid);
 			expect(start).not.toBeNull();
@@ -191,7 +191,7 @@ it
 				}
 			}
 			expect(ended).toEqual(["protection-lost"]);
-			expect(authority.sessionControl().grant).toBeNull();
+			expect(authority.sessionControl().current).toBeNull();
 			const proposed = await authority.handle({
 				method: "POST",
 				route: ["prompt", "propose"],

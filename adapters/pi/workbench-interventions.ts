@@ -49,13 +49,13 @@ import type {
 	EndoInterventionRefusalReasonV0,
 } from "../../protocol/intervention.ts";
 import { endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
-import { endoWorkbenchTerminalCommandInV0 } from "../../protocol/workbench.ts";
+import { type EndoWorkbenchAuthorizedByV0, endoWorkbenchTerminalCommandInV0 } from "../../protocol/workbench.ts";
 import {
 	type EndoConsumptionSliceLimitsV0,
 	localOperatorAuthorityV0,
-	sessionGrantAuthorityV0,
+	sessionAuthorityV0,
 } from "../../runtime/contracts/intervention.ts";
-import type { EndoSessionControlOperationV0 } from "../../runtime/contracts/session-control.ts";
+import type { EndoSessionAuthorityOperationV0 } from "../../runtime/contracts/session-authority.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import type { PiConsumptionStepV0, PiInterventionApplyResultV0 } from "./intervention.ts";
 import type { WorkbenchApproverV0, WorkbenchSessionV0 } from "./workbench.ts";
@@ -144,7 +144,7 @@ export interface WorkbenchInterventionViewV0 {
 	/** Whether it was authorised to be sent. */
 	approved: boolean;
 	/** HOW, when it was: `terminal` (the operator typed for this request) or `session-grant` (a session-control grant covered it; nobody typed). */
-	authorizedBy: "terminal" | "session-grant" | null;
+	authorizedBy: EndoWorkbenchAuthorizedByV0;
 	reason: WorkbenchInterventionReasonV0 | null;
 	/** The runtime's disposition, when it accepted (STOP has none). Acceptance is not consumption and not an effect. */
 	disposition: string | null;
@@ -199,8 +199,8 @@ export interface InterventionHostV0 {
 	 * the terminal.
 	 */
 	sessionControl?: {
-		covers(grant: string | null, operation: EndoSessionControlOperationV0): boolean;
-		authorize(grant: string | null, operation: EndoSessionControlOperationV0): { grantId: string } | null;
+		covers(grant: string | null, operation: EndoSessionAuthorityOperationV0): boolean;
+		authorize(grant: string | null, operation: EndoSessionAuthorityOperationV0): { authorityId: string } | null;
 	};
 	/** The broker has ended, been disposed or is closing: nothing more is taken or sent. */
 	closed(): boolean;
@@ -219,6 +219,9 @@ export interface InterventionHostV0 {
 /** The reason a superseded request's question is aborted with, so the terminal can say why it was cancelled. */
 export const SUPERSEDED = "superseded-by-stop";
 const OPERATIONS: readonly EndoInterventionOperationV0[] = ["steer", "queue", "stop"];
+/** An intervention's operation as an authority operation: `stop` has been `interrupt` since DEVELOP-EVERYDAY-FIRST-001. */
+const asAuthorityOperation = (operation: EndoInterventionOperationV0): EndoSessionAuthorityOperationV0 =>
+	operation === "stop" ? "interrupt" : operation;
 const KEEP = 40;
 const OPEN: readonly WorkbenchInterventionStateV0[] = ["awaiting-approval", "dispatching", "sent"];
 /** A replay nonce: URL-safe, chosen by the page for one act of the operator. It carries no authority. */
@@ -355,7 +358,8 @@ export class WorkbenchInterventionsV0 {
 		operation: EndoInterventionOperationV0,
 		holder: string | null = null,
 	): { offered: boolean; reason: string | null } {
-		const covered = holder !== null && this.#h.sessionControl?.covers(holder, operation) === true;
+		const covered =
+			holder !== null && this.#h.sessionControl?.covers(holder, asAuthorityOperation(operation)) === true;
 		const no = (reason: string) => ({ offered: false, reason });
 		const session = this.#h.session;
 		if (this.#closing || this.#h.closed()) return no("The session is closing or has ended.");
@@ -405,6 +409,16 @@ export class WorkbenchInterventionsV0 {
 		if (c.view.state === "dispatching" && this.#h.desk.requestOf(c.view.proposalId) !== null)
 			return { ...c.view, state: "sent" };
 		return c.view;
+	}
+
+	/**
+	 * The identity of the run an interrupt would target, from this desk's own count of them: null when no run is open. It names a run, not a
+	 * position in the transcript, so a page that names it back is compared with the run that is open now.
+	 */
+	interruptTarget(): string | null {
+		// The session's own name for the run that is going, not a count of them: a page that names it back is compared with the run
+		// that is open now, so the run that replaced it can never be stopped by a request meant for the one before.
+		return this.#h.session.runStartId;
 	}
 
 	views(): WorkbenchInterventionViewV0[] {
@@ -685,7 +699,8 @@ export class WorkbenchInterventionsV0 {
 		// Never for a message that is one of the terminal's own commands: it would reach Pi as chat and do nothing it names, so the terminal
 		// is asked and says so.
 		const asCommand = c.message !== null && endoWorkbenchTerminalCommandInV0(c.message) !== null;
-		const covered = askable && !asCommand ? (this.#h.sessionControl?.authorize(c.grant, op) ?? null) : null;
+		const covered =
+			askable && !asCommand ? (this.#h.sessionControl?.authorize(c.grant, asAuthorityOperation(op)) ?? null) : null;
 		if (covered !== null) answer = "allow";
 		try {
 			if (askable && covered === null)
@@ -734,7 +749,7 @@ export class WorkbenchInterventionsV0 {
 			authorization = desk.authorize(
 				id,
 				covered !== null
-					? sessionGrantAuthorityV0(c.proposal.proposalDigest, covered.grantId)
+					? sessionAuthorityV0(c.proposal.proposalDigest, covered.authorityId)
 					: localOperatorAuthorityV0(
 							answer === "deny" ? null : c.proposal.proposalDigest,
 							answer === "allow-code" ? "terminal-code" : "terminal-phrase",

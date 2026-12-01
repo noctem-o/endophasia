@@ -3,7 +3,7 @@
  *
  * Implements `EndoDevelopLiveAdapterV0` (`runtime/contracts/develop-adapter.ts`) for the real installed Codex CLI
  * (`codex app-server --listen stdio://`), preserving Codex's native thread/turn/item/approval semantics:
- * - `source: "codex-live"`, `harness.family: "codex"`, `synthetic: false`, `everydayGrantEligible: false`.
+ * - `source: "codex-live"`, `harness.family: "codex"`, `synthetic: false`, an Everyday authority profile on `codex-live-controller`.
  * - Single explicitly owned fresh thread created via `thread/start` (never silently adopting external desktop/CLI threads).
  * - Verifies effective `ThreadStartResponse` policy (`approvalPolicy !== "never"`, `approvalsReviewer === "user"`,
  *   `sandbox.type !== "dangerFullAccess"`) and fails closed on permissive inheritance.
@@ -797,7 +797,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			},
 			synthetic: false,
 			controlPath: CODEX_LIVE_CONTROL_PATH_V0,
-			everydayGrantEligible: false,
+			everydayAuthority: { controlPath: CODEX_LIVE_CONTROL_PATH_V0, source: "codex-live" },
 			runtimeFingerprint: endoDevelopFingerprintRefV0(this.#fingerprint),
 			session,
 			ownership:
@@ -999,6 +999,10 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							instanceId: dispatchedInstance,
 							threadId,
 							authorizationId: authority.authorizationId,
+							// Recorded as what it was: a typed confirmation for this request, or a standing session authority that covered
+							// it (docs/designs/develop-everyday-first-001.md §7). The two are never conflated.
+							authorityBasis: authority.mechanism,
+							...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
 						},
 						"authority-decision",
 					);
@@ -1052,6 +1056,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							threadId,
 							expectedTurnId,
 							authorizationId: authority.authorizationId,
+							authorityBasis: authority.mechanism,
+							...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
 						},
 						"authority-decision",
 						expectedTurnId,
@@ -1087,6 +1093,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							threadId,
 							turnId: targetTurnId,
 							authorizationId: authority.authorizationId,
+							authorityBasis: authority.mechanism,
+							...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
 						},
 						"authority-decision",
 						targetTurnId,

@@ -19,7 +19,11 @@
 // It imports no harness adapter (tests/endo-workspace-host.test.ts checks the static import closure of `endo workspace open`).
 
 import { randomBytes } from "node:crypto";
-import type { EndoCockpitWorkbenchRequestV0, EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import type {
+	EndoCockpitWorkbenchReplyV0,
+	EndoCockpitWorkbenchRequestV0,
+	EndoCockpitWorkbenchV0,
+} from "../protocol/workbench-http.ts";
 import { ENDO_WORKSPACE_HOST_STATUS_SCHEMA_V0, type EndoWorkspaceHostStatusV0 } from "../protocol/workspace-host.ts";
 import type { DevelopLaunchHostV0, DevelopLaunchWorkspaceV0 } from "../runtime/contracts/develop-workspace.ts";
 import { EndoPairingV0 } from "../runtime/contracts/workbench-pairing.ts";
@@ -106,7 +110,7 @@ export class EndoWorkspaceHostV0 implements EndoCockpitWorkbenchV0 {
 	async handle(
 		request: EndoCockpitWorkbenchRequestV0,
 		coordinator?: { root: string; observe: EndoCoordinatorHeadV0 },
-	): Promise<{ status: number; body: unknown }> {
+	): Promise<EndoCockpitWorkbenchReplyV0> {
 		const [a, b, c] = request.route;
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")
 			return { status: 200, body: this.#status() };

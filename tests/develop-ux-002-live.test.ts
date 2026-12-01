@@ -110,7 +110,13 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		const runsEnded = () =>
 			broker.transcript.view(0).items.filter((item) => item.kind === "run" && item.state === "ended").length;
 		const issued = broker.issuePairingCode({ control: true });
-		expect(issued.control).toMatchObject({ workspaceRoot: cwd, operations: ["prompt", "steer", "queue", "stop"] });
+		expect(issued.authority).toMatchObject({
+			workspaceRoot: cwd,
+			operations: ["prompt", "steer", "queue", "interrupt"],
+			basis: "trusted-local-operator",
+			lifetimeMs: null,
+			maxSends: null,
+		});
 		const grant = (await call("POST", "pair", { code: issued.code })).body.grant as string;
 
 		for (let i = 0; i < 10; i++) {
@@ -158,7 +164,10 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 			authorizedBy: "session-grant",
 		});
 		expect(asked).toEqual([]);
-		expect((await call("GET", "status", null, grant)).body.sessionControl.sendsLeft).toBe(200 - 13);
+		// No configured budget: nothing is counted down, and the authority says so.
+		const authority = (await call("GET", "authority", null, grant)).body;
+		expect(authority.authority).toMatchObject({ state: "active", holder: true, sendsLeft: null, endsAtMs: null });
+		expect(authority.authority.basis).toBe("trusted-local-operator");
 
 		await desk.finish({ final: true });
 		await broker.dispose();
@@ -182,7 +191,11 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		const authorized = of("workbench.prompt-authorized");
 		expect(authorized).toHaveLength(11);
 		for (const a of authorized)
-			expect(a.payload).toMatchObject({ decision: "allow", confirmation: "session-grant", sessionGrant: grantId });
+			expect(a.payload).toMatchObject({
+				decision: "allow",
+				confirmation: "session-authority",
+				sessionAuthority: grantId,
+			});
 		expect(of("workbench.prompt-dispatched")).toHaveLength(11);
 		expect(of("workbench.prompt-accepted")).toHaveLength(11);
 		// Each step is its own event, in order, for every prompt.
@@ -192,11 +205,11 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 			of("intervention.authorization").map((e) => [
 				e.payload.decision,
 				e.payload.authority.confirmation,
-				e.payload.authority.sessionGrant,
+				e.payload.authority.sessionAuthority,
 			]),
 		).toEqual([
-			["allow", "session-grant", grantId],
-			["allow", "session-grant", grantId],
+			["allow", "session-authority", grantId],
+			["allow", "session-authority", grantId],
 		]);
 		const ended = of("workbench.session-control-ended");
 		expect(ended).toHaveLength(1);

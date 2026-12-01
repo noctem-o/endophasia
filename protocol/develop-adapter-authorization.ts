@@ -12,7 +12,11 @@
 // - `accepted` records ONLY runtime acknowledgement (`consequenceObserved: false`), never completion or verification.
 // - Protocol imports only protocol.
 
-import { ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0, type EndoAdapterAuthorityMechanismV0 } from "./develop-adapter.ts";
+import {
+	ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0,
+	ENDO_GOVERNED_CONTROL_PATHS_V0,
+	type EndoAdapterAuthorityMechanismV0,
+} from "./develop-adapter.ts";
 import { ENDO_ATTEMPT_ID_PATTERN_V0 } from "./develop-attempts.ts";
 import {
 	ENDO_ASSIGNMENT_ID_PATTERN_V0,
@@ -194,13 +198,16 @@ export function validateEndoDevelopAdapterAuthorizationV0(value: unknown): EndoD
 
 	const mechanism = oneOf(r.mechanism, ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0, "mechanism");
 	const sessionGrantId = nullableMatch(r.sessionGrantId, SAFE_TOKEN, "sessionGrantId");
-	if (mechanism === "session-grant") {
-		// Codex remains Strict-only; Pi Everyday eligibility must not broaden.
-		if (harnessFamily !== "pi" || source !== "pi-live" || controlPath !== "pi-workbench-broker")
-			bad("session-grant is restricted to pi-live on pi-workbench-broker");
-		if (sessionGrantId === null) bad("session-grant requires sessionGrantId");
+	if (mechanism === "session-authority" || mechanism === "session-grant") {
+		// A standing authority names the harness it belongs to; it never broadens from one integration to another.
+		const owner = Object.hasOwn(ENDO_GOVERNED_CONTROL_PATHS_V0, controlPath)
+			? ENDO_GOVERNED_CONTROL_PATHS_V0[controlPath]
+			: undefined;
+		if (owner === undefined || owner.source !== source || owner.family !== harnessFamily)
+			bad("a session authority is restricted to the governed control path of its own harness and source");
+		if (sessionGrantId === null) bad("a session authority mechanism requires sessionGrantId");
 	} else if (sessionGrantId !== null) {
-		bad("non-grant mechanism must not carry sessionGrantId");
+		bad("a per-action mechanism must not carry a session authority id");
 	}
 
 	if (r.approvedBy !== "operator") bad("approvedBy must be operator");

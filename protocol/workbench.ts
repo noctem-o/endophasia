@@ -15,15 +15,17 @@
 // The prompt text is NEVER in a record: only its keyed digest and byte length. Authorisation is recorded as what it was
 // (`confirmation`): `terminal`, the local operator typing the phrase that carries the proposal's digest on the controlling terminal of the
 // attached process; `terminal-code`, the operator typing there the short code the terminal showed for that one question (opt-in,
-// `--confirm short`); or `session-grant`, a bounded session-control grant (runtime/contracts/session-control.ts) that the operator
-// authorised once on the terminal and that the record names (`sessionGrant`). A send nobody typed for is never recorded as `terminal`.
-// The browser can request; it can never authorise. None of these is proof of identity. Completion is not recorded here: it is what the
-// session's own lifecycle events show afterwards.
+// `--confirm short`); or `session-authority`, a standing session authority (runtime/contracts/session-authority.ts) that the operator
+// established once on the terminal and that the record names (`sessionAuthority`). `session-grant` is the historical spelling of the
+// same thing, still written by nothing and still read by everything: a store written before DEVELOP-EVERYDAY-FIRST-001 keeps its
+// meaning. A send nobody typed for is never recorded as `terminal`. The browser can request; it can never authorise. None of these is
+// proof of identity. Completion is not recorded here: it is what the session's own lifecycle events show afterwards.
 //
-// The grant itself has two records, in the same store (DEVELOP-UX-002 §4.4):
+// The authority itself has two records, in the same store (DEVELOP-UX-002 §4.4, kept under their historical kind names so that older
+// stores reduce and replay unchanged):
 //
-// | workbench.session-control-granted | authority-decision | a grant: its scope, expiry, budget, and the execution boundary observed  |
-// | workbench.session-control-ended   | policy-conclusion  | that grant ended, with a closed reason and the number of sends it covered |
+// | workbench.session-control-granted | authority-decision | an authority: its scope, basis, protection observed, and any budget |
+// | workbench.session-control-ended   | policy-conclusion  | it ended, with a closed reason and the number of sends it covered |
 //
 // The workspace root is recorded as a keyed digest, never as a path. No token, pairing code or credential is ever in a record.
 
@@ -31,25 +33,49 @@ import { isEndoIdentifierV0 } from "./identity.ts";
 import { isPlainJsonObjectV0, type JsonValueV0 } from "./primitives.ts";
 import { isEndoRunnerAuthorityV0 } from "./runner-authority.ts";
 
-const SESSION_GRANT_ID = /^endo\.evidence\.workbench-session-grant-[0-9a-f]{32}$/;
-/** How a prompt's authorisation was confirmed. */
-export const ENDO_WORKBENCH_CONFIRMATIONS_V0 = ["terminal", "terminal-code", "session-grant"] as const;
+const SESSION_GRANT_ID = /^endo\.evidence\.workbench-session-(?:grant|authority)-[0-9a-f]{32}$/;
+/**
+ * How a prompt's authorisation was confirmed. `session-authority` is the Everyday basis (DEVELOP-EVERYDAY-FIRST-001); `session-grant`
+ * is the same basis under its earlier name and is still read, so an older store keeps its meaning.
+ */
+export const ENDO_WORKBENCH_CONFIRMATIONS_V0 = [
+	"terminal",
+	"terminal-code",
+	"session-grant",
+	"session-authority",
+] as const;
 export type EndoWorkbenchConfirmationV0 = (typeof ENDO_WORKBENCH_CONFIRMATIONS_V0)[number];
-/** Why a session-control grant ended (runtime/contracts/session-control.ts holds the same list; a test keeps them equal). */
+/** Why a session authority ended (runtime/contracts/session-authority.ts holds the same list; a test keeps them equal). */
 export const ENDO_WORKBENCH_GRANT_END_REASONS_V0 = [
-	"expired",
-	"budget-spent",
 	"revoked-on-terminal",
 	"revoked-by-page",
 	"re-paired",
 	"session-changed",
 	"runner-changed",
 	"workspace-changed",
+	"policy-changed",
 	"protection-lost",
+	"budget-spent",
+	"expired",
 	"closing",
 ] as const;
 
+/**
+ * How a request was authorised, as the page is told it: `terminal` (the operator typed for this request) or `session-grant` (a standing
+ * session authority covered it and nobody typed). `session-grant` is the page's own word for "authorised by session control"; the RECORD of
+ * the same act says `confirmation: "session-authority"` with the authority's id, which is the precise form. The wire name is kept because
+ * the page's gate reads it exactly, and renaming it would be a Studio change, not a runtime fact.
+ */
+export type EndoWorkbenchAuthorizedByV0 = "terminal" | "session-grant" | null;
+
 export const ENDO_WORKBENCH_SCHEMA_V0 = "endo.workbench.v0";
+
+/**
+ * `GET authority` (DEVELOP-EVERYDAY-FIRST-001): the interaction mode in force, the protection observed, and the standing session
+ * authority. Its own answer rather than a member of `status`, because the page's status reader is an exact-shape gate: a new member
+ * there would make every older page read no status at all.
+ */
+export const ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0 = "endo.workbench-authority.v0";
 
 /** The workbench terminal's own commands that take no argument (DEVELOP-UX-002 adds `control` and `revoke`). */
 export const ENDO_WORKBENCH_BARE_COMMANDS_V0 = ["pair", "control", "revoke"] as const;
@@ -170,15 +196,16 @@ export function endoWorkbenchPayloadProblemV0(kind: string, payload: JsonValueV0
 				: "proposedAt must be a date";
 		case "workbench.prompt-authorized":
 			if (!(ENDO_WORKBENCH_CONFIRMATIONS_V0 as readonly unknown[]).includes(p.confirmation))
-				return "confirmation must be terminal, terminal-code or session-grant";
-			// A grant-authorised send names its grant and is always an allow (a grant never denies: a request it does not cover goes to the
-			// terminal); a terminal confirmation names none.
-			if (p.confirmation === "session-grant") {
-				if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", "sessionGrant", ...runner))
+				return "confirmation must be terminal, terminal-code, session-grant or session-authority";
+			// An authority-authorised send names its authority and is always an allow (an authority never denies: a request it does not
+			// cover goes to the terminal); a terminal confirmation names none.
+			if (p.confirmation === "session-grant" || p.confirmation === "session-authority") {
+				const named = p.confirmation === "session-grant" ? "sessionGrant" : "sessionAuthority";
+				if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", named, ...runner))
 					return "unexpected members";
-				if (typeof p.sessionGrant !== "string" || !SESSION_GRANT_ID.test(p.sessionGrant))
-					return "sessionGrant must name a session-control grant";
-				if (p.decision !== "allow") return "a session grant only allows";
+				if (typeof p[named] !== "string" || !SESSION_GRANT_ID.test(p[named] as string))
+					return `${named} must name a session authority`;
+				if (p.decision !== "allow") return "a session authority only allows";
 			} else if (!keys("decision", "confirmation", "proposalDigest", "decidedAt", ...runner))
 				return "unexpected members";
 			if (p.decision !== "allow" && p.decision !== "deny") return "decision must be allow or deny";
@@ -204,14 +231,14 @@ export function endoWorkbenchPayloadProblemV0(kind: string, payload: JsonValueV0
 }
 
 const isDate = (value: unknown): boolean => typeof value === "string" && !Number.isNaN(Date.parse(value));
-const OPERATIONS = ["prompt", "steer", "queue", "stop"];
+const OPERATIONS = ["prompt", "steer", "queue", "interrupt", "stop"];
 
-/** The two records of a session-control grant. Closed: no member can carry a path, a token or free text. */
+/** The two records of a session authority. Closed: no member can carry a path, a token or free text. */
 function sessionControlProblem(kind: string, p: Record<string, unknown>): string | null {
 	const keys = (...names: string[]) =>
 		Object.keys(p).sort().join() === ["grantId", "schemaVersion", ...names].sort().join();
 	if (typeof p.grantId !== "string" || !SESSION_GRANT_ID.test(p.grantId))
-		return "grantId must be endo.evidence.workbench-session-grant-<32 hex>";
+		return "grantId must be endo.evidence.workbench-session-grant-<32 hex> or -session-authority-<32 hex>";
 	if (kind === "workbench.session-control-ended") {
 		if (!keys("reason", "endedAt", "sends")) return "unexpected members";
 		if (!(ENDO_WORKBENCH_GRANT_END_REASONS_V0 as readonly unknown[]).includes(p.reason)) return "unknown end reason";
@@ -220,6 +247,9 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 	}
 	const runner = "runner" in p ? ["runner"] : [];
 	if (runner.length && !isEndoRunnerAuthorityV0(p.runner)) return "invalid runner binding";
+	// `basis` is written by DEVELOP-EVERYDAY-FIRST-001 onward; an older record has no basis and means the same thing.
+	const basis = "basis" in p ? ["basis"] : [];
+	if (basis.length && p.basis !== "trusted-local-operator") return "basis must be trusted-local-operator";
 	if (
 		!keys(
 			"session",
@@ -234,6 +264,7 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 			"expiresAt",
 			"maxSends",
 			...runner,
+			...basis,
 		)
 	)
 		return "unexpected members";
@@ -242,7 +273,7 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 	if (typeof p.attachment !== "string" || p.attachment.length < 1 || p.attachment.length > 256)
 		return "attachment is required";
 	if (typeof p.launchId !== "string" || !/^[0-9a-f]{16}$/.test(p.launchId)) return "launchId must be 16 hex";
-	if (p.mode !== "everyday" && p.mode !== "protected") return "mode must be everyday or protected";
+	if (p.mode !== "everyday" && p.mode !== "strict" && p.mode !== "protected") return "mode must be everyday or strict";
 	if (
 		!Array.isArray(p.operations) ||
 		p.operations.length < 1 ||
@@ -250,7 +281,7 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 		new Set(p.operations).size !== p.operations.length ||
 		!p.operations.every((op) => OPERATIONS.includes(op as string))
 	)
-		return "operations must be distinct members of prompt, steer, queue, stop";
+		return "operations must be distinct members of prompt, steer, queue, interrupt (or the historical stop)";
 	const w = p.workspace as Record<string, unknown> | null;
 	if (
 		typeof w !== "object" ||
@@ -263,23 +294,29 @@ function sessionControlProblem(kind: string, p: Record<string, unknown>): string
 		!HEX64.test(w.value)
 	)
 		return "workspace must be a keyed digest";
+	// The protection observed when the authority was issued: an enforced level names its mechanism; `none` names none. Reporting a level
+	// without a mechanism (or the other way round) would let a record imply containment it did not observe.
 	const g = p.protection as Record<string, unknown> | null;
 	if (
 		typeof g !== "object" ||
 		g === null ||
 		!isPlainJsonObjectV0(g as JsonValueV0) ||
 		Object.keys(g).sort().join() !== "level,mechanism" ||
-		(g.level !== "workspace" && g.level !== "restricted") ||
-		typeof g.mechanism !== "string" ||
-		!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(g.mechanism)
+		(g.level !== "none" && g.level !== "workspace" && g.level !== "restricted") ||
+		(g.level === "none"
+			? g.mechanism !== null
+			: typeof g.mechanism !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(g.mechanism))
 	)
-		return "protection must name an enforced level and its mechanism";
+		return "protection must name an observed level and, unless it is none, its mechanism";
 	if (p.confirmation !== "terminal-pairing-code") return "confirmation must be terminal-pairing-code";
-	if (typeof p.maxSends !== "number" || !Number.isSafeInteger(p.maxSends) || p.maxSends < 1)
-		return "maxSends must be a positive count";
-	if (!isDate(p.issuedAt) || !isDate(p.expiresAt)) return "issuedAt and expiresAt must be dates";
+	// A budget is opt-in and each half is independent: `null` is the ordinary case and means no ceiling of that kind.
+	if (!isDate(p.issuedAt)) return "issuedAt must be a date";
+	if (p.maxSends !== null && (typeof p.maxSends !== "number" || !Number.isSafeInteger(p.maxSends) || p.maxSends < 1))
+		return "maxSends must be a positive count, or null for no budget";
+	if (p.expiresAt === null) return null;
+	if (!isDate(p.expiresAt)) return "expiresAt must be a date or null";
 	return Date.parse(p.expiresAt as string) > Date.parse(p.issuedAt as string) &&
 		Date.parse(p.expiresAt as string) - Date.parse(p.issuedAt as string) <= 60 * 60_000
 		? null
-		: "a grant lives at most one hour";
+		: "a configured budget lives at most one hour";
 }

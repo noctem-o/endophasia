@@ -1,0 +1,412 @@
+// What one Studio window holds: the live attachment behind this server, the recordings its store offers, and — for each — what
+// this page can honestly say about it. Pure: no DOM, no network, no clock. Every word here is derived from a field the broker or
+// the store reported, and nothing is inferred: a broker that cannot be reached is uncertain, never ended; a closed recording is
+// closed, never stale.
+//
+// The distinction this file exists to keep: the attachment the operator is READING and the attachment their CONTROLS act on are
+// two different things, and both are always named. Selecting a recording changes what is read; it never moves a control.
+import { harnessDisplayName, type WorkbenchState } from "./workbench.ts";
+import type { ExecutionProtection, WorkbenchMode, WorkbenchStatus } from "./workbench-wire.ts";
+
+/**
+ * What a recording's standing has to say, named here so this model reads the fields it needs and nothing else. It is the shape
+ * `CockpitStream` already has; the page keeps its one type-only import of the stream contract in the four files that fetch it.
+ */
+export interface RecordingStream {
+	key: string;
+	standing: string;
+	localStanding: string;
+	verification: "global" | "local";
+	count: { kind: "exact" | "atLeast"; count: number } | null;
+	newestEventAtMs: number | null;
+}
+
+/** What an attachment is doing, as far as this page can tell. */
+export type AttachmentState =
+	| "running"
+	| "waiting"
+	| "interrupted"
+	| "idle"
+	| "disconnected"
+	| "uncertain"
+	| "recorded";
+
+export interface AttachmentPending {
+	prompt: boolean;
+	attempt: boolean;
+	interventions: number;
+	native: number;
+	/** Everything waiting on a human, counted once. */
+	total: number;
+}
+
+export interface Attachment {
+	/** Stable within the page: `live`, or `recording:<stream key>`. */
+	id: string;
+	/** What the operator calls it: the attachment name the broker records. */
+	name: string;
+	kind: "live" | "recording";
+	harness: "pi" | "codex" | null;
+	model: string | null;
+	project: string | null;
+	/** The interaction mode IN EFFECT, never the one asked for. */
+	mode: WorkbenchMode | null;
+	/** What bounds the agent, as the attached process observed it. Null when nothing was reported. */
+	protection: ExecutionProtection | null;
+	state: AttachmentState;
+	/** The state in the page's words, with the fact it rests on. */
+	words: string;
+	/** The turn the runtime names, when it names one (Codex reports one; Pi does not). */
+	turn: string | null;
+	session: string | null;
+	pending: AttachmentPending;
+	/** A recording's own standing: how much it holds and when its newest event was written. */
+	recorded: { events: number | null; atMs: number | null; standing: string } | null;
+}
+
+const NO_PENDING: AttachmentPending = { prompt: false, attempt: false, interventions: 0, native: 0, total: 0 };
+
+const shortName = (name: string): string => name.replace(/^attachment:/, "");
+
+/** A recording's newest event as a time of day, in the browser's own clock: recency, said as recency. */
+export const clockWords = (ms: number | null): string =>
+	ms === null ? "no recorded event" : new Date(ms).toLocaleTimeString([], { hour12: false });
+
+/**
+ * The live attachment, or null when this server hosts no agent (the read-only Studio, or a workspace host).
+ * `unreachable` is not a state of the agent: it is a state of this page's knowledge of it.
+ */
+export function liveAttachment(state: WorkbenchState): Attachment | null {
+	const status = state.status;
+	if (state.availability !== "available" || status === null) return null;
+	const pending = pendingOf(status);
+	const stop = unsettledStop(state);
+	const stateWords = liveStateWords(status, state.unreachable, pending, stop);
+	return {
+		id: "live",
+		name: status.attachment,
+		kind: "live",
+		harness: status.harness,
+		model: status.codex?.model ?? null,
+		project: status.sessionControl.workspaceRoot === null ? null : basename(status.sessionControl.workspaceRoot),
+		mode: status.mode.effective,
+		protection: status.protection,
+		state: stateWords.state,
+		words: stateWords.words,
+		turn: status.codex?.activeTurnId == null ? null : short(status.codex.activeTurnId),
+		session: status.session,
+		pending,
+		recorded: null,
+	};
+}
+
+const short = (id: string): string => (id.length <= 12 ? id : `${id.slice(0, 8)}…`);
+
+/** The session's own name, without the namespace every alias carries: an approval names the session it belongs to. */
+const sessionName = (alias: string | null): string =>
+	alias === null ? "session not identified" : alias.replace(/^endo\.session\./, "");
+
+const basename = (path: string): string =>
+	path
+		.replace(/[\\/]+$/, "")
+		.split(/[\\/]/)
+		.at(-1) ?? path;
+
+function pendingOf(status: WorkbenchStatus): AttachmentPending {
+	const prompt = status.command !== null && status.command.state === "awaiting-approval";
+	const attempt = prompt && status.command?.attempt !== null;
+	const interventions = status.interventions.filter((i) => i.state === "awaiting-approval").length;
+	const native = status.codex?.pendingNativeApprovals.length ?? 0;
+	return {
+		prompt: prompt && !attempt,
+		attempt,
+		interventions,
+		native,
+		total: (prompt ? 1 : 0) + interventions + native,
+	};
+}
+
+/**
+ * The stop this page asked for and the runtime has not been seen to settle: accepted, or dispatched with an unknown
+ * outcome. A stop still waiting for approval is not one — it is a decision, and it is counted as one.
+ */
+function unsettledStop(state: WorkbenchState): "accepted" | "unknown" | null {
+	const stop = state.interventions
+		.filter((i) => i.operation === "stop" && i.runEnded === null && (i.state === "accepted" || i.state === "unknown"))
+		.at(-1);
+	return stop === undefined ? null : (stop.state as "accepted" | "unknown");
+}
+
+/**
+ * The order is the order of what the operator can act on: a request waiting on them first, then what the agent is doing, then
+ * what is merely true.
+ */
+function liveStateWords(
+	status: WorkbenchStatus,
+	unreachable: boolean,
+	pending: AttachmentPending,
+	stopState: string | null,
+): { state: AttachmentState; words: string } {
+	if (unreachable)
+		return { state: "uncertain", words: "the broker is not answering; this is the last state it reported" };
+	if (status.connection === "disconnected")
+		return { state: "disconnected", words: "the harness is not connected; nothing can be sent or stopped" };
+	if (pending.total > 0) return { state: "waiting", words: `${pending.total} waiting on you` };
+	if (stopState === "accepted" || stopState === "unknown")
+		return {
+			state: "interrupted",
+			words:
+				stopState === "accepted"
+					? "a stop was accepted; the end of the run has not been reported"
+					: "a stop was dispatched and its outcome is unknown",
+		};
+	if (status.run === "active") return { state: "running", words: "a run is active" };
+	if (status.run === "idle") return { state: "idle", words: "no run is open" };
+	return { state: "uncertain", words: "the harness has not said whether a run is open" };
+}
+
+/** The recordings this window's store offers, read once when DEVELOP was opened. */
+export function recordingAttachments(streams: readonly RecordingStream[]): Attachment[] {
+	return streams.map((stream) => ({
+		id: `recording:${stream.key}`,
+		name: shortName(stream.key),
+		kind: "recording",
+		harness: null,
+		model: null,
+		project: null,
+		mode: null,
+		protection: null,
+		state: "recorded",
+		words: recordingWords(stream),
+		turn: null,
+		session: null,
+		pending: NO_PENDING,
+		recorded: {
+			events: stream.count === null ? null : stream.count.count,
+			atMs: stream.newestEventAtMs,
+			standing: stream.verification === "global" ? stream.standing : stream.localStanding,
+		},
+	}));
+}
+
+/**
+ * What a recording is, in its own terms. A complete, closed history is described as complete: recency is said, and the word
+ * "stale" is not used, because a finished recording does not become less true with age (the operator read it as exactly that).
+ */
+function recordingWords(stream: RecordingStream): string {
+	const events =
+		stream.count === null
+			? "an unreadable number of events"
+			: `${stream.count.kind === "atLeast" ? "at least " : ""}${stream.count.count} verified ${
+					stream.count.count === 1 ? "event" : "events"
+				}`;
+	const when = stream.newestEventAtMs === null ? "no event time" : `newest ${clockWords(stream.newestEventAtMs)}`;
+	return `${events} · ${when} · ${stream.verification === "global" ? stream.standing : `local only: ${stream.localStanding}`}`;
+}
+
+/** Every attachment this window holds: the live one first, then the recordings, in the store's order. */
+export function attachmentsOf(
+	state: WorkbenchState,
+	streams: readonly RecordingStream[],
+): { attachments: Attachment[]; live: Attachment | null } {
+	const live = liveAttachment(state);
+	return {
+		attachments: live === null ? recordingAttachments(streams) : [live, ...recordingAttachments(streams)],
+		live,
+	};
+}
+
+// -------------------------------------------------------------------------------------------------------------------------------
+// The review surface: every decision that is waiting on a human, in one list, scoped to the attachment it belongs to.
+
+/** One thing waiting on a person. Not history: an item is here only while it can still be decided. */
+export interface ReviewItem {
+	id: string;
+	kind: "prompt" | "attempt" | "steer" | "queue" | "stop" | "native" | "staged";
+	/** What would happen. */
+	action: string;
+	/** Where it would happen. */
+	target: string;
+	/** How far it reaches, and until when. */
+	scope: string;
+	/** What follows from it. */
+	consequence: string;
+	/** Who can authorise it. A policy that requires the attached terminal says so here. */
+	approval: "terminal" | "session-grant" | "stage";
+	expiresAtMs: number | null;
+	digest: string | null;
+	/** The exact text this page holds for it, when it holds one. Nothing is reconstructed. */
+	text: string | null;
+	/** The one thing this page may do about it, or null when the page can only show it. */
+	control: { kind: "withdraw" | "discard" | "release" | "unstage"; id: string } | null;
+	/** Facts worth reading before deciding, shown on demand. */
+	detail: { label: string; value: string }[];
+}
+
+export interface Staged {
+	id: string;
+	text: string;
+	/** The attachment it was held for, by id: a held prompt is never released to a different attachment. */
+	attachment: string;
+}
+
+const bytesOf = (text: string): number => new TextEncoder().encode(text).length;
+
+/**
+ * The review list, in the order a person should read it: the attachment's name first, because an approval belongs to exactly one
+ * attachment and leaking it to another is the failure this surface exists to prevent.
+ */
+export function reviewItems(
+	state: WorkbenchState,
+	staged: readonly Staged[],
+	/** The attachment the controls act on, by the name the broker reports. */
+	liveName: string | null,
+	/** The text this page sent for an intervention, by proposal id (memory only; the broker's view never carries text). */
+	held: Readonly<Record<string, string>> = {},
+): ReviewItem[] {
+	const status = state.status;
+	const out: ReviewItem[] = [];
+	if (status !== null) {
+		const covered = (operation: "prompt" | "steer" | "queue" | "stop"): boolean =>
+			state.grant !== null &&
+			status.sessionControl.state === "active" &&
+			status.sessionControl.holder &&
+			status.sessionControl.operations.includes(operation);
+		const where = `${status.attachment} · ${sessionName(status.session)}`;
+		const c = status.command;
+		if (c !== null && c.state === "awaiting-approval") {
+			const attempt = c.attempt;
+			out.push({
+				id: `prompt:${c.proposalId}`,
+				kind: attempt === null ? "prompt" : "attempt",
+				action:
+					attempt === null
+						? `send a prompt to ${harnessDisplayName(status.harness)}`
+						: `send a prepared attempt's brief to ${harnessDisplayName(status.harness)}`,
+				target: where,
+				scope: `${c.bytes} bytes · single use · expires ${clockWords(c.expiresAtMs)}`,
+				consequence:
+					attempt === null
+						? `the agent reads it as a new turn under ${harnessDisplayName(status.harness)}'s own permission policy`
+						: "one authorisation, recorded; the attempt cannot be sent this way again",
+				approval: covered("prompt") && attempt === null ? "session-grant" : "terminal",
+				expiresAtMs: c.expiresAtMs,
+				digest: c.digestPrefix,
+				text: null,
+				control: { kind: "discard", id: c.proposalId },
+				detail: [
+					{ label: "digest", value: c.digestPrefix },
+					...(attempt === null
+						? []
+						: [
+								{ label: "attempt", value: attempt.attemptId },
+								{ label: "task", value: attempt.taskId },
+							]),
+				],
+			});
+		}
+		for (const i of status.interventions) {
+			if (i.state !== "awaiting-approval") continue;
+			out.push({
+				id: `intervention:${i.proposalId}`,
+				kind: i.operation,
+				action: interventionAction(i.operation, status.harness),
+				target: where,
+				scope:
+					i.bytes === null
+						? `no message · single use · expires ${clockWords(i.expiresAtMs)}`
+						: `${i.bytes} bytes · single use · expires ${clockWords(i.expiresAtMs)}`,
+				consequence: interventionConsequence(i.operation, status.harness),
+				approval: covered(i.operation) ? "session-grant" : "terminal",
+				expiresAtMs: i.expiresAtMs,
+				digest: i.digestPrefix,
+				text: held[i.proposalId] ?? null,
+				control: { kind: "withdraw", id: i.proposalId },
+				detail: [{ label: "digest", value: i.digestPrefix }],
+			});
+		}
+		for (const n of status.codex?.pendingNativeApprovals ?? []) {
+			out.push({
+				id: `native:${n.requestId}`,
+				kind: "native",
+				action: `${n.approvalKind} requested by Codex`,
+				target: `${status.attachment} · ${n.nativeMethod}`,
+				scope: `scope: ${n.requestedScope} · one request, one decision`,
+				consequence:
+					"Codex acts with the authority you give it here, for this request only; refusing leaves the turn as it is",
+				approval: "terminal",
+				expiresAtMs: null,
+				digest: null,
+				text: n.summary,
+				control: null,
+				detail: [
+					{ label: "request", value: n.requestId },
+					...(n.turnId === null ? [] : [{ label: "turn", value: n.turnId }]),
+					...(n.itemId === null ? [] : [{ label: "item", value: n.itemId }]),
+				],
+			});
+		}
+	}
+	for (const s of staged) {
+		if (liveName !== null && s.attachment !== liveName) continue;
+		out.push({
+			id: `staged:${s.id}`,
+			kind: "staged",
+			action: "send a held prompt",
+			target: state.status === null ? "this window" : state.status.attachment,
+			scope: `${bytesOf(s.text)} bytes · held here, not sent · nothing has been asked of the agent`,
+			consequence:
+				"releasing asks for the prompt to be sent exactly as it is written; it still waits for whatever the mode requires",
+			approval: "stage",
+			expiresAtMs: null,
+			digest: null,
+			text: s.text,
+			control: { kind: "release", id: s.id },
+			detail: [],
+		});
+	}
+	return out;
+}
+
+const interventionAction = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex"): string =>
+	operation === "stop"
+		? `stop the run that is open in ${harnessDisplayName(harness)}`
+		: operation === "steer"
+			? `steer the run that is open in ${harnessDisplayName(harness)}`
+			: `queue a follow-up for ${harnessDisplayName(harness)}`;
+
+const interventionConsequence = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex"): string =>
+	operation === "stop"
+		? harness === "codex"
+			? "Codex interrupts the turn named above; a later turn is untouched"
+			: "Pi aborts the run that is open and answers when it is idle; a later run is untouched"
+		: operation === "steer"
+			? "it changes the run that is open, so it becomes part of what that run's evidence reflects"
+			: "it waits for the run that is open to end, then becomes a turn of its own";
+
+/** How many items are waiting, in one line, for the bar that is shown when the surface is folded. */
+export function reviewSummary(items: readonly ReviewItem[]): string | null {
+	if (items.length === 0) return null;
+	const waiting = items.filter((i) => i.kind !== "staged");
+	const held = items.filter((i) => i.kind === "staged");
+	const parts: string[] = [];
+	if (waiting.length > 0) parts.push(`${waiting.length} waiting on you: ${kinds(waiting)}`);
+	if (held.length > 0) parts.push(`${held.length} held`);
+	return parts.join(" · ");
+}
+
+const KIND_WORD: Readonly<Record<ReviewItem["kind"], string>> = {
+	prompt: "a prompt",
+	attempt: "an attempt brief",
+	steer: "a steer",
+	queue: "a queued follow-up",
+	stop: "a stop",
+	native: "a native approval",
+	staged: "a held prompt",
+};
+
+function kinds(items: readonly ReviewItem[]): string {
+	const counts = new Map<ReviewItem["kind"], number>();
+	for (const item of items) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+	return [...counts].map(([kind, n]) => (n === 1 ? KIND_WORD[kind] : `${n} × ${KIND_WORD[kind]}`)).join(", ");
+}

@@ -78,6 +78,7 @@ describe("the frontend's source", () => {
 				"model/attention-wire.ts",
 				"use-attention.ts",
 				"model/workbench.ts",
+				"model/supervisor.ts",
 				"model/workbench-wire.ts",
 				"develop/Activity.tsx",
 				"develop/DevelopWorkspace.tsx",
@@ -128,6 +129,9 @@ describe("the frontend's source", () => {
 				"ui/use-narrow.ts",
 				"ui/use-reveal.ts",
 				"use-observe.ts",
+				"use-supervisor.ts",
+				"supervisor/Attachments.tsx",
+				"supervisor/Review.tsx",
 				"use-representations.ts",
 			].sort(),
 		);

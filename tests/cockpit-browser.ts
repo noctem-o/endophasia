@@ -352,8 +352,11 @@ export class Page {
 		);
 	}
 
-	/** A real key press (down and up) as the browser's input pipeline sees it, so default actions run (Escape closes a dialog, Enter presses a button). */
-	async press(key: string): Promise<void> {
+	/**
+	 * A real key press (down and up) as the browser's input pipeline sees it, so default actions run (Escape closes a dialog, Enter
+	 * presses a button). `modifiers` is the DevTools bitmask: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift.
+	 */
+	async press(key: string, modifiers = 0): Promise<void> {
 		const codes: Record<string, { code: string; vk: number; text?: string }> = {
 			Escape: { code: "Escape", vk: 27 },
 			Enter: { code: "Enter", vk: 13, text: "\r" },
@@ -367,13 +370,15 @@ export class Page {
 			r: { code: "KeyR", vk: 82, text: "r" },
 		};
 		const spec = codes[key] ?? { code: key, vk: key.toUpperCase().charCodeAt(0), text: key };
-		const base = { key, code: spec.code, windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk };
+		const base = { key, code: spec.code, windowsVirtualKeyCode: spec.vk, nativeVirtualKeyCode: spec.vk, modifiers };
+		// A modified press is a command, not text: the browser must not insert a character for it.
+		const text = modifiers === 0 ? spec.text : undefined;
 		await this.browser.send(
 			"Input.dispatchKeyEvent",
 			{
-				type: spec.text === undefined ? "rawKeyDown" : "keyDown",
+				type: text === undefined ? "rawKeyDown" : "keyDown",
 				...base,
-				...(spec.text === undefined ? {} : { text: spec.text }),
+				...(text === undefined ? {} : { text }),
 			},
 			this.sessionId,
 		);

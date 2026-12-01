@@ -12,14 +12,19 @@ import { eventDetail } from "../model/detail.ts";
 import type { DevelopStage, LifecycleState } from "../model/develop.ts";
 import { type FieldSurface, fieldSignal } from "../model/field.ts";
 import { type LedgerInput, ledger } from "../model/ledger.ts";
+import type { RecordingStream } from "../model/supervisor.ts";
+import { attachmentsOf, reviewItems } from "../model/supervisor.ts";
 import { type Atmosphere, DEFAULT_ATMOSPHERE } from "../model/weather.ts";
 import { anyOpen, stopInFlight } from "../model/workbench.ts";
 import { EventView } from "../observe/Inspector.tsx";
+import { AttachmentRail, railWorth } from "../supervisor/Attachments.tsx";
+import { ReviewDock } from "../supervisor/Review.tsx";
 import { Panel } from "../ui/Panel.tsx";
 import { Note } from "../ui/text.tsx";
 import { useNarrow } from "../ui/use-narrow.ts";
 import type { OmpApi } from "../use-omp.ts";
 import type { ProjectApi } from "../use-project.ts";
+import type { Supervisor } from "../use-supervisor.ts";
 import type { WorkspaceApi } from "../use-workspace.ts";
 import { Activity } from "./Activity.tsx";
 import { projectView } from "./Changes.tsx";
@@ -104,6 +109,10 @@ export function DevelopWorkspace({
 	onPause,
 	atmosphere = DEFAULT_ATMOSPHERE,
 	onAtmosphere,
+	streams = [],
+	streamControl = null,
+	streamProblem = null,
+	supervisor,
 }: {
 	develop: Develop;
 	/** How DEVELOP is drawn. Nothing but the drawing differs. */
@@ -124,6 +133,14 @@ export function DevelopWorkspace({
 	reasoning: ReasoningView;
 	/** The workbench (the broker's live view), or a state saying the server has none. */
 	workbench: Workbench;
+	/** The store's attachment streams, as last read: what this window holds besides the live attachment. */
+	streams?: readonly RecordingStream[];
+	/** The native control for choosing which recording is read, drawn at the end of the attachment rail. */
+	streamControl?: ReactNode;
+	/** Why the attachment inventory is not complete, when it is not. */
+	streamProblem?: string | null;
+	/** Prompts held in this window before anything is asked of the agent. */
+	supervisor: Supervisor;
 	/** Open Observe on a live session by its alias. */
 	onObserveLive(alias: string | null, attachment: string | null): void;
 	onObserve(row: EndoCockpitDevelopSessionRowV0, attachment: string | null): void;
@@ -336,6 +353,70 @@ export function DevelopWorkspace({
 
 	// The live conversation is shown only when this server has a workbench and the operator has not chosen a recorded session.
 	const liveMode = workbench.state.availability === "available" && workbench.state.view === "live";
+	// This window's attachments: the live one behind this server, and the recordings the store offers. Selecting one moves only what
+	// is READ. The controls stay bound to the live attachment, which keeps being read while a recording is shown, so a request that
+	// arrives there is still counted and still approved in its own attachment.
+	const { attachments, live: liveAttachment } = attachmentsOf(workbench.state, streams);
+	const liveId = liveAttachment?.id ?? null;
+	const recordedId =
+		develop.stream !== undefined
+			? `recording:${develop.stream}`
+			: streams.some((s) => s.key === "legacy")
+				? "recording:legacy"
+				: null;
+	const viewedId = liveMode ? liveId : recordedId;
+	const reviewItemsNow = reviewItems(
+		workbench.state,
+		supervisor.staged,
+		liveAttachment?.name ?? null,
+		workbench.sentText,
+	);
+	const [reviewOpen, setReviewOpen] = useState(false);
+	// Something that has just arrived opens the surface once, so nothing waits unseen: a request that needs a decision, or a prompt
+	// the operator has just held. While it is open the operator's own choice stands, and closing it is not undone by the next poll.
+	const arrived = reviewItemsNow.length;
+	const lastArrived = useRef(0);
+	useEffect(() => {
+		if (lastArrived.current === 0 && arrived > 0) setReviewOpen(true);
+		lastArrived.current = arrived;
+	}, [arrived]);
+	const chooseAttachment = (id: string) => {
+		if (id === liveId) {
+			omp.choose(null);
+			workbench.setView("live");
+			if (narrow) dispatch({ type: "stage", stage: "activity" });
+			return;
+		}
+		const key = id.startsWith("recording:") ? id.slice("recording:".length) : null;
+		if (key === null) return;
+		omp.choose(null);
+		develop.selectStreamByKey(key === "legacy" ? undefined : key);
+		workbench.setView("recorded");
+		if (narrow) dispatch({ type: "stage", stage: "activity" });
+	};
+	// Alt+1..9 reads that attachment; Alt+R shows or hides what is waiting on you. Neither sends, approves or changes a target.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the handler is re-attached when what it reads changes
+	useEffect(() => {
+		const key = (event: KeyboardEvent) => {
+			if (!event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+			const target = event.target as HTMLElement | null;
+			if (target !== null && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable))
+				return;
+			if (event.key.toLowerCase() === "r") {
+				event.preventDefault();
+				setReviewOpen((open) => !open);
+				return;
+			}
+			if (!/^[1-9]$/.test(event.key)) return;
+			const item = attachments[Number(event.key) - 1];
+			if (item === undefined) return;
+			event.preventDefault();
+			chooseAttachment(item.id);
+		};
+		document.addEventListener("keydown", key);
+		return () => document.removeEventListener("keydown", key);
+	}, [attachments, liveId, narrow, dispatch, workbench, develop, omp]);
+
 	// The workspace desk, on a host with no harness (`endo workspace open`): tasks and evidence, never a session.
 	const deskMode = deskShown;
 	const hosted = workbench.state.availability === "available" || workbench.state.availability === "workspace";
@@ -393,6 +474,19 @@ export function DevelopWorkspace({
 			onObserve={() =>
 				onObserveLive(workbench.state.status?.session ?? null, workbench.state.status?.attachment ?? null)
 			}
+		/>
+	);
+	// What is waiting on you, above the conversation rather than in it: one line while folded, scoped when open.
+	const review = (
+		<ReviewDock
+			items={reviewItemsNow}
+			open={reviewOpen}
+			onToggle={() => setReviewOpen((open) => !open)}
+			onWithdraw={(id) => void workbench.withdraw(id)}
+			onDiscard={() => void workbench.discard()}
+			onRelease={(id) => void supervisor.release(id)}
+			onUnstage={supervisor.unstage}
+			attachment={liveAttachment?.name ?? null}
 		/>
 	);
 	const desk = <WorkspaceDesk wb={workbench} project={project} workspace={workspace} />;
@@ -583,6 +677,22 @@ export function DevelopWorkspace({
 			data-atmosphere={field ? atmosphere : undefined}
 		>
 			{field ? <FieldLayer signal={signal} atmosphere={atmosphere} paused={paused} /> : null}
+			{streamProblem === null ? null : (
+				<div className="develop-stream-problem">
+					<Note tone="warn">{streamProblem}</Note>
+				</div>
+			)}
+			{railWorth(attachments) || streamControl !== null ? (
+				<div className="supervisor-line">
+					<AttachmentRail
+						attachments={attachments}
+						viewed={viewedId}
+						controlled={liveId}
+						onSelect={chooseAttachment}
+					/>
+					{streamControl === null ? null : <div className="supervisor-picker">{streamControl}</div>}
+				</div>
+			) : null}
 			{narrow ? (
 				<>
 					{inList ? null : (
@@ -632,6 +742,8 @@ export function DevelopWorkspace({
 								reasoning={reasoning}
 								arrival={arrival}
 								beacon={beacon}
+								review={review}
+								onStage={(text) => supervisor.stage(workbench.state.status?.attachment ?? "", text)}
 							/>
 						) : ompMode ? (
 							<OmpActivity omp={omp} onDetails={() => dispatch({ type: "stage", stage: "details" })} />
@@ -700,6 +812,8 @@ export function DevelopWorkspace({
 							reasoning={reasoning}
 							arrival={arrival}
 							beacon={beacon}
+							review={review}
+							onStage={(text) => supervisor.stage(workbench.state.status?.attachment ?? "", text)}
 							leading={
 								<>
 									<button

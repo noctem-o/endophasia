@@ -26,6 +26,7 @@ import { useObserve } from "./use-observe.ts";
 import { useOmp } from "./use-omp.ts";
 import { useProject } from "./use-project.ts";
 import { useRepresentations } from "./use-representations.ts";
+import { useSupervisor } from "./use-supervisor.ts";
 import { useWorkbench } from "./use-workbench.ts";
 import { useWorkspace } from "./use-workspace.ts";
 
@@ -66,6 +67,8 @@ export function App(): ReactElement {
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const workbench = useWorkbench(workspace === "develop", workspace === "coordinator");
+	// Prompts held in this window before anything is asked of the agent. Memory only, bound to the attachment the controls act on.
+	const supervisor = useSupervisor(workbench.state.status?.attachment ?? null, workbench.propose);
 	const workbenchOn = workbench.state.availability === "available";
 	// Words only (DEVELOP-UX-002): what the broker last said this page holds. The broker decides what any request is authorised by.
 	const heldControl = workbench.state.status?.sessionControl;
@@ -364,58 +367,56 @@ export function App(): ReactElement {
 							<CompareWorkspace compare={compare} />
 						</>
 					) : workspace === "develop" ? (
-						<>
-							{observe.streams === "per-attachment" && develop.streamInventoryProblem !== null ? (
-								<div className="develop-stream-picker">
-									<Note tone="warn">{develop.streamInventoryProblem}</Note>
-								</div>
-							) : null}
-							{observe.streams === "per-attachment" && develop.availableStreams.length > 0 ? (
-								<div className="develop-stream-picker">
-									<label>
-										Recorded attachment{" "}
-										<select
-											value={develop.stream ?? "legacy"}
-											onChange={(event) => {
-												const selection = develop.availableStreams.find(
-													(stream) => stream === event.target.value,
-												);
-												if (selection !== undefined) develop.selectStream(selection);
-											}}
-										>
-											{develop.availableStreams.includes("legacy") ? null : (
-												<option value="legacy" disabled>
-													Select an attachment
-												</option>
-											)}
-											{develop.availableStreams.map((stream) => (
-												<option value={stream} key={stream}>
-													{stream === "legacy" ? "Legacy" : stream.slice(11)}
-												</option>
-											))}
-										</select>
-									</label>
-									<small>Recorded evidence only; live commands do not follow this selection.</small>
-								</div>
-							) : null}
-							<DevelopWorkspace
-								develop={develop}
-								onObserve={showObserve}
-								onCompare={showCompare}
-								observeBlocked={observeBlocked}
-								workbench={workbench}
-								project={project}
-								workspace={tasks}
-								omp={omp}
-								reasoning={reasoning}
-								onObserveLive={showObserveLive}
-								appearance={appearance}
-								paused={fieldPaused}
-								onPause={setFieldPaused}
-								atmosphere={atmosphere}
-								onAtmosphere={setAtmosphere}
-							/>
-						</>
+						<DevelopWorkspace
+							streams={develop.streamRows}
+							supervisor={supervisor}
+							develop={develop}
+							streamControl={
+								observe.streams !== "per-attachment" || develop.availableStreams.length === 0 ? null : (
+									<div className="develop-stream-picker">
+										<label>
+											<span className="sr-only">Recorded attachment to read</span>
+											<select
+												value={develop.stream ?? "legacy"}
+												onChange={(event) => {
+													const selection = develop.availableStreams.find(
+														(stream) => stream === event.target.value,
+													);
+													if (selection !== undefined) develop.selectStream(selection);
+												}}
+											>
+												{develop.availableStreams.includes("legacy") ? null : (
+													<option value="legacy" disabled>
+														Select an attachment
+													</option>
+												)}
+												{develop.availableStreams.map((stream) => (
+													<option value={stream} key={stream}>
+														{stream === "legacy" ? "Legacy" : stream.slice(11)}
+													</option>
+												))}
+											</select>
+										</label>
+										<small>Recorded evidence only; live controls do not follow this selection.</small>
+									</div>
+								)
+							}
+							streamProblem={develop.streamInventoryProblem}
+							onObserve={showObserve}
+							onCompare={showCompare}
+							observeBlocked={observeBlocked}
+							workbench={workbench}
+							project={project}
+							workspace={tasks}
+							omp={omp}
+							reasoning={reasoning}
+							onObserveLive={showObserveLive}
+							appearance={appearance}
+							paused={fieldPaused}
+							onPause={setFieldPaused}
+							atmosphere={atmosphere}
+							onAtmosphere={setAtmosphere}
+						/>
 					) : workspace === "evolve" ? (
 						<EvolveWorkspace evolve={evolve} />
 					) : workspace === "coordinator" ? (

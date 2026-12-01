@@ -1028,7 +1028,7 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 	);
 }
 
-function Composer({ wb }: { wb: Workbench }): ReactElement {
+function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): void }): ReactElement {
 	const { draft, setDraft, mode, setMode } = wb;
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -1136,6 +1136,21 @@ function Composer({ wb }: { wb: Workbench }): ReactElement {
 				>
 					{offer.offered ? hint : (offer.reason ?? "")}
 				</p>
+				{onStage === undefined || draft.trim() === "" ? null : (
+					<button
+						type="button"
+						className="btn quiet"
+						data-testid="stage"
+						title="Hold this prompt in the window so it can be read whole and released later. Holding it asks the agent for nothing."
+						onClick={() => {
+							onStage(draft);
+							setDraft("");
+							field.current?.focus();
+						}}
+					>
+						Hold
+					</button>
+				)}
 				<button
 					type="submit"
 					className="btn"
@@ -1204,6 +1219,12 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 				type="button"
 				className="btn small-btn"
 				data-testid="stop"
+				data-turn={isCodex ? (status.codex?.activeTurnId ?? null) : null}
+				title={
+					isCodex && status.codex?.activeTurnId != null
+						? `Stop the Codex turn ${status.codex.activeTurnId}, and no other.`
+						: undefined
+				}
 				disabled={!usable}
 				aria-describedby="stop-reason"
 				onClick={() => void wb.intervene("stop", null)}
@@ -1333,6 +1354,8 @@ export function LiveConversation({
 	trailing,
 	arrival,
 	beacon,
+	review,
+	onStage,
 }: {
 	wb: Workbench;
 	project: ProjectApi;
@@ -1348,6 +1371,10 @@ export function LiveConversation({
 	arrival?: ReactNode;
 	/** Field appearance: a line under the run strip while something waits for the terminal. Text only, never a control. */
 	beacon?: ReactNode;
+	/** What is waiting on you, above the conversation: folded to one line until it is opened. */
+	review?: ReactNode;
+	/** Hold the composer's text without sending it. Absent where there is nothing to hold it for. */
+	onStage?(text: string): void;
 }): ReactElement {
 	const { state } = wb;
 	const words = runStripWords(state.status, state.unreachable);
@@ -1485,6 +1512,7 @@ export function LiveConversation({
 					/>
 				</div>
 				<NextStepStrip wb={wb} workspace={workspace} view={view} onTask={() => project.setView("task")} />
+				{review}
 				{beacon}
 				<div
 					className="live-view"
@@ -1550,7 +1578,7 @@ export function LiveConversation({
 				</div>
 				<CodexNativeApprovals codex={state.status?.codex} />
 				<AuthorityStrip wb={wb} />
-				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} />}
+				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} onStage={onStage} />}
 			</section>
 		</PanelBoundary>
 	);

@@ -5,7 +5,7 @@
 //
 // The distinction this file exists to keep: the attachment the operator is READING and the attachment their CONTROLS act on are
 // two different things, and both are always named. Selecting a recording changes what is read; it never moves a control.
-import { harnessDisplayName, type WorkbenchState } from "./workbench.ts";
+import { controlCovers, harnessDisplayName, type WorkbenchState } from "./workbench.ts";
 import type { ExecutionProtection, WorkbenchMode, WorkbenchStatus } from "./workbench-wire.ts";
 
 /**
@@ -82,15 +82,19 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 	const pending = pendingOf(status);
 	const stop = unsettledStop(state);
 	const stateWords = liveStateWords(status, state.unreachable, pending, stop);
+	// The authority's own route is where the mode in effect, what bounds the agent and the standing authority are readable; a broker that
+	// does not serve it leaves these from `status`, which says the same things in its older shape.
+	const view = state.authority;
+	const path = view === null ? status.sessionControl.workspaceRoot : view.authority.workspaceRoot;
 	return {
 		id: "live",
 		name: status.attachment,
 		kind: "live",
 		harness: status.harness,
 		model: status.codex?.model ?? null,
-		project: status.sessionControl.workspaceRoot === null ? null : basename(status.sessionControl.workspaceRoot),
-		mode: status.mode.effective,
-		protection: status.protection,
+		project: path === null ? null : basename(path),
+		mode: view === null ? status.mode.effective : view.mode.effective,
+		protection: view === null ? status.protection : view.protection,
 		state: stateWords.state,
 		words: stateWords.words,
 		turn: status.codex?.activeTurnId == null ? null : short(status.codex.activeTurnId),
@@ -267,11 +271,14 @@ export function reviewItems(
 	const status = state.status;
 	const out: ReviewItem[] = [];
 	if (status !== null) {
+		// Coverage is the authority's own word; only a broker that serves no authority route falls back to the older field.
 		const covered = (operation: "prompt" | "steer" | "queue" | "stop"): boolean =>
 			state.grant !== null &&
-			status.sessionControl.state === "active" &&
-			status.sessionControl.holder &&
-			status.sessionControl.operations.includes(operation);
+			(state.authority === null
+				? status.sessionControl.state === "active" &&
+					status.sessionControl.holder &&
+					status.sessionControl.operations.includes(operation)
+				: controlCovers(state.authority, operation));
 		const where = `${status.attachment} · ${sessionName(status.session)}`;
 		const c = status.command;
 		if (c !== null && c.state === "awaiting-approval") {

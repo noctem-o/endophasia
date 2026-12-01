@@ -70,10 +70,16 @@ export function App(): ReactElement {
 	// Prompts held in this window before anything is asked of the agent. Memory only, bound to the attachment the controls act on.
 	const supervisor = useSupervisor(workbench.state.status?.attachment ?? null, workbench.propose);
 	const workbenchOn = workbench.state.availability === "available";
-	// Words only (DEVELOP-UX-002): what the broker last said this page holds. The broker decides what any request is authorised by.
+	// Words only (DEVELOP-UX-002): what the broker last said this page holds, from the authority route where the broker serves one and from
+	// the status field it replaced otherwise. The broker decides what any request is authorised by; this page only names it.
+	const authority = workbench.state.authority;
 	const heldControl = workbench.state.status?.sessionControl;
 	const controlHeld =
-		workbenchOn && workbench.state.grant !== null && heldControl?.state === "active" && heldControl.holder === true;
+		workbenchOn &&
+		workbench.state.grant !== null &&
+		(authority === null
+			? heldControl?.state === "active" && heldControl.holder === true
+			: authority.authority.state === "active" && authority.authority.holder);
 	// A workspace host: the project's tasks and evidence, writable after pairing, with no harness (`endo workspace open`).
 	const workspaceHost = workbench.state.availability === "workspace";
 	const launchId = workbench.state.launchId;
@@ -284,7 +290,7 @@ export function App(): ReactElement {
 							? "Coordinator can read the paired workspace's recorded status. It cannot change a task, session, check, approval or grant."
 							: workbenchOn
 								? controlHeld
-									? "This server is a workbench, and this page holds session control: the requests it covers are sent without a terminal approval, for a limited time, to one session, and are recorded as authorised by the session grant. Everything else is approved in the attached terminal."
+									? "This server is a workbench, and this page holds the session authority: the requests it covers are sent without a terminal approval, to one session, and are recorded as authorised by the session authority. Anything it does not cover is approved in the attached terminal."
 									: "This server is a workbench. The page can read and, once paired, ask for a prompt; only the operator in the attached terminal can approve one. It changes no store and runs no command itself."
 								: workspaceHost
 									? "This server is a workspace host. Once paired, the page can read the project's tasks and evidence and change task metadata. It runs no agent and no command, and cannot prompt, steer or stop anything."
@@ -309,7 +315,7 @@ export function App(): ReactElement {
 							? "Paired · read-only"
 							: "Read-only"
 						: workbenchOn || workspaceHost
-							? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session control on" : "paired"}`
+							? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session authority on" : "paired"}`
 							: "Read-only"}
 				</span>
 				<span id="read-status" className="read-status" aria-live="polite">

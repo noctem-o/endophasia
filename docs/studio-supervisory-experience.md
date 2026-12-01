@@ -23,8 +23,8 @@ which one the operator's controls act on.
 | Shown | Where it comes from | What it never claims |
 | :--- | :--- | :--- |
 | Attachment name | The broker's recorded attachment (`pi.default`) | — |
-| Harness, model, mode in effect | The broker's status: `harness`, `codex.model`, `mode.effective` | The mode *asked for* is never shown as the mode in effect; a Strict fallback is visible as Strict |
-| Boundary | `protection` — `enforced` with a level, else nothing | An unobserved boundary is never drawn as one |
+| Harness, model, mode in effect | The broker's `GET authority`: `harness`, `mode.effective` (the status route's `mode` is the fallback for a broker that serves no authority route) | The mode *asked for* is never shown as the mode in effect; a Strict fallback is visible as Strict, with the broker's own reason |
+| Boundary | The same route's `protection`: `profile` (what the launch asked for) and `state` (what the attached process observed) | An unobserved boundary is never drawn as one; nothing is called enforced unless it was observed as enforced |
 | State word | See the table in §2 | "uncertain" is never reported as evidence of an ending |
 | Turn | Codex's `activeTurnId`, where the runtime names one | Pi names no turn, so none is invented |
 | Pending count | The broker's awaiting-approval items and native approvals | A count is never inferred from the conversation |
@@ -58,7 +58,7 @@ Every word below is a fact the broker reported, or the absence of one.
 | :--- | :--- |
 | `running` | `run: "active"` |
 | `waiting on you` | at least one awaiting-approval request, intervention or native approval |
-| `stop sent` | a stop was **accepted** (or dispatched with an unknown outcome) and the end of the run has not been reported |
+| `interrupting` | an interruption was **accepted** by the runtime and the end of the run has not been reported yet |
 | `idle` | `run: "idle"` |
 | `disconnected` | `connection: "disconnected"` |
 | `uncertain` | the broker did not answer, or did not say whether a run is open |
@@ -75,10 +75,10 @@ Everything that is waiting on a person, in one place, above the conversation rat
 - **Folded**, it is one line: `2 waiting on you: a prompt, a native approval · 1 held`. It stands above the transcript, so it does not
   scroll away, and it opens itself once when something arrives.
 - **Open**, each item states, in this order and in the fewest words that stay exact:
-  - what would happen (`send a prompt to Pi`, `stop the run that is open in Codex`),
+  - what would happen (`send a prompt to Pi`, `interrupt the turn that is open in Codex`),
   - to which attachment and session (`pi.default · pi.fake-session-1`),
   - how far it reaches and until when (`21 bytes · single use · expires 12:51:03`),
-  - who decides, on the summary line: *Terminal approval required*, *Codex decides in the attached terminal*, *Session control sends
+  - who decides, on the summary line: *Terminal approval required*, *Codex decides in the attached terminal*, *Session authority sends
     this*, *Held here, not sent*,
   - and, one disclosure down, the consequence and the exact authority sentence, plus the digest, attempt, request, turn and item
     identifiers the item binds to.
@@ -96,9 +96,27 @@ the conversation.
 - A **native** Codex approval (`item/commandExecution/requestApproval` and its siblings) is listed with its method, scope
   (`one-time`), request, turn and item identity, and the surface says *"Codex decides this in the attached terminal, by its own
   protocol. Studio cannot answer it and does not pretend to."* It carries no control at all.
-- Where the page holds a session-control grant that covers the operation, the item says *"This page holds session control for this
-  operation: releasing it sends at once and is recorded as authorised by the session grant, not by a terminal approval."* A grant
-  never covers an attempt brief, and the item says *Terminal approval required* for that.
+- Where the page holds a session authority that covers the operation, the item says *"This page holds the session authority for this
+  operation: releasing it sends at once and is recorded as authorised by the session authority, not by a terminal approval."* An
+  authority never covers an attempt brief, and the item says *Terminal approval required* for that.
+
+### Interruption is its own request class
+
+A stop is not a message and not an intervention with text: it is one operator act against the run that is open
+(`POST interrupt/request`, or the terminal's own `STOP`). Studio shows what the runtime answered, and only what it answered:
+
+| The runtime said | What the strip beside the run says |
+| :--- | :--- |
+| `accepted` | *Stop requested · the runtime accepted it · not yet confirmed interrupted* |
+| `confirmed-interrupted` | *Interrupted · the run was observed to end as aborted* |
+| `unknown` | *Nothing to interrupt · no run was open when the request was read* |
+| `refused` | *Not interrupted ·* and the closed reason, in words |
+
+The word "stopped" appears nowhere until the run itself was seen to end, and the control is offered only where the page may make
+one: the authority's `interrupt` operation, reported by `GET authority`. Where no authority covers it — including a Strict launch
+with a plain pairing code, and Codex while its own terminal is holding a question — the control is disabled and the clause beside
+it says the attached terminal is the way. Nothing on this page can approve an interruption, and no request is ever made without
+the page showing the outcome it got.
 
 ## 4. Holding a prompt, and releasing it
 
@@ -164,11 +182,12 @@ endo develop --root <store> --cwd <project-dir>
 
 Open that address. DEVELOP is the workspace the page opens on when the server says so. At the terminal the workbench prints:
 
-- `pair` — a code that lets the page **read and ask**; every prompt, steer, queue and stop is still approved by typing the phrase
-  printed here;
-- `control` — a code that additionally carries **session control**: within its time and send bounds, the operations it names are sent
-  without a phrase and recorded as authorised by the grant;
-- `revoke` — ends session control now.
+- `pair` — a code that lets the page **read and ask**; every prompt, steer and queue is still approved by typing the phrase
+  printed here, and an interruption is the operator's `STOP` on this terminal;
+- `control` — a code that additionally carries a **session authority**: the operations it names are sent without a phrase and recorded
+  as authorised by the authority. It has **no time limit and no send limit** unless this launch was configured with one, and the page
+  shows the configured budget, or says "no configured budget";
+- `revoke` — ends the authority now.
 
 ```sh
 # 2. The read-only Studio: recordings, Observe and Compare, no agent.
@@ -192,5 +211,6 @@ Anything else worth knowing:
   reason, session-control scope) stays in Context and behind disclosures.
 - No colour without a word or a shape, and no hue for selection: the viewed attachment is marked in ivory and in words.
 - No control without a mechanism. Every button in this surface calls a broker route that exists today (`prompt/propose`,
-  `intervention/propose`, `prompt/discard`, `intervention/discard`, `session-control/revoke`).
+  `intervention/propose`, `prompt/discard`, `intervention/discard`, `session-control/revoke`, and the authority's own
+  `authority` read and `interrupt/request`). No control is drawn from a field a runtime does not serve.
 - No claim of containment. The rail shows a boundary only when the attached process observed one as enforced.

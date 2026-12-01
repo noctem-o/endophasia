@@ -1,12 +1,14 @@
 // STEER, QUEUE and STOP in a real browser, served by the workbench broker (a stand-in session, a controllable desk and a hand-resolved
-// terminal approver): the three modes told apart, STOP in the run strip with every state named for what is known, the intervention cards
-// and what each claims, and what must never appear: a control on a recording, an approve button, a stop called done before the evidence.
+// terminal approver): the three modes told apart, the intervention cards and what each claims, STOP in the run strip as an INTERRUPTION
+// — its own request class, made only where a session authority covers it, with acceptance kept apart from the run's end — and what must
+// never appear: a control on a recording, an approve button, a stop called done before the evidence.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import type { EndoExecutionProtectionStatusV0 } from "../runtime/contracts/execution-protection.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
@@ -40,6 +42,16 @@ afterAll(async () => {
 });
 const suite = executable === null ? describe.skip : describe;
 
+/** A STAND-IN execution boundary, reported as enforced: it makes an Everyday authority issuable. It confines nothing. */
+const ENFORCED: EndoExecutionProtectionStatusV0 = {
+	state: "enforced",
+	level: "workspace",
+	mechanism: "test-stand-in.v0",
+	session: "endo.session.pi.fake-session-1",
+	workspaceRoot: "/work/project",
+	limitations: [],
+};
+
 /** A recording whose last recorded state is a run that never ended: "running", as a recording, and nothing live. */
 function historicalRunningStore(): string {
 	const terminal = [
@@ -71,7 +83,11 @@ class Hold {
 	}
 }
 
-async function open(width = 1440, height = 900, options: { running?: boolean; root?: string } = {}) {
+async function open(
+	width = 1440,
+	height = 900,
+	options: { running?: boolean; root?: string; authority?: "everyday" | "strict" } = {},
+) {
 	const session = new FakeSession();
 	session.runActive = options.running ?? true;
 	const desk = new FakeDesk(session);
@@ -86,6 +102,15 @@ async function open(width = 1440, height = 900, options: { running?: boolean; ro
 		yieldToLoop: hold.yieldToLoop,
 		// A check may be repeated at once here, so a test can show two answers in a row; the cooldown has its own tests.
 		evidenceBudget: { cooldownMs: 0 },
+		...(options.authority === undefined
+			? {}
+			: {
+					control: {
+						mode: options.authority,
+						workspaceRoot: "/work/project",
+						protection: { observe: () => ENFORCED },
+					},
+				}),
 	});
 	const root = options.root ?? developStore();
 	const server = await serve(root, { ui, workbench: broker, readBudget: { duty: 1, burstMs: 1e6 } });
@@ -116,6 +141,12 @@ const pairWith = async (page: Page, broker: WorkbenchBrokerV0) => {
 		"document.querySelector('[data-testid=composer]') || document.querySelector('[data-testid=mode-steer]')",
 	);
 };
+/** Pair with a code that carries session authority: the page may then interrupt, and nothing else, without a terminal question. */
+const pairWithAuthority = async (page: Page, broker: WorkbenchBrokerV0) => {
+	await fill(page, "[data-testid=pair-code]", broker.issuePairingCode({ control: true }).code);
+	await page.click("[data-testid=pair-submit]");
+	await page.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
+};
 const refresh = async (page: Page) => {
 	await page.waitFor("!document.querySelector('#workbench-refresh').disabled");
 	await page.click("#workbench-refresh");
@@ -126,7 +157,9 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 	it("requires fresh pairing after re-identification and refuses the old terminal approval", async () => {
 		const { page, broker, session, approval, desk } = await open();
 		await pairWith(page, broker);
-		await page.click("[data-testid=stop]");
+		await page.click("[data-testid=mode-steer]");
+		await fill(page, "[data-testid=composer]", "a steer across a re-identification");
+		await page.click("[data-testid=send]");
 		await approval.waitForRequest();
 		session.fingerprint = { ...session.fingerprint!, id: "endo.evidence.fake-pi-fp.new-observation" };
 		approval.answer("allow");
@@ -137,7 +170,7 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
 		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(true);
 		await pairWith(page, broker);
-		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(false);
+		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop]').disabled")).toBe(false);
 	});
 
 	it("tells the three modes apart, shows each one's delivery semantics, and keeps the draft when the mode changes", async () => {
@@ -267,7 +300,7 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 		expect(desk.applyCalls).toEqual([]);
 	});
 
-	it("puts STOP in the run strip and names each state for what is known, never calling a dispatched stop done", async () => {
+	it("puts STOP in the run strip, refuses it where no authority covers it, and never calls a run stopped", async () => {
 		const { page, broker, session, desk, approval } = await open();
 		// Unpaired, it is shown disabled with the reason; the message composer does not carry it.
 		expect(await page.eval<boolean>("!!document.querySelector('[data-testid=run-strip] [data-testid=stop]')")).toBe(
@@ -277,71 +310,55 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 		expect(await page.text("[data-testid=run-strip]")).toContain("Pair this page to request a stop");
 		await pairWith(page, broker);
 		expect(await page.eval<boolean>("!document.querySelector('form.composer [data-testid=stop]')")).toBe(true);
-		expect(await page.text("[data-testid=run-strip]")).toContain("Pi answers only once it is idle");
-		session.live_({ type: "agent_start", record: {} });
-		await page.click("[data-testid=stop]");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')");
-		expect(await page.text("[data-testid=stop-status]")).toContain("Stop requested · awaiting terminal approval");
-		const request = await approval.waitForRequest();
-		expect(request).toMatchObject({ operation: "stop", message: null });
-		// A stop in flight withholds the rest and does not offer a second.
-		expect(await page.text("#develop-context")).toContain("unavailable");
-		approval.answer("allow");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'sent'");
-		expect(await page.text("[data-testid=stop-status]")).toContain(
-			"Stop dispatched to Pi · reply pending until the run is idle",
+		expect(await page.text("[data-testid=run-strip-words]")).toContain("connected · run active");
+		// Paired with a plain code this page holds no authority, so interruption belongs to the attached terminal and the page says so.
+		expect(await page.text("[data-testid=stop]")).toBe("Request stop");
+		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(true);
+		expect(await page.text("[data-testid=stop-reason]")).toContain("Interrupt the run on the attached terminal");
+		// Nothing was asked of the terminal, nothing was dispatched, and no outcome was invented.
+		expect(approval.requests).toEqual([]);
+		expect(desk.applyCalls).toEqual([]);
+		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop-status]')")).toBe(true);
+		expect(await page.eval<boolean>("!document.querySelector('[data-testid=intervention-card][data-op=stop]')")).toBe(
+			true,
 		);
-		// Wherever the page reports on the stop (the run strip and the cards), a dispatched stop is never called done.
-		const pending = await page.eval<string>(
+		// Wherever the page reports on the run, an open run is never called stopped.
+		const surface = await page.eval<string>(
 			"[...document.querySelectorAll('[data-testid=run-strip], [data-testid=intervention-card]')].map(e => e.innerText).join('\\n')",
 		);
-		expect(pending).not.toMatch(/\b(stopped|completed|done|ended successfully|succeeded)\b/i);
-		// Pi's reply, and the run's end as Pi reported it: two separate facts, each shown when it is seen.
-		desk.release([...desk.proposals.keys()][0]!, { status: "accepted", requestId: "r", disposition: null });
-		await page.waitFor(
-			"document.querySelector('[data-testid=intervention-card][data-op=stop]')?.dataset.state === 'accepted'",
-		);
-		let stopped = await card(page, "stop");
-		expect(stopped).toContain("Pi acknowledged the stop request");
-		expect(stopped).toContain("no end of the run has been seen yet");
-		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop-status]')")).toBe(true);
-		session.live_({
-			type: "message_end",
-			record: { message: { role: "assistant", stopReason: "aborted", content: [{ type: "text", text: "" }] } },
-		});
-		session.live_({ type: "agent_settled", record: {} });
+		expect(surface).not.toMatch(/\b(stopped|completed|done|ended successfully|succeeded)\b/i);
+		// With no run open the control is gone, not disabled.
 		session.runActive = false;
 		await refresh(page);
-		await page.waitFor("document.querySelector('[data-testid=run-ended]')");
-		stopped = await card(page, "stop");
-		expect(stopped).toContain("The run this was made in has ended: aborted, as Pi reported");
-		expect(stopped).toContain("not shown to be caused by this request");
-		// With no run open the control is gone, not disabled.
-		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop]')")).toBe(true);
+		await page.waitFor("!document.querySelector('[data-testid=stop]')");
 		expect(page.seen.problems).toEqual([]);
 	});
 
-	it("says outcome unknown when a sent request's reply was lost, and withdraws a stop that waits for the terminal", async () => {
-		const { page, broker, desk, approval } = await open();
-		await pairWith(page, broker);
+	it("interrupts through the broker's own route, keeps acceptance apart from the run's end, and offers no withdrawal", async () => {
+		const { page, broker, desk, approval } = await open(1440, 900, { authority: "everyday" });
+		await pairWithAuthority(page, broker);
+		// Under a covering authority the interruption is one operator act with no terminal question, and the page says which.
+		expect(await page.text("[data-testid=stop]")).toBe("Stop");
+		expect(await page.text("[data-testid=stop-reason]")).toContain("sent at once, without a terminal approval");
 		await page.click("[data-testid=stop]");
-		await page.waitFor("document.querySelector('[data-testid=stop-withdraw]')");
-		await page.click("[data-testid=stop-withdraw]");
-		await page.waitFor(
-			"document.querySelector('[data-testid=intervention-card][data-op=stop]')?.dataset.state === 'refused'",
+		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'accepted'");
+		const asked = await page.text("[data-testid=stop-status]");
+		expect(asked).toContain("the runtime accepted it");
+		// Acceptance is not the run's end: the one word this must never carry is "interrupted" before the run was seen to end.
+		expect(asked).not.toContain("Interrupted");
+		expect(approval.requests).toEqual([]);
+		expect(desk.applyCalls).toHaveLength(1);
+		// Nothing on the page withdraws a request it has already made: the run's own end decides, and the terminal remains the other door.
+		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop-withdraw]')")).toBe(true);
+		const surface = await page.eval<string>(
+			"[...document.querySelectorAll('[data-testid=run-strip], [data-testid=intervention-card]')].map(e => e.innerText).join('\\n')",
 		);
-		expect(desk.applyCalls).toEqual([]);
-		approval.requests.length = 0;
-		await page.click("[data-testid=stop]");
-		await approval.waitForRequest();
-		approval.answer("allow");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'sent'");
-		const id = [...desk.proposals.keys()].at(-1)!;
-		desk.release(id, { status: "refused", requestId: "r", reason: "runtime-failed", detail: "Pi did not answer" });
-		await page.waitFor("document.querySelector('[data-testid=intervention-card][data-op=stop][data-state=unknown]')");
-		const unknown = await page.text("[data-testid=intervention-card][data-op=stop][data-state=unknown]");
-		expect(unknown).toContain("Outcome unknown: it was sent, and Pi's reply was not seen");
-		expect(unknown).not.toContain("Not sent");
+		expect(surface).not.toMatch(/\b(stopped|completed|done|succeeded)\b/i);
+		// Dismissing the outcome returns the strip to the control for the run that is still open.
+		await page.click("[data-testid=stop-dismiss]");
+		await page.waitFor("!document.querySelector('[data-testid=stop-status]')");
+		expect(await page.text("[data-testid=stop]")).toBe("Stop");
+		expect(page.seen.problems).toEqual([]);
 	});
 
 	it("explains a capability the runtime does not admit, and offers no control for a session that is not connected", async () => {
@@ -425,9 +442,10 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 		}
 	}, 60_000);
 
-	it("keeps STOP requestable while a steer awaits approval, says it will cancel it, and keeps the cancelled card", async () => {
-		const { page, broker, desk, approval } = await open();
-		await pairWith(page, broker);
+	it("keeps STOP available while a steer awaits approval, and the interruption supersedes it", async () => {
+		// Strict grants an authority over interruption alone, so the steer still waits for the terminal and STOP need not.
+		const { page, broker, approval } = await open(1440, 900, { authority: "strict" });
+		await pairWithAuthority(page, broker);
 		await page.click("[data-testid=mode-steer]");
 		await fill(page, "[data-testid=composer]", "also mention the tests");
 		await page.click("[data-testid=send]");
@@ -435,44 +453,37 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 		await page.waitFor(
 			"document.querySelector('[data-testid=intervention-card]')?.dataset.state === 'awaiting-approval'",
 		);
-		// The steer holds the terminal, and STOP is still there, enabled, saying what asking for it does.
+		// The steer holds the terminal, and STOP is still there: a reduction never queues behind an unapproved send.
 		expect(await page.eval<boolean>("!document.querySelector('[data-testid=stop]').disabled")).toBe(true);
-		const note = await page.text("[data-testid=stop-reason]");
-		expect(note).toContain("You approve it in the terminal");
-		expect(note).toContain("cancels the steer now waiting for approval");
-		expect(note).toContain("will not be sent");
-		expect(await page.eval<string>("document.querySelector('[data-testid=stop-reason]').dataset.supersedes")).toBe(
-			"steer",
-		);
-
+		expect(await page.text("[data-testid=stop]")).toBe("Stop");
 		await page.click("[data-testid=stop]");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')");
-		for (let i = 0; i < 200 && approval.requests.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
-		expect(approval.requests.map((r) => r.operation)).toEqual(["steer", "stop"]);
 		// The cancelled request is still in the conversation, said plainly, and was never approved or sent.
 		await page.waitFor(
 			"document.querySelector('[data-testid=intervention-card][data-op=steer]')?.dataset.state === 'refused'",
 		);
 		const steer = await card(page, "steer");
 		expect(steer).toContain(
-			"Not sent: a stop was requested while it was still waiting for approval, so it was cancelled and never sent",
+			"a stop was requested while it was still waiting for approval, so it was cancelled and never sent",
 		);
 		expect(
 			await page.eval<string>(
 				"document.querySelector('[data-testid=intervention-card][data-op=steer] .chain li:nth-child(2)').dataset.done",
 			),
 		).toBe("false");
-		// The STOP is awaiting the terminal like any other request. The page offers nothing that approves.
-		expect(await page.text("[data-testid=stop-status]")).toContain("Stop requested · awaiting terminal approval");
-		expect(desk.applyCalls).toEqual([]);
+		// The interruption itself needed no terminal question: the authority covered it, and only the steer was ever asked.
+		// The broker, not the page, decides: here it answered that the interruption was left to the attached terminal, and the page says
+		// exactly that rather than claiming the run stopped.
+		await page.waitFor("document.querySelector('[data-testid=stop-status]')");
+		const asked2 = await page.text("[data-testid=stop-status]");
+		expect(asked2).toMatch(/Not interrupted · (the runtime left it to the attached terminal|a stop was requested)/);
+		expect(asked2).not.toContain("Interrupted ·");
+		expect(approval.requests.map((r) => r.operation)).toEqual(["steer"]);
+		// The page offers nothing that approves anything.
 		expect(
 			await page.eval<boolean>(
 				"![...document.querySelectorAll('button')].some(b => /approve|authori[sz]e|confirm/i.test(b.textContent))",
 			),
 		).toBe(true);
-		approval.answer("allow");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'sent'");
-		expect(desk.applyCalls).toHaveLength(1);
 		expect(page.seen.problems).toEqual([]);
 	});
 

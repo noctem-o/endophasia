@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
 import { WorkbenchBrokerV0, type WorkbenchProjectSourceV0 } from "../adapters/pi/workbench.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import type { EndoExecutionProtectionStatusV0 } from "../runtime/contracts/execution-protection.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
@@ -73,7 +74,21 @@ const fill = (page: Page, selector: string, value: string) =>
 			"); e.dispatchEvent(new Event('input', { bubbles: true })); })()",
 	);
 
-async function open(width: number, height: number, options: { running?: boolean; field?: boolean } = {}) {
+/** A STAND-IN execution boundary, reported as enforced: it makes an Everyday session authority issuable. It confines nothing. */
+const ENFORCED: EndoExecutionProtectionStatusV0 = {
+	state: "enforced",
+	level: "workspace",
+	mechanism: "test-stand-in.v0",
+	session: "endo.session.pi.fake-session-1",
+	workspaceRoot: "/work/project",
+	limitations: [],
+};
+
+async function open(
+	width: number,
+	height: number,
+	options: { running?: boolean; field?: boolean; authority?: boolean } = {},
+) {
 	const session = new FakeSession();
 	session.runActive = options.running ?? true;
 	const approval = new Approval();
@@ -85,6 +100,17 @@ async function open(width: number, height: number, options: { running?: boolean;
 		approver: approval.approver,
 		interventions: new FakeDesk(session),
 		project: source,
+		// Interruption is its own operation and only a session authority covers it; the STOP suite measures the control as an operator
+		// meets it where the page may make one. Everything else in this file reads the same launch either way.
+		...(options.authority === true
+			? {
+					control: {
+						mode: "strict" as const,
+						workspaceRoot: "/work/project",
+						protection: { observe: () => ENFORCED },
+					},
+				}
+			: {}),
 	});
 	const server = await serve(developStore(), { ui, workbench: broker, readBudget: { duty: 1, burstMs: 1e6 } });
 	session.live_({ type: "agent_start", record: {} });
@@ -106,7 +132,11 @@ async function open(width: number, height: number, options: { running?: boolean;
 		await page.click("[data-testid=appearance-field]");
 		await page.waitFor("document.querySelector('#develop-workspace').dataset.appearance === 'field'");
 	}
-	await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+	await fill(
+		page,
+		"[data-testid=pair-code]",
+		broker.issuePairingCode(options.authority === true ? { control: true } : {}).code,
+	);
 	await page.click("[data-testid=pair-submit]");
 	await page.waitFor("document.querySelector('[data-testid=composer]')");
 	if (width >= 1024)
@@ -208,7 +238,14 @@ suite("the head of the work", () => {
 		expect(await page.eval<string>("getComputedStyle(document.querySelector('.session-head')).display")).toBe(
 			"contents",
 		);
-		await page.eval("window.scrollTo(0, document.documentElement.scrollHeight)");
+		// The scroll a phone actually makes. It is repeated until the page is at its end, because the browser under a full parallel run
+		// can take more than one turn to apply it; the measurement is of the docked strip, not of how quickly the scroll lands.
+		await page.waitFor("document.fonts.status === 'loaded'");
+		await page.eval(
+			"(() => { for (let i = 0; i < 4; i++) window.scrollTo(0, document.documentElement.scrollHeight); })()",
+		);
+		await page.waitFor("window.scrollY >= document.documentElement.scrollHeight - innerHeight - 1");
+		await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
 		const strip = await box(page, "[data-testid=run-strip]");
 		expect(strip?.top).toBe(0);
 		expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
@@ -221,7 +258,7 @@ suite("STOP on a dark screen", () => {
 			(field ? "Field" : "Instrument") +
 				": a graphite control with readable text, a visible border and a focus ring, never a lamp",
 			async () => {
-				const { page } = await open(1440, 900, { field });
+				const { page } = await open(1440, 900, { field, authority: true });
 				// Measure the settled colours, not a frame of the button's colour transition (it runs when the stop becomes enabled).
 				const settled = "document.querySelector('[data-testid=stop]').getAnimations().length === 0";
 				await page.waitFor(settled);
@@ -230,7 +267,7 @@ suite("STOP on a dark screen", () => {
 						COLOUR +
 						" const b = document.querySelector('[data-testid=stop]'); const s = getComputedStyle(b); return { text: ratio(s.color, s.backgroundColor), fill: lum(s.backgroundColor), words: b.textContent }; })()",
 				);
-				expect(look.words).toBe("Request stop");
+				expect(look.words).toBe("Stop");
 				expect(look.text).toBeGreaterThanOrEqual(7);
 				// The border against what is painted on either side of it, read back from a screenshot: Field's strip is transparent, so
 				// its ground is whatever the field draws there, not a computed colour.

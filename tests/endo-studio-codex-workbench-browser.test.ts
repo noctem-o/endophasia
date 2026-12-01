@@ -283,17 +283,8 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 
 	it("renders unmistakable read-only pending native approval banner, targeted turn/interrupt flow, XSS-safe text, and disconnect teardown", async () => {
 		let resolveNative: ((d: ReturnType<typeof buildCodexNativeApprovalDecisionV0> | null) => void) | null = null;
-		let resolveStop: ((v: { approved: true; mechanism: "terminal-phrase" }) => void) | null = null;
 		const studio = await launchCodexStudio({
 			scenario: "native-approval-cmd",
-			approver: (ctx) => {
-				if (ctx.prompt.operation === "stop") {
-					return new Promise((resolve) => {
-						resolveStop = resolve as (v: { approved: true; mechanism: "terminal-phrase" }) => void;
-					});
-				}
-				return Promise.resolve({ approved: true, mechanism: "terminal-phrase" });
-			},
 			onNativeApprovalRequest: (_req, signal) =>
 				new Promise((resolve) => {
 					resolveNative = resolve;
@@ -307,8 +298,11 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		await page.goto(studio.url);
 		await page.waitFor('document.querySelector("[data-testid=pair-code]")');
 
-		const { code } = studio.broker.issuePairingCode();
-		await fillInput(page, "[data-testid=pair-code]", code);
+		// A code that carries authority over interruption alone: Codex stays Strict-only for prompts, steers and native approvals, and a
+		// turn interruption is one operator act the page may make without a terminal question.
+		const issued = studio.broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fillInput(page, "[data-testid=pair-code]", issued.code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor('document.querySelector("[data-testid=composer]")');
 
@@ -328,26 +322,25 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		).toBe(0);
 		await maybeShot(page, "06-pending-native-approval-4k");
 
-		// Request targeted stop while native approval is pending.
+		// Ask for the targeted interruption while the native approval is pending. Codex's own terminal owns that question, so the page
+		// is told the interruption was left there and nothing is dispatched: it never claims a turn stopped without Codex saying so.
 		await page.waitFor(
 			'document.querySelector("[data-testid=stop]") && !document.querySelector("[data-testid=stop]").disabled',
 		);
+		expect(await page.text("[data-testid=stop]")).toBe("Stop");
+		expect(
+			await page.eval<string | null>('document.querySelector("[data-testid=stop]").getAttribute("data-turn")'),
+		).not.toBeNull();
 		await page.click("[data-testid=stop]");
 		await page.waitFor(
-			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "awaiting-approval"',
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "refused"',
 		);
-		expect(resolveStop).not.toBeNull();
-		resolveStop!({ approved: true, mechanism: "terminal-phrase" });
-
-		// Wait for interruption observed and native approval banner cleared.
+		expect(await page.text("[data-testid=stop-status]")).toContain("the runtime left it to the attached terminal");
+		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
+		await maybeShot(page, "07-interruption-left-to-terminal");
+		// The native approval is the question the terminal is holding: answering it lets the turn go on.
+		resolveNative!(null);
 		await page.waitFor('!document.querySelector("[data-testid=codex-native-approvals]")');
-		await page.waitFor(
-			'document.querySelector("[data-testid=intervention-card]")?.textContent?.includes("Codex acknowledged the targeted turn/interrupt request")',
-		);
-		await page.waitFor(
-			'document.querySelector("[data-testid=run-ended]")?.textContent?.includes("interrupted, as Codex reported")',
-		);
-		await maybeShot(page, "07-interrupted-turn-4k");
 
 		// Simulate disconnect between reads -> transcript cleared & disconnected message rendered honestly.
 		await page.waitFor('!document.querySelector("#workbench-refresh")?.disabled');
@@ -360,6 +353,44 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		expect(resolveNative).not.toBeNull();
 		// A background project/transcript read racing with disconnect teardown may receive a legitimate 401 grant-required; no other console/CSP/JS error is permitted.
 		expect(page.seen.problems.filter((p) => !/401/.test(p))).toEqual([]);
+	}, 60_000);
+
+	it("offers the interruption Codex's authority names, and reports the terminal as the way when Codex leaves it there", async () => {
+		// Codex is Strict-only for its own flows: even where a session authority covers `interrupt`, its interruption is answered in the
+		// attached terminal. This is the page's half of that: the control is offered and named, one act is made, and the answer — refused,
+		// left to the terminal — is shown as the runtime gave it, with nothing dispatched and nothing claimed.
+		const studio = await launchCodexStudio({ scenario: "slow-turn" });
+		const page = await browser!.open(1440, 900);
+		cleanups.push(() => page.close());
+		await page.goto(studio.url);
+		await page.waitFor('document.querySelector("[data-testid=pair-code]")');
+		const issued = studio.broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fillInput(page, "[data-testid=pair-code]", issued.code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor('document.querySelector("[data-testid=composer]")');
+		await fillInput(page, "[data-testid=composer]", "Start a turn that stays open.");
+		await page.click("[data-testid=send]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=stop]") && !document.querySelector("[data-testid=stop]").disabled',
+		);
+		const target = await page.eval<string | null>(
+			'document.querySelector("[data-testid=stop]").getAttribute("data-turn")',
+		);
+		expect(target).not.toBeNull();
+		await page.click("[data-testid=stop]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "refused"',
+		);
+		expect(await page.text("[data-testid=stop-status]")).toContain("the runtime left it to the attached terminal");
+		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
+		// Nothing on the page approves it, and nothing is called stopped.
+		expect(
+			await page.eval<boolean>(
+				'![...document.querySelectorAll("button")].some(b => /approve|authori[sz]e|confirm/i.test(b.textContent))',
+			),
+		).toBe(true);
+		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 
 	it("renders untrusted HTML and script payloads strictly as inert text with zero XSS execution", async () => {

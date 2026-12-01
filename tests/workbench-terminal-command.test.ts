@@ -38,7 +38,7 @@ describe("the workbench terminal's own command, found in a message", () => {
 		expect(terminalCommandWords({ command: "attempt" })).toContain("Type it at the attached terminal");
 		expect(terminalCommandWords({ command: "attempt" })).toContain("would not send the attempt's brief");
 		expect(terminalCommandWords({ command: "pair" })).toContain("`pair`");
-		expect(terminalCommandWords({ command: "revoke" })).toContain("Give up session control");
+		expect(terminalCommandWords({ command: "revoke" })).toContain("Give up session authority");
 		expect(terminalCommandWords({ command: "revoke" })).toContain("revoke nothing");
 		expect(terminalCommandWords({ command: "control" })).toContain("grant nothing");
 	});

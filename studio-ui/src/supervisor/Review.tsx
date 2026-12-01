@@ -23,7 +23,7 @@ const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour
 function whoDecides(item: ReviewItem): string {
 	if (item.approval === "terminal")
 		return item.kind === "native" ? "Codex decides in the attached terminal" : "Terminal approval required";
-	if (item.approval === "session-grant") return "Session control sends this";
+	if (item.approval === "session-grant") return "Session authority sends this";
 	return "Held here, not sent";
 }
 
@@ -34,7 +34,7 @@ function boundary(item: ReviewItem): string {
 			? "Codex decides this in the attached terminal, by its own protocol. Studio cannot answer it and does not pretend to."
 			: "This policy requires independent terminal approval. Studio shows the request; it cannot approve it. Type the phrase shown in the attached terminal.";
 	if (item.approval === "session-grant")
-		return "This page holds session control for this operation: releasing it sends at once and is recorded as authorised by the session grant, not by a terminal approval.";
+		return "This page holds session authority for this operation: releasing it sends at once and is recorded as authorised by the session authority, not by a terminal approval.";
 	return "Held in this window only: nothing is sent until you release it, and releasing it only asks — it approves nothing.";
 }
 

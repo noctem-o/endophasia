@@ -63,8 +63,10 @@ import {
 } from "./model/representation-wire.ts";
 import type { ReadRequest } from "./model/state.ts";
 import {
+	readWorkbenchAuthority,
 	readWorkbenchCommand,
 	readWorkbenchGrant,
+	readWorkbenchInterrupt,
 	readWorkbenchIntervention,
 	readWorkbenchStatus,
 	readWorkbenchTranscript,
@@ -349,6 +351,23 @@ export async function fetchWorkbench(
 			return bad("Invalid intervention reference.");
 		route = `./api/v0/workbench/intervention/${request.kind === "withdraw" ? "discard" : "check"}`;
 		body = JSON.stringify({ proposalId: request.proposalId });
+	} else if (request.kind === "authority") {
+		route = "./api/v0/workbench/authority";
+	} else if (request.kind === "interrupt") {
+		// One operator act against the run that is open, named as this page saw it: a successor run is never touched.
+		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
+		if (request.targetTurnId !== null && (request.targetTurnId.length === 0 || request.targetTurnId.length > 200))
+			return bad("Invalid turn reference.");
+		route = "./api/v0/workbench/interrupt/request";
+		body = JSON.stringify(
+			request.targetTurnId === null
+				? { nonce: request.nonce }
+				: { targetTurnId: request.targetTurnId, nonce: request.nonce },
+		);
+	} else if (request.kind === "interrupt-view") {
+		if (request.requestId.length === 0 || request.requestId.length > 200)
+			return bad("Invalid interruption reference.");
+		route = `./api/v0/workbench/interrupt/${request.requestId}`;
 	} else if (request.kind === "command" || request.kind === "discard") {
 		if (!/^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(request.proposalId))
 			return bad("Invalid prompt reference.");
@@ -399,6 +418,12 @@ export async function fetchWorkbench(
 		} else if (request.kind === "pair") {
 			const record = readWorkbenchGrant(json);
 			if (record !== null) return { kind: "grant", record };
+		} else if (request.kind === "authority") {
+			const record = readWorkbenchAuthority(json);
+			if (record !== null) return { kind: "authority", record };
+		} else if (request.kind === "interrupt" || request.kind === "interrupt-view") {
+			const record = readWorkbenchInterrupt(json);
+			if (record !== null) return { kind: "interrupt", record };
 		} else if (request.kind === "intervene" || request.kind === "withdraw" || request.kind === "check") {
 			const record = readWorkbenchIntervention(json);
 			if (record !== null) return { kind: "intervention", record };

@@ -97,7 +97,11 @@ async function openPi(width = 1440, height = 900) {
 	await page.waitFor("document.querySelector('[data-testid=live-row]')");
 	await page.settled();
 	const pair = async () => {
-		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+		// A code that carries authority: an interruption is its own operation, and the page may make it. Codex itself stays Strict-only
+		// for prompts, steers and native approvals, which are approved in its own terminal whatever this page holds.
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fill(page, "[data-testid=pair-code]", issued.code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor("document.querySelector('[data-testid=composer]')");
 		await page.settled();
@@ -179,7 +183,11 @@ suite("a narrow window", () => {
 		expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth + 1")).toBe(true);
 		await page.click("[data-testid=live-row]");
 		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
-		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+		// A code that carries authority: an interruption is its own operation, and the page may make it. Codex itself stays Strict-only
+		// for prompts, steers and native approvals, which are approved in its own terminal whatever this page holds.
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fill(page, "[data-testid=pair-code]", issued.code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor("document.querySelector('[data-testid=composer]')");
 		await page.settled();
@@ -327,7 +335,11 @@ suite("a protocol-shaped native approval", () => {
 		await page.settled();
 		await page.click("button[data-workspace=develop]");
 		await page.waitFor("document.querySelector('[data-testid=live-row]')");
-		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+		// A code that carries authority: an interruption is its own operation, and the page may make it. Codex itself stays Strict-only
+		// for prompts, steers and native approvals, which are approved in its own terminal whatever this page holds.
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fill(page, "[data-testid=pair-code]", issued.code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor("document.querySelector('[data-testid=composer]')");
 		// The turn that raises a native approval.
@@ -351,13 +363,14 @@ suite("a protocol-shaped native approval", () => {
 		const rail = await page.text("[data-testid=rail-item][data-attachment-kind=live]");
 		expect(rail).toContain("waiting on you");
 		expect(rail).toContain("turn");
-		// A pending native approval does not block a targeted stop.
+		// A pending native approval does not block a targeted interruption, and the target is the turn Codex named.
 		await page.waitFor(
 			"document.querySelector('[data-testid=stop]') && !document.querySelector('[data-testid=stop]').disabled",
 		);
 		expect(
 			await page.eval<string | null>("document.querySelector('[data-testid=stop]').dataset.turn"),
 		).not.toBeNull();
+		expect(await page.text("[data-testid=authority-control]")).toContain("Session authority on · interrupt");
 		await shot(page, "05-native-approval-and-stop");
 		(resolveNative as (() => void) | null)?.();
 	});

@@ -57,6 +57,8 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 		});
 	}, [ended, listed]);
 	const reading = useRef<(() => Promise<void>) | null>(null);
+	/** The abort signal of the read in flight, so a second read of the same launch can be cut with it. */
+	const signal = useRef<AbortSignal | null>(null);
 
 	// Bumped when a grant is issued. A read that began before it carries an older status (paired: false) that must not be applied over the
 	// new grant, which no later status can bring back: the broker never repeats the token.
@@ -78,6 +80,7 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 		const since = request.kind === "pair" ? generation.current.beginPair() : generation.current.beginRead();
 		const abort = controller.current ?? new AbortController();
 		controller.current = abort;
+		signal.current = abort.signal;
 		const reply = await fetchWorkbench(request, latest.current.grant, abort.signal, pinned);
 		if (
 			abort.signal.aborted ||
@@ -89,6 +92,19 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 		latest.current = reduceWorkbench(latest.current, { type: "reply", reply, at });
 		dispatch({ type: "reply", reply, at });
 		return reply;
+	}, []);
+
+	/**
+	 * What this page holds: the mode in effect, what bounds the agent, and the standing session authority. Its own route, so `status`
+	 * keeps the exact shape the page already gates it by. A broker that does not serve it leaves the panel to the status it does serve,
+	 * rather than showing an error the operator cannot act on.
+	 */
+	const readAuthority = useCallback(async (signal: AbortSignal): Promise<void> => {
+		const reply = await fetchWorkbench({ kind: "authority" }, latest.current.grant, signal);
+		if (signal.aborted || reply.kind !== "authority") return;
+		const at = new Date();
+		latest.current = reduceWorkbench(latest.current, { type: "reply", reply, at });
+		dispatch({ type: "reply", reply, at });
 	}, []);
 
 	const schedule = useCallback(() => {
@@ -116,6 +132,8 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 		dispatch({ type: "started" });
 		try {
 			const status = await send({ kind: "status" });
+			if (shown.current && latest.current.availability === "available")
+				await readAuthority(signal.current ?? new AbortController().signal);
 			if (
 				shown.current &&
 				since === generation.current.current &&
@@ -143,7 +161,7 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 			if (again.current && shown.current) queueMicrotask(() => void reading.current?.());
 			else queueMicrotask(schedule);
 		}
-	}, [send, schedule]);
+	}, [send, schedule, readAuthority]);
 	reading.current = read;
 
 	useEffect(() => {
@@ -240,7 +258,16 @@ export function useWorkbench(active: boolean, discoverHost = false) {
 			latest.current = reduceWorkbench(latest.current, { type: "unpair" });
 			dispatch({ type: "unpair" });
 		},
-		/** Give up this page's session control. The page stays paired: every request waits for the terminal again. */
+		/** One operator act against the run that is open. The page never says "stopped": the interruption's own view does. */
+		interrupt: async (targetTurnId: string | null) => {
+			dispatch({ type: "interrupt-started" });
+			const reply = await send({ kind: "interrupt", targetTurnId, nonce: nonce() }, target);
+			if (reply.kind === "interrupt" || reply.kind === "failure") void read();
+			return reply;
+		},
+		/** Clear the interruption's own outcome from the strip; nothing about the run changes. */
+		dismissInterrupt: () => dispatch({ type: "interrupt-dismissed" }),
+		/** Give up this page's session authority. The page stays paired: every request waits for the terminal again. */
 		relinquish: async () => {
 			await send({ kind: "relinquish" });
 			void read();

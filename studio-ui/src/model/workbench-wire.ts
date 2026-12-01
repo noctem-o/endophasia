@@ -50,7 +50,11 @@ export const ATTEMPT_REFUSALS = [
 	"storage-failed",
 ] as const;
 export type AttemptRefusal = (typeof ATTEMPT_REFUSALS)[number];
+/** `interrupt` is the operation class; `stop` is the historical name the wire still accepts for it. */
 export type InterventionOperation = "steer" | "queue" | "stop";
+export type AuthorityOperation = "prompt" | "steer" | "queue" | "interrupt";
+export type InteractionMode = "everyday" | "strict";
+export type ProtectionProfile = "none" | "workspace" | "restricted";
 export type AuthorizedBy = "terminal" | "session-grant";
 /** The launch's mode (DEVELOP-UX-002): chosen on the terminal's command line. Nothing this page sends selects or raises it. */
 export type WorkbenchMode = "everyday" | "protected" | "strict";
@@ -65,6 +69,7 @@ export const CONTROL_END_REASONS = [
 	"runner-changed",
 	"workspace-changed",
 	"protection-lost",
+	"policy-changed",
 	"closing",
 ] as const;
 export type ControlEndReason = (typeof CONTROL_END_REASONS)[number];
@@ -575,7 +580,13 @@ export type WorkbenchRequest =
 	/** Give up this page's session control. It can only reduce what the page may do; nothing here asks for more. */
 	| { kind: "relinquish" }
 	| { kind: "withdraw"; proposalId: string }
-	| { kind: "check"; proposalId: string };
+	| { kind: "check"; proposalId: string }
+	/** What this page holds: the mode in effect, what bounds the agent, and the standing session authority. */
+	| { kind: "authority" }
+	/** One operator act against the run that is open. `targetTurnId` is the run the page saw; a successor is never touched. */
+	| { kind: "interrupt"; targetTurnId: string | null; nonce: string }
+	/** The current view of an interruption already requested. */
+	| { kind: "interrupt-view"; requestId: string };
 
 export type WorkbenchReply =
 	| { kind: "status"; record: WorkbenchStatus }
@@ -585,6 +596,8 @@ export type WorkbenchReply =
 	| { kind: "grant"; record: { grant: string; expiresAtMs: number } }
 	| { kind: "command"; record: WorkbenchCommand }
 	| { kind: "intervention"; record: WorkbenchIntervention }
+	| { kind: "authority"; record: WorkbenchAuthority }
+	| { kind: "interrupt"; record: WorkbenchInterrupt }
 	/** 404 on the status route: this server has no workbench (it is the read-only Studio). */
 	| { kind: "absent" }
 	| { kind: "failure"; status: number; code: string; message: string; retrySeconds: number | null };
@@ -609,6 +622,136 @@ export const ATTEMPT_REFUSAL_WORDS: Readonly<Record<AttemptRefusal, string>> = {
 	"storage-failed": "its authorisation could not be recorded",
 };
 
+/**
+ * What this page holds, on its own route (`endo.workbench-authority.v0`): the mode in effect, what bounds the agent, and the standing
+ * session authority with its basis and any configured budget. `status` keeps its exact pre-change shape, so this is the only place the
+ * authority is readable (docs/designs/develop-control-plane-everyday.md §0.3).
+ */
+export interface WorkbenchAuthority {
+	schemaVersion: "endo.workbench-authority.v0";
+	launchId: string;
+	harness: "pi" | "codex";
+	mode: { requested: InteractionMode; effective: InteractionMode; reason: string | null };
+	protection: {
+		profile: ProtectionProfile;
+		state: "enforced" | "not-enforced" | "unknown";
+		level: "none" | "workspace" | "restricted";
+		mechanism: string | null;
+		limitations: string[];
+	};
+	authority: {
+		state: "active" | "none";
+		holder: boolean;
+		profile: ProtectionProfile;
+		armed: boolean;
+		authorityId: string | null;
+		operations: AuthorityOperation[];
+		basis: string | null;
+		grantedAtMs: number | null;
+		/** Null when the operator configured no budget. Never rendered as a countdown when null. */
+		endsAtMs: number | null;
+		sendsLeft: number | null;
+		workspaceRoot: string | null;
+		ended: ControlEndReason | null;
+	};
+}
+/** One interruption's own view: `accepted` is not "interrupted", and only `confirmed-interrupted` means the run was seen to end. */
+export interface WorkbenchInterrupt {
+	schemaVersion: "endo.workbench-authority.v0";
+	requestId: string | null;
+	targetTurnId: string | null;
+	state: "accepted" | "refused" | "unknown" | "confirmed-interrupted";
+	reason: string | null;
+	/** `session-authority` is the precise name; the runtime's interruption view still carries the older `session-grant` word. */
+	authorizedBy: "session-authority" | "session-grant" | null;
+	runEnded: string | null;
+}
+
+const INTERACTION_MODE = one("everyday", "strict");
+const PROFILE = one("none", "workspace", "restricted");
+const authorityRecord: Check = (v) =>
+	shape(v, {
+		schemaVersion: one("endo.workbench-authority.v0"),
+		launchId: (x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
+		harness: one("pi", "codex"),
+		mode: (m) =>
+			shape(m, { requested: INTERACTION_MODE, effective: INTERACTION_MODE, reason: eitherNull(text(400)) }),
+		protection: (p) =>
+			shape(p, {
+				profile: PROFILE,
+				state: one("enforced", "not-enforced", "unknown"),
+				level: one("none", "workspace", "restricted"),
+				mechanism: eitherNull(text(64)),
+				limitations: (x) => Array.isArray(x) && x.length <= 8 && list(text(400))(x),
+			}),
+		authority: (a) =>
+			shape(a, {
+				state: one("active", "none"),
+				holder: bool,
+				profile: PROFILE,
+				armed: bool,
+				authorityId: eitherNull(
+					(x) => typeof x === "string" && /^endo\.evidence\.workbench-session-authority-[0-9a-f]{32}$/.test(x),
+				),
+				operations: (x) =>
+					Array.isArray(x) &&
+					x.length <= 4 &&
+					new Set(x).size === x.length &&
+					list(one("prompt", "steer", "queue", "interrupt"))(x),
+				basis: eitherNull(text(64)),
+				grantedAtMs: eitherNull(count),
+				endsAtMs: eitherNull(count),
+				sendsLeft: eitherNull(count),
+				workspaceRoot: eitherNull(text(4096)),
+				ended: eitherNull(one(...CONTROL_END_REASONS)),
+			}),
+	}) && authorityConsistent(v as unknown as WorkbenchAuthority);
+
+/** Only the holder is told the authority's identity and scope; a body that says otherwise is refused whole. */
+const authorityConsistent = (a: WorkbenchAuthority): boolean =>
+	a.authority.holder
+		? a.authority.state === "active" &&
+			a.authority.authorityId !== null &&
+			a.authority.operations.length > 0 &&
+			a.authority.workspaceRoot !== null
+		: a.authority.authorityId === null && a.authority.operations.length === 0 && a.authority.workspaceRoot === null;
+
+export const readWorkbenchAuthority = (v: unknown): WorkbenchAuthority | null =>
+	authorityRecord(v) ? (v as unknown as WorkbenchAuthority) : null;
+
+const interruptCore = {
+	schemaVersion: one("endo.workbench-authority.v0"),
+	requestId: eitherNull((x) => typeof x === "string" && x.length <= 200),
+	targetTurnId: eitherNull(text(200)),
+	state: one("accepted", "refused", "unknown", "confirmed-interrupted"),
+	reason: eitherNull((x) => typeof x === "string" && /^[a-z0-9-]{1,48}$/.test(x)),
+};
+/**
+ * The runtime's interruption view, in its two shapes: five members when nothing was open to interrupt, and those five plus who authorised
+ * it and how the run ended when one was acted on. `shape` is exact, so both are written out rather than one being read as a superset.
+ */
+const interruptRecord: Check = (v) =>
+	shape(v, interruptCore) ||
+	shape(v, {
+		...interruptCore,
+		authorizedBy: eitherNull(one("session-authority", "session-grant")),
+		runEnded: eitherNull((x) => typeof x === "string" && /^[a-z-]{1,32}$/.test(x)),
+	});
+
+export const readWorkbenchInterrupt = (v: unknown): WorkbenchInterrupt | null => {
+	if (!interruptRecord(v)) return null;
+	const r = v as Record<string, unknown>;
+	return {
+		schemaVersion: "endo.workbench-authority.v0",
+		requestId: r.requestId as string | null,
+		targetTurnId: r.targetTurnId as string | null,
+		state: r.state as WorkbenchInterrupt["state"],
+		reason: r.reason as string | null,
+		authorizedBy: (r.authorizedBy ?? null) as WorkbenchInterrupt["authorizedBy"],
+		runEnded: (r.runEnded ?? null) as string | null,
+	};
+};
+
 const FIXED: Record<string, string> = {
 	"stale-target": "The selected attachment or runner changed. Refresh and review the live target before asking again.",
 	"pairing-refused":
@@ -621,6 +764,12 @@ const FIXED: Record<string, string> = {
 	"check-busy": "Other evidence checks are running. Try again in a moment; nothing was asked of the capture.",
 	closing: "The session is closing. Closing it checks the capture once more and records what it shows.",
 	"not-withdrawable": "That prompt is no longer waiting for approval.",
+	"needs-terminal":
+		"This page holds no session authority that covers interruption, so nothing was sent. Interrupt the run on the attached terminal.",
+	"authorization-required":
+		"This policy does not let this page interrupt. Nothing was sent: the attached terminal is the only way in.",
+	"stale-turn": "That run is no longer the one open. Nothing was interrupted; read the session again before trying.",
+	"no-run": "Nothing was open to interrupt.",
 	"not-recording": "The session is not recording, so nothing was requested.",
 	"no-session-control": "This page holds no session control to give up.",
 	forbidden: "The workbench refused this request.",

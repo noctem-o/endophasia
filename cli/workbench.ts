@@ -23,7 +23,7 @@ import {
 	DevelopAttemptDispatchV0,
 } from "../runtime/contracts/develop-attempt-dispatch.ts";
 import type { EndoExecutionProtectionV0 } from "../runtime/contracts/execution-protection.ts";
-import type { EndoWorkbenchModeV0 } from "../runtime/contracts/session-control.ts";
+import type { EndoInteractionModeV0, EndoProtectionProfileV0 } from "../runtime/contracts/session-authority.ts";
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
@@ -76,19 +76,36 @@ const EFFECT_WORDS: Readonly<Record<"prompt" | "attempt" | "steer" | "queue" | "
 };
 
 const SESSION_CONTROL_END_WORDS: Readonly<Record<string, string>> = {
-	expired: "its time ran out",
-	"budget-spent": "its count of sends was used up",
+	expired: "the budget it was given ran out",
+	"budget-spent": "the count of sends it was given was used up",
+	"policy-changed": "this launch's interaction mode or protection profile changed",
 	"revoked-on-terminal": "revoked here",
 	"revoked-by-page": "given up by the page",
 	"re-paired": "a page was paired again, so the page that held it is no longer the paired one",
 	"session-changed": "the connected session is not the one it was granted for",
 	"runner-changed": "the identified runner is not the one it was granted for",
 	"workspace-changed": "the workspace is not the one it was granted for",
-	"protection-lost": "the agent's execution boundary is no longer observed as enforced",
+	"protection-lost": "the execution boundary this launch requires is no longer observed as enforced",
 	closing: "the session is closing",
 };
 
 const hhmmss = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour12: false });
+
+/**
+ * What bounds the agent, in the terminal's own words. It is never called containment unless a provider observed it, and `none` is
+ * named as what it is (docs/designs/develop-everyday-first-001.md §4.1).
+ */
+export const protectionWords = (
+	protection: { state: string; level: string; mechanism: string | null; limitations: readonly string[] },
+	profile: string,
+): string => {
+	const asked = profile === "none" ? "" : ` (this launch requires ${profile})`;
+	if (protection.state === "enforced")
+		return `workbench: protection${asked}: ${protection.mechanism} is observed as enforced at level ${protection.level}. The agent's writes and reads are bounded by it.`;
+	if (protection.state === "unknown")
+		return `workbench: protection${asked}: the execution boundary could not be observed, so it is treated as absent. ${protection.limitations.join(" ")}`;
+	return `workbench: protection${asked}: none is enforced for this launch, so the agent runs with your permissions. ${protection.limitations.join(" ")}`;
+};
 
 /**
  * The short confirmation's alphabet (`--confirm short`, DEVELOP-UX-002 §6): lower case, no character that reads as another. It has no
@@ -105,6 +122,30 @@ const minutes = (ms: number): string => {
 };
 
 /**
+ * What ends a session authority, in the words of the terminal (docs/designs/develop-everyday-first-001.md §4.4). No budget is the
+ * ordinary case: it says so rather than showing a countdown it does not have.
+ */
+export const budgetWords = (authority: {
+	endsAtMs?: number | null;
+	lifetimeMs?: number | null;
+	maxSends: number | null;
+}): string => {
+	const endsAt = authority.endsAtMs ?? null;
+	const minutesLeft = authority.lifetimeMs ?? null;
+	const limits = [
+		...(endsAt === null
+			? minutesLeft === null
+				? []
+				: [`for ${minutes(minutesLeft)}`]
+			: [`until ${hhmmss(endsAt)}`]),
+		...(authority.maxSends === null ? [] : [`or ${authority.maxSends} sends, whichever comes first`]),
+	];
+	return limits.length === 0
+		? "It has no time limit and no send limit: it lasts for this session, or until you revoke it."
+		: `It lasts ${limits.join(" ")}.`;
+};
+
+/**
  * Start the workbench for an attached session. Order: the terminal is verified first, then the frontend and the dedicated cockpit key
  * (host), then the broker, then the listener; a failure before the last leaves nothing listening.
  */
@@ -116,13 +157,20 @@ export async function startWorkbenchV0(
 		cwd: string /** A registered project (`endo project add`) the operator named for this launch. */;
 		projectId?: string;
 		/**
-		 * The mode the operator asked for on this command line (DEVELOP-UX-002 §4.1). Absent: Strict, as before. Everyday and Protected
-		 * take effect only while `protection` observes an enforced boundary around the agent; otherwise Strict is what runs, and the
-		 * terminal says why.
+		 * The interaction mode the operator asked for on this command line (docs/designs/develop-everyday-first-001.md §4.1). Absent:
+		 * Strict, as before. Everyday needs no execution boundary: its authority comes from the operator's act on this terminal.
 		 */
-		mode?: EndoWorkbenchModeV0;
-		/** What observes the agent's execution boundary on this host. Absent: nothing is enforced. */
+		mode?: EndoInteractionModeV0;
+		/**
+		 * The protection profile this launch requires, if any. `workspace` or `restricted` are refused before anything starts unless they
+		 * are observed as enforced; `none` is the ordinary local default and says so.
+		 */
+		profile?: EndoProtectionProfileV0;
+		/** What observes the agent's execution boundary on this host. Absent: nothing is enforced, and that is reported. */
 		protection?: EndoExecutionProtectionV0;
+		/** An explicitly configured ceiling for the session authority. Absent (the default): none. */
+		lifetimeMs?: number;
+		maxSends?: number;
 		isolated?: true;
 		/**
 		 * `short`: a question may also be answered with the four-character code shown for it (DEVELOP-UX-002 §6). Authority stays on this
@@ -257,18 +305,21 @@ export async function startWorkbenchV0(
 	const broker = new WorkbenchBrokerV0({
 		control: {
 			mode,
+			...(options.profile === undefined ? {} : { profile: options.profile }),
 			workspaceRoot,
 			...(options.protection === undefined ? {} : { protection: options.protection }),
+			...(options.lifetimeMs === undefined ? {} : { lifetimeMs: options.lifetimeMs }),
+			...(options.maxSends === undefined ? {} : { maxSends: options.maxSends }),
 		},
 		onSessionControl: (event) => {
 			if (event.type === "granted")
 				write(
-					`\nworkbench: SESSION CONTROL is now held by the page that typed that code, until ${hhmmss(event.grant.expiresAtMs)} or ${event.grant.maxSends} sends: ${event.grant.operations.join(", ")} are sent without asking here. Type \`revoke\` to end it now.\n`,
+					`\nworkbench: SESSION AUTHORITY is now held by the page that typed that code: ${event.authority.operations.join(", ")} are sent without asking here, in ${event.authority.workspaceRoot}. ${budgetWords(event.authority)} Type \`revoke\` to end it now.\n`,
 				);
-			// A session that is closing says so itself; a notice inviting a new grant would be noise.
+			// A session that is closing says so itself; a notice inviting a new authority would be noise.
 			else if (event.reason !== "closing")
 				write(
-					`\nworkbench: session control ENDED (${SESSION_CONTROL_END_WORDS[event.reason]}) after ${event.sends} send${event.sends === 1 ? "" : "s"}. Every request is approved here again. Type \`control\` for a new grant.\n`,
+					`\nworkbench: session authority ENDED (${SESSION_CONTROL_END_WORDS[event.reason]}) after ${event.sends} send${event.sends === 1 ? "" : "s"}. Every request is approved here again. Type \`control\` for a new authority.\n`,
 				);
 		},
 		session,
@@ -337,20 +388,20 @@ export async function startWorkbenchV0(
 	 */
 	const showCode = (control = false): void => {
 		const issued = broker.issuePairingCode({ control });
-		if (issued.control !== null)
+		if (issued.authority !== null)
 			write(
 				[
-					`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). THIS CODE ALSO GRANTS SESSION CONTROL.`,
-					`  The page that types it may send ${issued.control.operations.join(", ")} to this session WITHOUT asking here,`,
-					`  for ${minutes(issued.control.lifetimeMs)} or ${issued.control.maxSends} sends, whichever comes first, in ${issued.control.workspaceRoot}.`,
-					"  It cannot be extended, widened or renewed from a page; a reload or a new pairing ends it. Attempts are still approved here.",
-					"  Type `revoke` here to end it at once, or `pair` instead for a code that only lets a page read and ask.",
+					`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). THIS CODE ALSO GRANTS SESSION AUTHORITY.`,
+					`  The page that types it may send ${issued.authority.operations.join(", ")} to this session WITHOUT asking here,`,
+					`  in ${issued.authority.workspaceRoot}. ${budgetWords(issued.authority)}`,
+					"  It cannot be extended or widened from a page. It ends when the session, the attachment, the runner or the workspace changes, when you",
+					"  type `revoke` or close this, or when this code is replaced. A browser that reloads keeps it; another browser does not. Attempts are still approved here.",
 					"",
 				].join("\n"),
 			);
 		else
 			write(
-				`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). Type it into the page to let it ask for prompts and interventions.${issued.refused === null ? "" : ` It carries NO session control: ${issued.refused}`}\n`,
+				`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). Type it into the page to let it ask for prompts and interventions.${issued.refused === null ? "" : ` It carries NO session authority: ${issued.refused}`}\n`,
 			);
 	};
 	// The terminal is in raw mode, so Ctrl+C reaches readline, not the process: hand it to the same shutdown path a signal takes.
@@ -428,27 +479,23 @@ export async function startWorkbenchV0(
 	write(`workbench: ${launched.server.baseUrl}/\n`);
 	// The mode, said before the first code: what was asked for, what is in effect, and exactly what prevents the difference.
 	const control = broker.sessionControl();
-	if (mode !== "strict") {
-		if (control.mode.effective === mode)
-			write(
-				`workbench: mode ${mode.toUpperCase()}. The agent's execution boundary is observed as enforced (${control.protection.mechanism}, level ${control.protection.level}).\n`,
-			);
-		else
-			write(
-				[
-					`workbench: mode ${mode.toUpperCase()} was requested and is NOT in effect. STRICT is: every prompt, steer, queue and stop is approved here${options.confirm === "short" ? " (by its code or its phrase)" : ", by its phrase"}.`,
-					...(control.protection.limitations.length === 0
-						? [`  why: ${control.mode.reason ?? "no execution boundary is enforced for the agent"}`]
-						: control.protection.limitations.map((line, index) => `  ${index === 0 ? "why:" : "also:"} ${line}`)),
+	write(
+		mode === "everyday"
+			? [
+					"workbench: mode EVERYDAY. Pair with the code below and type `control` here (or pair with a code this terminal showed for `control`) to stop approving every request.",
+					"  Until then, each prompt, steer, queue and interrupt is approved here.",
+					protectionWords(control.protection, options.profile ?? "none"),
+					"",
+				].join("\n")
+			: [
+					`workbench: mode STRICT: every prompt, steer, queue and interrupt is approved here${options.confirm === "short" ? " (by its code or its phrase)" : ", by its phrase"}.`,
+					// A Strict launch may still hold an authority for interruption alone; say so, because it is a real thing the page can do.
+					"  Type `control` here if you want one page to be able to interrupt a run without asking (sending still needs this terminal).",
+					protectionWords(control.protection, options.profile ?? "none"),
 					"",
 				].join("\n"),
-			);
-	}
-	if (options.confirm === "short")
-		write(
-			"workbench: --confirm short: a request may be approved by the four-character code shown for it, here. It is recorded as a code, not as the phrase.\n",
-		);
-	showCode(control.mode.effective !== "strict");
+	);
+	showCode(mode === "everyday");
 	// Say what the page will be told about the project, in plain words, before the operator looks at it.
 	const workspace = broker.workspaceView();
 	if (workspace !== null)

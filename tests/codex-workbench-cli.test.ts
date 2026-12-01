@@ -147,6 +147,9 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			"--sandbox",
 			"read-only",
 			"--ephemeral",
+			// This suite is the Strict flow, said out loud: Everyday is the default since DEVELOP-EVERYDAY-FIRST-001 and sends no phrase.
+			"--mode",
+			"strict",
 		].join(" ");
 		const term = new Pty(cmd, { ...process.env, FAKE_CODEX_SCENARIO: "native-approval-cmd" });
 
@@ -250,6 +253,8 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			"--sandbox",
 			"read-only",
 			"--ephemeral",
+			"--mode",
+			"strict",
 		].join(" ");
 		const term = new Pty(cmd, { ...process.env, FAKE_CODEX_SCENARIO: "native-approval-cmd" });
 

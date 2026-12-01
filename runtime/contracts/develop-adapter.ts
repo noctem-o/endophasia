@@ -18,6 +18,7 @@
 import {
 	ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0,
 	ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0,
+	ENDO_GOVERNED_CONTROL_PATHS_V0,
 	type EndoAdapterCapabilityEntryV0,
 	type EndoAdapterCapabilityStandingV0,
 	type EndoAdapterNativeApprovalKindV0,
@@ -47,12 +48,8 @@ import {
 } from "../../protocol/harness.ts";
 import { isPlainJsonObjectV0 } from "../../protocol/primitives.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "./canonical-json.ts";
-import {
-	type EndoExecutionProtectionV0,
-	endoObserveProtectionV0,
-	endoProtectionHoldsV0,
-} from "./execution-protection.ts";
-import { isEndoSessionGrantIdV0 } from "./session-control.ts";
+import type { EndoExecutionProtectionV0 } from "./execution-protection.ts";
+import { isEndoSessionAuthorityRefV0 } from "./session-authority.ts";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Adapter interface (the smallest practical operational boundary)
@@ -100,15 +97,11 @@ export interface EndoDevelopLiveAdapterV0 {
 // Governed control-path ownership and payload digesting
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Governed control paths and the single integration source and harness family each is permitted to serve. */
-export const ENDO_GOVERNED_CONTROL_PATHS_V0: Readonly<
-	Record<string, { readonly source: string; readonly family: string }>
-> = Object.freeze(
-	Object.assign(Object.create(null) as Record<string, { readonly source: string; readonly family: string }>, {
-		"pi-workbench-broker": Object.freeze({ source: "pi-live", family: "pi" }),
-		"codex-live-controller": Object.freeze({ source: "codex-live", family: "codex" }),
-	}),
-);
+/**
+ * Governed control paths and the single integration source and harness family each is permitted to serve. Declared in the protocol so
+ * that a descriptor can be validated without the runtime (protocol/develop-adapter.ts, `everydayAuthority`).
+ */
+export { ENDO_GOVERNED_CONTROL_PATHS_V0 };
 
 const UNSAFE_TEXT = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const NATIVE_COMMAND_NAME = /^\/[a-z][a-z0-9_-]{0,63}$/;
@@ -246,7 +239,11 @@ export interface EndoDevelopAdmissionOptionsV0 {
 	mode?: "production" | "fixture";
 	/** Wall clock in ms for authorization expiry checks. Default `Date.now()`. */
 	nowMs?: number;
-	/** Observed execution protection boundary (required whenever `authority.mechanism === "session-grant"`). */
+	/**
+	 * The launch's observed execution protection. It is reported, and it no longer gates a session authority: a authority to send is
+	 * not containment (docs/designs/develop-everyday-first-001.md §2). A launch that requires a boundary enforces it at issue and at
+	 * every use, in runtime/contracts/session-authority.ts.
+	 */
 	protection?: EndoExecutionProtectionV0;
 }
 
@@ -584,8 +581,12 @@ export function endoEvaluateDevelopAdmissionV0(args: {
 	if (!(ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0 as readonly unknown[]).includes(authority.mechanism)) {
 		return refuse("missing-authority", "Authorization proof carries an unrecognized authorization mechanism.");
 	}
-	if (authority.mechanism !== "session-grant" && authority.sessionGrantId !== null) {
-		return refuse("missing-authority", "Non-grant authorization proof must not carry a sessionGrantId.");
+	if (
+		authority.mechanism !== "session-authority" &&
+		authority.mechanism !== "session-grant" &&
+		authority.sessionGrantId !== null
+	) {
+		return refuse("missing-authority", "A per-action authorization proof must not carry a session authority id.");
 	}
 	if (authority.operation !== request.kind) {
 		return refuse(
@@ -655,37 +656,25 @@ export function endoEvaluateDevelopAdmissionV0(args: {
 		return refuse("authority-expired", "Operator authorization has expired or carries non-finite timestamps.");
 	}
 
-	// 11. Session-grant guard: Pi Everyday eligibility NEVER generalizes to non-Pi runtimes.
-	if (authority.mechanism === "session-grant") {
+	// 11. Session authority: admitted only for the runtime whose OWN governed control path declares an Everyday profile
+	// (protocol/develop-adapter.ts `everydayAuthority`). It never generalises from one harness to another, and it is no longer
+	// conditional on an observed execution boundary: authority to send is not containment, and a launch that wants containment says so
+	// with its protection profile, which the runtime enforces where it observes it.
+	if (authority.mechanism === "session-authority" || authority.mechanism === "session-grant") {
+		const profile = descriptor.everydayAuthority;
 		if (
-			!descriptor.everydayGrantEligible ||
-			descriptor.harness.family !== "pi" ||
-			descriptor.session.source !== "pi-live" ||
-			descriptor.controlPath !== "pi-workbench-broker" ||
-			descriptor.synthetic
+			profile === null ||
+			descriptor.synthetic ||
+			profile.controlPath !== descriptor.controlPath ||
+			profile.source !== descriptor.session.source
 		) {
 			return refuse(
 				"session-grant-not-permitted",
-				"Session-control grants are not admitted for this runtime; explicit per-action terminal approval is required.",
+				"Session authority is not admitted for this runtime; explicit per-action terminal approval is required.",
 			);
 		}
-		if (!isEndoSessionGrantIdV0(authority.sessionGrantId)) {
-			return refuse("missing-authority", "A session-grant authorization must name a valid session grant id.");
-		}
-		const protection = endoObserveProtectionV0(args.options?.protection);
-		const nativeSession =
-			descriptor.session.key.status === "established" ? descriptor.session.key.id : currentSessionKey;
-		if (
-			descriptor.attachment.projectScope === null ||
-			!endoProtectionHoldsV0(protection, "workspace", {
-				session: nativeSession,
-				workspaceRoot: descriptor.attachment.projectScope,
-			})
-		) {
-			return refuse(
-				"protection-not-enforced",
-				"No enforced workspace execution boundary was observed for this session and workspace.",
-			);
+		if (!isEndoSessionAuthorityRefV0(authority.sessionGrantId)) {
+			return refuse("missing-authority", "A session-authority authorization must name a valid authority id.");
 		}
 	}
 

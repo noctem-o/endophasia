@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,6 +74,8 @@ async function createCodexBroker(
 		withGit?: boolean;
 		now?: () => number;
 		approvalWindowMs?: number;
+		/** A session authority for the launch (DEVELOP-EVERYDAY-FIRST-001); absent is Strict. */
+		control?: { mode: "everyday" | "strict"; profile?: "none" | "workspace" | "restricted" };
 	} = {},
 ) {
 	const root = makeTempDir("endo-codex-wb-store-");
@@ -118,6 +120,17 @@ async function createCodexBroker(
 		...(options.withGit ? { project: new GitProjectInspectorV0({ cwd }) } : {}),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.approvalWindowMs === undefined ? {} : { approvalWindowMs: options.approvalWindowMs }),
+		...(options.control === undefined
+			? {}
+			: {
+					control: {
+						mode: options.control.mode,
+						...(options.control.profile === undefined || options.control.profile === "none"
+							? {}
+							: { profile: options.control.profile }),
+						workspaceRoot: realpathSync(cwd),
+					},
+				}),
 	});
 	await adapter.open();
 	cleanups.push(async () => {
@@ -305,6 +318,56 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		const proj = await broker.handle({ method: "GET", route: ["project"], query: "", grant, body: undefined });
 		expect(proj.status).toBe(200);
 		expect((proj.body as { repository: { label: string } }).repository.label).toBeTruthy();
+	});
+
+	it("Everyday: one code carries the session authority and Codex sends prompts and interruptions with no terminal question", async () => {
+		let asked = 0;
+		const { broker } = await createCodexBroker({
+			scenario: "stream-slow-deltas",
+			control: { mode: "everyday" },
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "the terminal is never asked in Everyday" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["prompt", "steer", "queue", "interrupt"], maxSends: null });
+		const paired = await broker.handle({
+			method: "POST",
+			route: ["pair"],
+			query: "",
+			grant: null,
+			body: { code: issued.code },
+		});
+		const grant = (paired.body as { grant: string }).grant;
+		const authority = await broker.handle({ method: "GET", route: ["authority"], query: "", grant, body: undefined });
+		// What the terminal granted, no ceiling invented here: no deadline and no send count unless one was configured.
+		expect((authority.body as any).authority).toMatchObject({
+			state: "active",
+			holder: true,
+			basis: "trusted-local-operator",
+			endsAtMs: null,
+			sendsLeft: null,
+		});
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "Everyday send, no phrase" },
+		});
+		expect(proposed.status).toBe(202);
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		// The authority decides it, not this terminal: the proposal reaches the runtime without a question and is recorded as such.
+		let read: Record<string, any> = {};
+		await waitUntil(async () => {
+			read = (
+				await broker.handle({ method: "GET", route: ["prompt", proposalId], query: "", grant, body: undefined })
+			).body as Record<string, any>;
+			return read.state === "accepted" || read.state === "sent";
+		});
+		expect(read).toMatchObject({ approved: true, authorizedBy: "session-grant" });
+		expect(asked).toBe(0);
 	});
 
 	it("enforces terminal approval, nonce idempotency, streaming partial->completed transcript without duplication, and zero private text in canonical store", async () => {
@@ -729,13 +792,10 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		await expect(adapter.open()).rejects.toThrow(/already attached|lock/i);
 		await expect(adapter.open()).rejects.toThrow(/endo store migrate/);
 
-		// CLI negative controls (no TTY, Everyday/Protected rejected for Codex, Pi-only flags rejected, unknown harness rejected).
+		// CLI negative controls (no TTY, Pi-only flags rejected, unknown harness and mode rejected).
 		await expect(developCommand(["--harness", "unknown"])).rejects.toThrow(/unknown --harness/);
-		await expect(developCommand(["--harness", "codex", "--mode", "everyday", "--cwd", cwd])).rejects.toThrow(
-			/Strict-only/,
-		);
-		await expect(developCommand(["--harness", "codex", "--mode", "protected", "--cwd", cwd])).rejects.toThrow(
-			/Strict-only/,
+		await expect(developCommand(["--harness", "codex", "--mode", "root", "--cwd", cwd])).rejects.toThrow(
+			/--mode is everyday, strict or protected/,
 		);
 		await expect(developCommand(["--harness", "codex", "--pi", "/bin/pi", "--cwd", cwd])).rejects.toThrow(
 			/not supported/,

@@ -586,22 +586,39 @@ describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy &
 		try {
 			const opened = await fx.adapter.open();
 			expect(opened.threadId).toBe("019a0000-0000-7000-8000-000000000010");
-			expect(fx.adapter.describe().everydayGrantEligible).toBe(false);
+			// Codex has its own Everyday profile on its own governed control path (DEVELOP-EVERYDAY-FIRST-001) — and it is never
+			// another harness's, nor a bare claim: the descriptor names the path and source the admission is bound to.
+			expect(fx.adapter.describe().everydayAuthority).toEqual({
+				controlPath: "codex-live-controller",
+				source: "codex-live",
+			});
 			expect(fx.adapter.describe().operations.queue.capability.standing).toBe("unsupported");
 			expect(fx.adapter.describe().operations.resume.capability.standing).toBe("unsupported");
 
-			// Session-grant mechanism MUST be refused on Codex (Strict-only).
+			// A session authority is admitted on Codex only when it names a real authority id: a malformed one is refused, and the
+			// proof is never accepted on the strength of a mechanism field alone.
 			const promptReq = { kind: "prompt" as const, message: "PROMPT_PRIVATE_SECRET_TEXT" };
 			const badGrantProof = buildOperatorProofV0({
 				adapter: fx.adapter,
 				request: promptReq,
 				nowMs: Date.now(),
-				overrides: { mechanism: "session-grant", sessionGrantId: "endo.session-grant.0123456789abcdef" },
+				overrides: { mechanism: "session-authority", sessionGrantId: "endo.session-grant.0123456789abcdef" },
 			});
 			expect(fx.adapter.admitOperation(promptReq, badGrantProof)).toMatchObject({
 				admitted: false,
-				code: "session-grant-not-permitted",
+				code: "missing-authority",
 			});
+			const goodGrantProof = buildOperatorProofV0({
+				adapter: fx.adapter,
+				request: promptReq,
+				nowMs: Date.now(),
+				overrides: {
+					mechanism: "session-authority",
+					sessionGrantId: `endo.evidence.workbench-session-authority-${"a".repeat(32)}`,
+				},
+			});
+			// Admitted: whether to USE it is the broker's decision, not the admission boundary's.
+			expect(fx.adapter.admitOperation(promptReq, goodGrantProof)).toMatchObject({ admitted: true });
 
 			// Controller-declined prompt dispatches nothing.
 			const decliningController = new CodexLiveControllerV0({

@@ -848,7 +848,7 @@ describe("authority boundaries and negative controls", () => {
 				sessionGrantId: "endo.evidence.workbench-session-grant-00000000000000000000000000000001",
 			},
 		});
-		// Even with an enforced workspace boundary, Codex MUST NOT inherit Pi Everyday session-grant eligibility.
+		// A synthetic specimen has no Everyday profile at all, so a session authority is refused for it whatever the boundary.
 		expect(
 			specimen.admitOperation(req, grantProof, {
 				mode: "fixture",
@@ -857,12 +857,25 @@ describe("authority boundaries and negative controls", () => {
 			}),
 		).toMatchObject({ admitted: false, code: "session-grant-not-permitted" });
 
-		// Even if a descriptor tries to forge everydayGrantEligible: true on a codex harness, schema validation rejects it.
-		const forged = { ...specimen.describe(), everydayGrantEligible: true };
-		expect(endoDevelopAdapterDescriptorProblemV0(forged, { allowSynthetic: true })).toMatch(/everydayGrantEligible/);
+		// A descriptor cannot claim Everyday for a path or source that is not its own, nor for a synthetic runtime.
+		const forged = {
+			...specimen.describe(),
+			synthetic: false,
+			everydayAuthority: { controlPath: "pi-workbench-broker", source: "pi-live" },
+		};
+		expect(endoDevelopAdapterDescriptorProblemV0(forged, { allowSynthetic: true })).toMatch(
+			/must be the descriptor's own control path/,
+		);
+		const synthetic = {
+			...specimen.describe(),
+			everydayAuthority: { controlPath: "codex-live-controller", source: "codex-live" },
+		};
+		expect(endoDevelopAdapterDescriptorProblemV0(synthetic, { allowSynthetic: true })).toMatch(
+			/synthetic adapter is not admitted an Everyday authority profile/,
+		);
 	});
 
-	it("enforces Pi session-grant only when workspace execution protection is actually observed as enforced", () => {
+	it("admits a Pi session authority without an execution boundary, and refuses one for a runtime that declares no Everyday profile", () => {
 		const fp = makeStrongPiFingerprint();
 		const session = Object.assign(new FakeSession(), {
 			fingerprint: fp,
@@ -886,11 +899,14 @@ describe("authority boundaries and negative controls", () => {
 			},
 		});
 
-		// Without enforced protection -> refused.
+		// Without an execution boundary -> admitted: authority to send is not containment (DEVELOP-EVERYDAY-FIRST-001 §2).
 		expect(adapter.admitOperation(req, grantProof, { mode: "production", nowMs: NOW })).toMatchObject({
-			admitted: false,
-			code: "protection-not-enforced",
+			admitted: true,
 		});
+		// A proof that names no authority id, or a runtime with no Everyday profile, is still refused.
+		expect(
+			adapter.admitOperation(req, { ...grantProof, sessionGrantId: null }, { mode: "production", nowMs: NOW }),
+		).toMatchObject({ admitted: false, code: "missing-authority" });
 
 		// With enforced protection for exact Pi session and workspace -> admitted (negative control).
 		const piProtection: EndoExecutionProtectionV0 = {
@@ -1113,7 +1129,7 @@ describe("authority boundaries and negative controls", () => {
 			synthetic: false,
 			session: { ...specimen.describe().session, source: "pi-live" },
 			controlPath: "pi-workbench-broker",
-			everydayGrantEligible: false,
+			everydayAuthority: null,
 		};
 		const spoofedSessionKey = endoAdapterSessionKeyV0(spoofed.session)!;
 		expect(
@@ -1147,7 +1163,7 @@ describe("authority boundaries and negative controls", () => {
 		const piDesc = {
 			...piAdapter.describe(),
 			controlPath: "unregistered-control-path",
-			everydayGrantEligible: false,
+			everydayAuthority: null,
 		};
 		const piReq: EndoDevelopOperationRequestV0 = { kind: "prompt", message: "prod check" };
 		const piProof = buildOperatorProofV0({

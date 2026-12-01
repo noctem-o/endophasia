@@ -1,10 +1,43 @@
 # DEVELOP-CONTROL-PLANE-EVERYDAY: the workbench surface Studio consumes
 
 * **Status:** published by DEVELOP-EVERYDAY-FIRST-001 (`feat/develop-everyday-first-001`) for the Studio supervisory thread. This document is the contract; where it and the code disagree, the code is the bug.
-* **Audience:** `studio-ui/` and the Studio supervisory experience. Everything here is read-only description of a runtime surface that already exists or that this change adds — no Studio change is required to make it true.
+* **Audience:** `studio-ui/` and the Studio supervisory experience. §0 says exactly what the runtime serves today; §1–§9 describe the surface as designed, and where the two differ §0 wins. Studio does need one change to render an Everyday launch truthfully (§0.3).
 * **Unchanged:** the transport guards (Host exact, Origin exact and required on POST, Fetch Metadata, `application/json`, bounded body), the URL capability, the pairing code, the origin-scoped cookie rules, the record privacy rules, and the existing read routes.
 
-Every field below is either **existing** (present before this change), **changed** (same name, wider or corrected meaning) or **new**. Fields are additive: a Studio build that ignores the new ones keeps working with the old ones.
+Every field below is either **existing** (present before this change), **changed** (same name, wider or corrected meaning) or **new**. `status` is not additive (§0.3): its shape is gated exactly by `studio-ui/src/model/workbench-wire.ts`, so new information is served on its own route rather than added to it.
+
+## 0. What the runtime serves today
+
+### 0.1 Routes
+
+Served: `GET status`, `POST pair`, `GET transcript`, `POST prompt/propose`, `POST prompt/discard`, `GET prompt/<id>`, `POST intervention/propose`, `GET intervention/<id>`, `POST intervention/discard`, `POST intervention/check`, `POST attempt/propose`, `POST session-control/revoke`, `GET workspace/…`, `GET project/…`, and **`GET authority`** on both brokers.
+
+`POST interrupt/request` is served by both brokers (§7). `POST interrupt/<id>` (read) is `GET interrupt/<id>`.
+
+Not yet served, and described below only as design: `status.live`, `status.approvals`, `status.offers.interrupt`, and the separate `POST session-control/grant`-style routes (no route issues, widens or extends an authority).
+
+### 0.2 `GET authority` — the new information's own route
+
+Schema `endo.workbench-authority.v0`. Body: `{ schemaVersion, launchId, harness, …view }`, where `view` is exactly §2's `mode` and `protection` plus §4's `authority`. It answers an unpaired, revoked or expired page too, and then reports what that page holds (`state: "none"`, `holder: false`) rather than `401`: a page asks what it holds, not only when it holds it. `armed` is `true` only for the controlling terminal itself and for the holder — a caller that holds nothing is never told a code is waiting.
+
+### 0.3 What that means for Studio
+
+`status` keeps **exactly** its pre-change shape, because the page's gate (`studio-ui/src/model/workbench-wire.ts`) reads it exactly and
+refuses a body that carries one member more. Two consequences:
+
+* `status.protection` does **not** carry `profile` — it is the observed boundary, as before, and the profile the operator *asked for* is on
+  `GET authority`. A body with `profile` inside `status.protection` is refused whole by the page ("timed out waiting for …"), which is what
+  `endo-studio-*-browser` tests catch.
+* A view's `authorizedBy` stays `"terminal" | "session-grant"`: `session-grant` is the page's own word for "a standing session control
+  covered this and nobody typed". The *record* of the same act says `confirmation: "session-authority"` with the authority's id, which is
+  the precise form (ADR §7). Renaming the wire value would be a Studio change, not a runtime fact.
+
+`status.sessionControl` still exists with its pre-change members, and it now describes a **bounded grant** that this change replaced. An
+Everyday authority is not bounded, so that member says `state: "none"`, `grantId: null`, `expiresAtMs: null` while the page may hold a full
+authority — its gate requires an active control to have an end and a send count (`sessionControlConsistent`), which an unbudgeted authority
+does not have. Studio must therefore read `GET authority` for the mode, the protection profile and the authority state; a page that renders
+`status.sessionControl` as the live authority will say "no control" while the page is sending without a phrase. That is the one Studio change
+this runtime asks for, and only the authority panel needs it: the rest of the page keeps working unchanged.
 
 ## 1. Routes
 
@@ -36,8 +69,9 @@ An `intervention/propose` with `operation: "stop"` is still accepted as a **depr
     "effective": "everyday",           // what governs the NEXT request
     "reason": null                     // never null when effective differs from requested, or when effective is strict under an everyday launch
   },
+  // `status.protection` carries the four members below and NOT `profile`: the page's gate reads this body exactly. The profile the
+  // operator asked for is `GET authority`'s `protection.profile` ("none" | "workspace" | "restricted").
   "protection": {
-    "profile": "none",                 // new: "none" | "workspace" | "restricted" — what the operator asked for
     "state": "not-enforced",           // existing: "enforced" | "not-enforced" | "unknown"
     "level": "none",                   // existing: "none" | "workspace" | "restricted" — what was OBSERVED
     "mechanism": null,                 // existing: the boundary's own versioned name, or null
@@ -172,26 +206,20 @@ A request the authority does not cover (an attempt's brief; a message whose text
 
 ```jsonc
 // request
-{ "targetTurnId": "01a211a4-1b32-7280-a170-99fe5f79b6c1", "nonce": "act-7f3c1a…" }
-// required when live.activeTurn.basis === "runtime-turn"; omit for "broker-run"; nonce is 16–64 [A-Za-z0-9._-]
+{ "targetTurnId": "endo.event.…", "nonce": "act-7f3c1a…" }
+// targetTurnId is the run the caller means to stop, as §0.2's status served it: for Codex the session's own active turn id, for Pi the
+// broker's observed run id (`session.runStartId`). Omit it to interrupt the run that is open when the request is read. nonce is 16–64
+// [A-Za-z0-9_-]: replayed, it returns the interrupt it already made and makes no second one.
 
-// 202 response — the interrupt's own view
+// 202 response — the interrupt's own view; `GET interrupt/<requestId>` returns the same, current
 {
-  "requestId": "endo.evidence.interrupt-…",
+  "schemaVersion": "endo.workbench-authority.v0",
+  "requestId": "endo.evidence.intervention.proposal.…",  // null when there was nothing to interrupt
+  "targetTurnId": "endo.event.…",                       // the run this request names; null when none was open
   "state": "accepted",              // "accepted" | "refused" | "unknown" | "confirmed-interrupted"
-  "target": {
-    "session": "endo.session.pi.…",
-    "attachment": "pi.workbench",
-    "launchId": "3f2a…",
-    "runnerInstanceId": "e0cc8fea1c25cdcc",
-    "turnId": null,                 // the runtime's turn id, when it has one
-    "runStartId": "endo.event.…"    // the broker's observed run, for Pi
-  },
-  "requestedAtMs": 1764591600000,
-  "acceptedAtMs": 1764591600042,    // null until the runtime acknowledged
-  "confirmedAtMs": null,            // set only when the native terminal state was observed
-  "disposition": "interrupt-accepted",   // the runtime's own word, when it gave one
-  "refused": null                   // { code, detail } when state is "refused"
+  "reason": null,                   // the closed reason, when there is one
+  "authorizedBy": "session-authority", // "session-authority" when the standing authority covered it; null otherwise
+  "runEnded": null                  // how that run ended, once it has: "aborted" is what confirms the interruption
 }
 ```
 
@@ -199,18 +227,20 @@ Outcomes, and how they are established:
 
 | `state` | Established by | Studio should show |
 | :-- | :-- | :-- |
-| `accepted` | the native acknowledgement (`turn/interrupt` response; Pi's stop disposition) | "stop requested" — not "stopped" |
-| `confirmed-interrupted` | the runtime's own terminal state for the **same target**: Codex `turn/completed` with `interrupted`, Pi's run ending `aborted` | "interrupted" |
-| `unknown` | the request was written and no reply was seen | "outcome unknown" — never retried automatically |
-| `refused` | a closed reason: `stale-turn`, `no-active-turn`, `session-ended`, `runner-changed`, `capability-unavailable`, `authorization-required`, `duplicate-target`, `runtime-refused` | "not interrupted" + the reason |
+| `accepted` | the runtime took the request (the STOP's own accepted disposition) | "stop requested" — not "stopped" |
+| `confirmed-interrupted` | the run itself was observed to end as `aborted` afterwards — the same run, by id | "interrupted" |
+| `unknown` | `reason: "no-run"`: nothing was open to interrupt, and nothing was recorded | "nothing to interrupt" — never retried automatically |
+| `refused` | `reason` is one of `supersedes-pending`, `superseded-by-stop`, `run-gone`, `not-authorized`, … (the intervention chain's own closed reasons) | "not interrupted" + the reason |
 
-Refusals that matter to a supervisory UI:
+Refusal answers, as status codes:
 
-* `stale-turn` — the turn named is no longer the active one. The interrupt cannot touch its successor. Re-read `live.activeTurn` before retrying.
-* `runner-changed` / `session-ended` — the target is gone; nothing was sent, and nothing was redirected to whatever replaced it.
-* `authorization-required` — a Strict launch with no session authority: the interrupt waits for the terminal (see §8).
+* `409 stale-turn` — the `targetTurnId` named is not the run open now. The interrupt cannot touch its successor: re-read the target before
+  retrying.
+* `409 needs-terminal` — no session authority covers `interrupt` for this page (a Strict launch with a plain code, or no code at all). Nothing
+  was dispatched; the operator's own STOP on the attached terminal (`intervention/propose { operation: "stop" }`) is the only other way in.
+* `400 bad-request` — an unknown member, or a nonce or target outside its shape. Nothing is read out of a request that carries more than it may.
 
-A request may be made while a prompt awaits approval, while a native approval is pending, and while another attachment is busy. One interrupt per target is in flight; a duplicate (same nonce, or same target while one is open) returns the one already made.
+One interrupt per act is in flight; the same nonce returns the one already made, and an everyday interruption asks the terminal nothing.
 
 ## 8. Interruption under Strict
 
@@ -234,4 +264,5 @@ Strict keeps per-action terminal approval for **sending new work**. Interruption
 | `sessionControl` still present | Kept as an alias of `authority` for one release |
 | `offers.stop` still present | Kept as an alias of `offers.interrupt` |
 | `intervention/propose {operation:"stop"}` still accepted | Returns the interrupt view; deprecated |
-| `approvals`, `live`, `protection.profile`, `authority.basis` | New and additive: a build that ignores them behaves exactly as before |
+| `GET authority`, `POST interrupt/request` | New routes: nothing a Studio build already calls changes behaviour. `authority.basis` and `protection.profile` are served only there (not in `status`, whose gate reads it exactly), and `status.sessionControl` no longer reports an ordinary authority (§0.3), so a build that rendered it as one must read `GET authority` instead |
+| `status.live`, `status.approvals`, `status.offers.interrupt` | Designed (§2, §5) but **not served**: `status` is exact-shape gated, so they land with the Studio change that consumes them |

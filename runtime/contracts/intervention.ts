@@ -89,19 +89,20 @@ export function localOperatorAuthorityV0(
 }
 
 /**
- * The authority of a session-control grant (runtime/contracts/session-control.ts) over ONE proposal the grant was just asked about and
- * covered: the broker passes the digest of exactly that proposal. Recorded as what it is, with the grant's id; never as a typed phrase.
+ * The authority of a standing session authority (runtime/contracts/session-authority.ts) over ONE proposal it was just asked about and
+ * covered: the broker passes the digest of exactly that proposal. Recorded as what it is, with the authority's id; never as a typed
+ * phrase.
  */
-export function sessionGrantAuthorityV0(
+export function sessionAuthorityV0(
 	coveredDigest: string,
-	sessionGrant: string,
+	sessionAuthority: string,
 ): EndoInterventionAuthorityProviderV0 {
 	return {
-		authority: { kind: "local-operator", confirmation: "session-grant", sessionGrant },
+		authority: { kind: "local-operator", confirmation: "session-authority", sessionAuthority },
 		decide(proposal) {
 			return coveredDigest === proposal.proposalDigest
 				? { decision: "allow", reason: null }
-				: { decision: "deny", reason: "the session grant was asked about another proposal" };
+				: { decision: "deny", reason: "the session authority was asked about another proposal" };
 		},
 	};
 }

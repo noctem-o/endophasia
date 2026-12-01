@@ -102,8 +102,13 @@ export type EndoInterventionAuthorityV0 =
 	 */
 	| { kind: "local-operator"; confirmation: "digest-confirmed" | "terminal-phrase" | "terminal-code" | "scenario" }
 	/**
-	 * Nobody typed for this request: it was authorised by a bounded session-control grant (runtime/contracts/session-control.ts,
-	 * DEVELOP-UX-002) that the operator authorised once on the terminal. `sessionGrant` names it; its own records say its scope.
+	 * Nobody typed for this request: it was authorised by a standing session authority (runtime/contracts/session-authority.ts,
+	 * DEVELOP-EVERYDAY-FIRST-001) that the operator established once on the terminal. `sessionAuthority` names it; its own records say its
+	 * scope.
+	 */
+	| { kind: "local-operator"; confirmation: "session-authority"; sessionAuthority: string }
+	/**
+	 * The same basis under its earlier name (DEVELOP-UX-002). Written by nothing now, read for every store that has one.
 	 */
 	| { kind: "local-operator"; confirmation: "session-grant"; sessionGrant: string }
 	| { kind: "external"; provider: string };

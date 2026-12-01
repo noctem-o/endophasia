@@ -1,8 +1,10 @@
-// DEVELOP-UX-002 (research/develop-ux/DEVELOP-UX-002.md): bounded session authority, at the broker's own boundary.
+// DEVELOP-UX-002 (research/develop-ux/DEVELOP-UX-002.md) and DEVELOP-EVERYDAY-FIRST-001 (docs/designs/develop-everyday-first-001.md):
+// session authority, at the broker's own boundary.
 //
-// What these tests prove: the broker's AUTHORITY checks. A session-control grant is issued only on a terminal-armed pairing code and only
-// while an execution boundary is observed as enforced; it is checked against the live session, attachment, workspace, time and budget
-// at every use; nothing a page sends widens, renews or revives it; and every send it authorises is recorded as authorised by the grant.
+// What these tests prove: the broker's AUTHORITY checks. A session authority is issued only when a pairing code the controlling terminal
+// armed is redeemed; it is checked against the live session, attachment, runner, workspace and any configured budget at every use;
+// nothing a page sends widens, renews or revives it; a landed boundary is reported, never implied, and is required only by a launch that
+// asked for a protection profile; and every send it authorises is recorded as authorised by the authority, never as a typed approval.
 //
 // What they do NOT prove: containment. `Boundary` below is a stand-in the test constructs in process and tells what to report. It
 // stands for "some provider says a boundary is enforced"; no agent is confined by it, and no test here is evidence that one would be.
@@ -27,13 +29,14 @@ import {
 	endoProtectionHoldsV0,
 } from "../runtime/contracts/execution-protection.ts";
 import {
-	ENDO_SESSION_CONTROL_END_REASONS_V0,
-	ENDO_SESSION_CONTROL_MAX_LIFETIME_MS_V0,
-	type EndoSessionControlOperationV0,
-	type EndoSessionControlOptionsV0,
-	EndoSessionControlV0,
-	type EndoWorkbenchModeV0,
-} from "../runtime/contracts/session-control.ts";
+	ENDO_SESSION_AUTHORITY_END_REASONS_V0,
+	ENDO_SESSION_AUTHORITY_MAX_BUDGET_LIFETIME_MS_V0,
+	type EndoInteractionModeV0,
+	type EndoProtectionProfileV0,
+	type EndoSessionAuthorityOperationV0,
+	type EndoSessionAuthorityOptionsV0,
+	EndoSessionAuthorityV0,
+} from "../runtime/contracts/session-authority.ts";
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
@@ -118,9 +121,10 @@ type Reply = { status: number; body: any };
 
 function setup(
 	options: {
-		mode?: EndoWorkbenchModeV0;
+		mode?: EndoInteractionModeV0;
+		profile?: EndoProtectionProfileV0;
 		boundary?: Boundary | null;
-		operations?: readonly EndoSessionControlOperationV0[];
+		operations?: readonly EndoSessionAuthorityOperationV0[];
 		maxSends?: number;
 		lifetimeMs?: number;
 		noControl?: boolean;
@@ -147,6 +151,7 @@ function setup(
 			: {
 					control: {
 						mode: options.mode ?? "everyday",
+						...(options.profile === undefined ? {} : { profile: options.profile }),
 						workspaceRoot: WORKSPACE,
 						...(boundary === null ? {} : { protection: boundary }),
 						...(options.operations === undefined ? {} : { operations: options.operations }),
@@ -167,6 +172,9 @@ function setup(
 		return (await call("POST", "pair", { code: issued.code })).body.grant as string;
 	};
 	const status = async (grant: string | null = null) => (await call("GET", "status", null, grant)).body;
+	/** The authority as the page sees it: mode, protection and what the request's token holds. */
+	const authority = async (grant: string | null = null) => (await call("GET", "authority", null, grant)).body;
+	const held = async (grant: string | null = null) => (await authority(grant)).authority as Record<string, unknown>;
 	const prompt = (grant: string, message: string, extra: Record<string, unknown> = {}) =>
 		call("POST", "prompt/propose", { message, ...extra }, grant);
 	const intervene = (grant: string, operation: string, message?: string, extra: Record<string, unknown> = {}) =>
@@ -190,6 +198,8 @@ function setup(
 		call,
 		pair,
 		status,
+		authority,
+		held,
 		prompt,
 		intervene,
 		kinds,
@@ -201,15 +211,17 @@ describe("1. Everyday: one terminal authorisation, then repeated sends", () => {
 	it("sends ten prompts after one armed pairing, asks the terminal nothing, and records each as authorised by the grant", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
-		const held = (await w.status(grant)).sessionControl;
+		const held = await w.held(grant);
 		expect(held).toMatchObject({
 			state: "active",
 			holder: true,
-			operations: ["prompt", "steer", "queue", "stop"],
-			sendsLeft: 200,
+			operations: ["prompt", "steer", "queue", "interrupt"],
+			sendsLeft: null,
 			workspaceRoot: WORKSPACE,
 		});
-		expect(held.expiresAtMs).toBe(w.clock.now + 30 * MINUTE);
+		// No configured budget: no deadline and no count, and the record says so rather than implying a ceiling.
+		expect(held.endsAtMs).toBeNull();
+		expect(w.session.records[0]!.payload.expiresAt).toBeNull();
 		for (let i = 0; i < 10; i++) {
 			const reply = await w.prompt(grant, `message ${i} ${SECRET}`);
 			expect(reply.status).toBe(202);
@@ -234,12 +246,16 @@ describe("1. Everyday: one terminal authorisation, then repeated sends", () => {
 				"workbench.prompt-accepted",
 			]).flat(),
 		]);
-		const grantId = w.session.records[0]!.payload.grantId;
+		const authorityId = w.session.records[0]!.payload.grantId;
 		const authorizations = w.session.records.filter((r) => r.kind === "workbench.prompt-authorized");
 		// Never labelled as a typed approval.
 		for (const a of authorizations)
-			expect(a.payload).toMatchObject({ decision: "allow", confirmation: "session-grant", sessionGrant: grantId });
-		expect((await w.status(grant)).sessionControl.sendsLeft).toBe(190);
+			expect(a.payload).toMatchObject({
+				decision: "allow",
+				confirmation: "session-authority",
+				sessionAuthority: authorityId,
+			});
+		expect((await w.held(grant)).sendsLeft).toBeNull();
 		expect(w.notices).toEqual(["granted"]);
 	});
 
@@ -254,10 +270,10 @@ describe("1. Everyday: one terminal authorisation, then repeated sends", () => {
 		expect([steer.status, queue.status]).toEqual([202, 202]);
 		expect(w.terminal.asked).toEqual([]);
 		expect(w.desk.applyCalls).toHaveLength(2);
-		const grantId = w.session.records[0]!.payload.grantId;
+		const authorityId = w.session.records[0]!.payload.grantId;
 		expect(w.desk.authorizations.map((a) => [a.decision, a.authority])).toEqual([
-			["allow", { kind: "local-operator", confirmation: "session-grant", sessionGrant: grantId }],
-			["allow", { kind: "local-operator", confirmation: "session-grant", sessionGrant: grantId }],
+			["allow", { kind: "local-operator", confirmation: "session-authority", sessionAuthority: authorityId }],
+			["allow", { kind: "local-operator", confirmation: "session-authority", sessionAuthority: authorityId }],
 		]);
 		const view = (await w.call("GET", `intervention/${steer.body.proposalId}`, null, grant)).body;
 		expect(view).toMatchObject({ state: "accepted", approved: true, authorizedBy: "session-grant" });
@@ -267,10 +283,10 @@ describe("1. Everyday: one terminal authorisation, then repeated sends", () => {
 describe("2. Strict is unchanged", () => {
 	it("asks the terminal for each of ten prompts and records each as a terminal confirmation, with no grant anywhere", async () => {
 		for (const w of [setup({ noControl: true }), setup({ mode: "strict" })]) {
-			// Even a code the terminal tried to arm carries nothing in Strict.
+			// A code the terminal arms in Strict carries ONE operation: interruption. Every send still needs this terminal.
 			const issued = w.broker.issuePairingCode({ control: true });
-			expect(issued.control).toBeNull();
-			expect(issued.refused).toContain("Strict mode was chosen");
+			expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+			expect(issued.refused).toBeNull();
 			const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
 			for (let i = 0; i < 10; i++) {
 				const reply = await w.prompt(grant, `message ${i}`);
@@ -283,16 +299,16 @@ describe("2. Strict is unchanged", () => {
 			}
 			expect(w.session.promptCalls).toHaveLength(10);
 			expect(w.terminal.asked).toHaveLength(10);
-			expect(w.kinds().filter((k) => k.startsWith("workbench.session-control"))).toEqual([]);
+			expect(w.kinds().filter((k) => k === "workbench.session-control-ended")).toEqual([]);
 			for (const a of w.session.records.filter((r) => r.kind === "workbench.prompt-authorized")) {
 				expect(a.payload.confirmation).toBe("terminal");
-				expect(Object.keys(a.payload)).not.toContain("sessionGrant");
+				expect(Object.keys(a.payload)).not.toContain("sessionAuthority");
 			}
 			expect((await w.status(grant)).mode).toMatchObject({ requested: "strict", effective: "strict", reason: null });
 		}
 	});
 
-	it("an Everyday launch with no enforced boundary is Strict: ten prompts, ten phrases, and the reason is said", async () => {
+	it("an Everyday launch with no enforced boundary is Everyday, says what is not enforced, and needs no phrase under an authority", async () => {
 		const boundary = new Boundary();
 		boundary.status = {
 			state: "not-enforced",
@@ -304,27 +320,23 @@ describe("2. Strict is unchanged", () => {
 		};
 		const w = setup({ boundary });
 		const issued = w.broker.issuePairingCode({ control: true });
-		expect(issued).toMatchObject({
-			control: null,
-			refused: "Pi is not placed inside an execution boundary by this build.",
-		});
+		expect(issued.refused).toBeNull();
 		const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
 		const status = await w.status(grant);
-		expect(status.mode).toEqual({
-			requested: "everyday",
-			effective: "strict",
-			reason: "Pi is not placed inside an execution boundary by this build.",
+		// The mode is the operator's choice and is not withdrawn because containment is absent; what is absent is said plainly.
+		expect(status.mode).toEqual({ requested: "everyday", effective: "everyday", reason: null });
+		expect((await w.authority(grant)).protection).toMatchObject({ profile: "none" });
+		expect(status.protection).toMatchObject({
+			state: "not-enforced",
+			level: "none",
+			limitations: ["Pi is not placed inside an execution boundary by this build."],
 		});
-		expect(status.sessionControl).toMatchObject({ state: "none", holder: false, armed: false });
-		for (let i = 0; i < 10; i++) {
-			await w.prompt(grant, `message ${i}`);
-			await w.terminal.waitFor(i + 1);
-			expect(w.session.promptCalls).toHaveLength(i);
-			w.terminal.approve();
+		for (let i = 0; i < 3; i++) {
+			await w.prompt(grant, `m${i}`);
 			await settle(5);
 		}
-		expect(w.terminal.asked).toHaveLength(10);
-		expect(w.kinds().filter((k) => k.startsWith("workbench.session-control"))).toEqual([]);
+		expect(w.session.promptCalls).toEqual(["m0", "m1", "m2"]);
+		expect(w.terminal.asked).toEqual([]);
 	});
 
 	it("records the short terminal code as a code, never as the phrase, for a prompt and for an intervention", async () => {
@@ -368,10 +380,10 @@ describe("3. Wrong session or attachment", () => {
 		expect(reply).toMatchObject({ status: 401, body: { error: "grant-required" } });
 		expect(w.session.promptCalls).toEqual(["first"]);
 		expect(w.ended()).toEqual(["session-changed"]);
-		expect((await w.status(grant)).sessionControl).toMatchObject({ state: "none", ended: "session-changed" });
+		expect(await w.held(grant)).toMatchObject({ state: "none", ended: "session-changed" });
 		// Going back does not revive it.
 		w.session.piSessionId = "fake-session-1";
-		expect((await w.status(grant)).sessionControl.state).toBe("none");
+		expect((await w.held(grant)).state).toBe("none");
 		expect((await w.prompt(grant, "old grant")).status).toBe(401);
 		expect(w.session.promptCalls).toEqual(["first"]);
 		const fresh = await w.pair(false);
@@ -398,7 +410,7 @@ describe("3. Wrong session or attachment", () => {
 		["different session", change({ session: "endo.session.pi.other" })],
 		["different workspace", change({ workspaceRoot: "/other" })],
 	] as const)("runtime loss revokes rather than recording closing when the boundary is %s", async (_name, lose) => {
-		const w = setup();
+		const w = setup({ profile: "workspace" });
 		const token = await w.pair(true);
 		lose(w.boundary!);
 		w.session.piSessionId = "other";
@@ -406,13 +418,14 @@ describe("3. Wrong session or attachment", () => {
 		expect((await w.prompt(token, "must not send")).status).toBe(401);
 		expect(w.session.promptCalls).toEqual([]);
 		expect(w.ended()).toEqual(["protection-lost"]);
-		expect(w.broker.sessionControl().grant).toBeNull();
+		expect(w.broker.sessionControl().current).toBeNull();
 	});
 
 	it("runtime loss fails closed if the provider implementation is absent", () => {
 		const endings: string[] = [];
-		const opts: EndoSessionControlOptionsV0 = {
+		const opts: EndoSessionAuthorityOptionsV0 = {
 			mode: "everyday",
+			profile: "workspace",
 			protection: new Boundary(),
 			now: () => 1000,
 			subject: () => ({
@@ -424,11 +437,11 @@ describe("3. Wrong session or attachment", () => {
 			}),
 			closed: () => false,
 			onGranted: () => true,
-			onEnded: (_grant: unknown, reason: string) => {
+			onEnded: (_authority: unknown, reason: string) => {
 				endings.push(reason);
 			},
 		};
-		const control = new EndoSessionControlV0(opts);
+		const control = new EndoSessionAuthorityV0(opts);
 		expect(control.arm(2000).ok).toBe(true);
 		expect(control.paired("token-a")).not.toBeNull();
 		delete opts.protection;
@@ -446,9 +459,14 @@ describe("3. Wrong session or attachment", () => {
 		everyday.broker.endSession();
 		expect(everyday.ended()).toEqual(["closing"]);
 		const strict = setup({ mode: "strict" });
-		expect(strict.broker.issuePairingCode({ control: true }).control).toBeNull();
+		// A Strict launch's authority covers interruption only: it can never authorise a send.
+		const issued = strict.broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		const strictGrant = (await strict.call("POST", "pair", { code: issued.code })).body.grant as string;
+		expect((await strict.status(strictGrant)).mode).toMatchObject({ requested: "strict", effective: "strict" });
 		strict.broker.endSession();
-		expect(strict.ended()).toEqual([]);
+		expect(strict.ended()).toEqual(["closing"]);
+		expect((await strict.held(strictGrant)).state).toBe("none");
 	});
 
 	it("the grant itself refuses another launch, attachment or session (the contract, where each can be varied)", () => {
@@ -462,14 +480,15 @@ describe("3. Wrong session or attachment", () => {
 				workspaceRoot: WORKSPACE,
 			};
 			const endings: string[] = [];
-			const control = new EndoSessionControlV0({
+			const control = new EndoSessionAuthorityV0({
 				mode: "everyday",
+				profile: "workspace",
 				protection: boundary,
 				now: () => 1000,
 				subject: () => subject,
 				closed: () => false,
 				onGranted: () => true,
-				onEnded: (_grant, reason) => endings.push(reason),
+				onEnded: (_authority, reason) => endings.push(reason),
 			});
 			expect(control.arm(2000).ok).toBe(true);
 			expect(control.paired("token-a")).not.toBeNull();
@@ -505,8 +524,8 @@ describe("4. Wrong workspace or scope", () => {
 		},
 	);
 
-	it("ends the grant when the boundary is observed around another workspace", async () => {
-		const w = setup();
+	it("ends the authority when the boundary it requires is observed around another workspace", async () => {
+		const w = setup({ profile: "workspace" });
 		const grant = await w.pair(true);
 		w.boundary!.status = { ...w.boundary!.status, workspaceRoot: "/somewhere/else" };
 		expect((await w.prompt(grant, "x")).body.state).toBe("awaiting-approval");
@@ -524,14 +543,14 @@ describe("4. Wrong workspace or scope", () => {
 		};
 		const boundary = new Boundary();
 		const endings: string[] = [];
-		const control = new EndoSessionControlV0({
+		const control = new EndoSessionAuthorityV0({
 			mode: "everyday",
 			protection: boundary,
 			now: () => 1000,
 			subject: () => subject,
 			closed: () => false,
 			onGranted: () => true,
-			onEnded: (_grant, reason) => endings.push(reason),
+			onEnded: (_authority, reason) => endings.push(reason),
 		});
 		control.arm(2000);
 		control.paired("token-a");
@@ -542,9 +561,9 @@ describe("4. Wrong workspace or scope", () => {
 	});
 
 	it("an operation the grant does not list takes the terminal path; the listed ones do not", async () => {
-		const w = setup({ operations: ["prompt", "stop"] });
+		const w = setup({ operations: ["prompt", "interrupt"] });
 		const grant = await w.pair(true);
-		expect((await w.status(grant)).sessionControl.operations).toEqual(["prompt", "stop"]);
+		expect((await w.held(grant)).operations).toEqual(["prompt", "interrupt"]);
 		w.session.runActive = true;
 		w.desk.hold = false;
 		const steer = await w.intervene(grant, "steer", "left");
@@ -552,7 +571,7 @@ describe("4. Wrong workspace or scope", () => {
 		expect(w.desk.applyCalls).toEqual([]);
 		expect((await w.terminal.waitFor(1)).phrase).toMatch(/^APPROVE STEER /);
 		// The grant is untouched by a request outside its scope.
-		expect((await w.status(grant)).sessionControl).toMatchObject({ state: "active", sendsLeft: 200 });
+		expect(await w.held(grant)).toMatchObject({ state: "active", sendsLeft: null });
 	});
 
 	it("never covers a message that is one of the terminal's own commands: it waits for the terminal, which says so", async () => {
@@ -577,7 +596,7 @@ describe("4. Wrong workspace or scope", () => {
 		expect((await w.intervene(grant, "queue", "control")).status).toBe(409);
 		expect(w.desk.applyCalls).toEqual([]);
 		// The grant itself is untouched by them.
-		expect((await w.status(grant)).sessionControl).toMatchObject({ state: "active", sendsLeft: 199 });
+		expect(await w.held(grant)).toMatchObject({ state: "active", sendsLeft: null });
 	});
 
 	it("never covers an attempt's brief: it is approved on the terminal by its own phrase, grant or no grant", async () => {
@@ -603,7 +622,7 @@ describe("4. Wrong workspace or scope", () => {
 		expect(reply.body).toMatchObject({ state: "awaiting-approval", approved: false, authorizedBy: null });
 		expect(w.session.promptCalls).toEqual([]);
 		expect((await w.terminal.waitFor(1)).phrase).toMatch(/^APPROVE ATTEMPT [0-9a-f]{16}$/);
-		expect((await w.status(grant)).sessionControl.sendsLeft).toBe(200);
+		expect((await w.held(grant)).sendsLeft).toBeNull();
 		w.terminal.approve();
 		await settle(20);
 		expect(w.session.records.find((r) => r.kind === "workbench.prompt-authorized")!.payload.confirmation).toBe(
@@ -619,7 +638,7 @@ afterEach(() => {
 
 describe("5. Expired or revoked: refused before dispatch", () => {
 	it("an expired grant authorises nothing; the request waits for the terminal and nothing was sent", async () => {
-		const w = setup();
+		const w = setup({ lifetimeMs: 30 * MINUTE });
 		const grant = await w.pair(true);
 		w.clock.now += 30 * MINUTE - 1;
 		await w.prompt(grant, "in time");
@@ -637,12 +656,10 @@ describe("5. Expired or revoked: refused before dispatch", () => {
 		expect(w.session.records[0]!.payload.expiresAt).toBe(new Date(1_700_000_000_000 + 30 * MINUTE).toISOString());
 	});
 
-	it("a grant cannot outlive the ceiling, whatever the host asks for", async () => {
+	it("a configured budget is capped at the maximum, whatever the host asks for", async () => {
 		const w = setup({ lifetimeMs: 24 * 60 * MINUTE });
 		const grant = await w.pair(true);
-		expect((await w.status(grant)).sessionControl.expiresAtMs).toBe(
-			w.clock.now + ENDO_SESSION_CONTROL_MAX_LIFETIME_MS_V0,
-		);
+		expect((await w.held(grant)).endsAtMs).toBe(w.clock.now + ENDO_SESSION_AUTHORITY_MAX_BUDGET_LIFETIME_MS_V0);
 	});
 
 	it("revoked on the terminal: the very next request is not sent", async () => {
@@ -660,12 +677,12 @@ describe("5. Expired or revoked: refused before dispatch", () => {
 	it("revoking on the terminal also disarms a code that was never typed", async () => {
 		const w = setup();
 		const issued = w.broker.issuePairingCode({ control: true });
-		expect(w.broker.sessionControl().control.armed).toBe(true);
+		expect(w.broker.sessionControl().authority.armed).toBe(true);
 		// An unpaired caller is not told that such a code is waiting.
-		expect((await w.status()).sessionControl.armed).toBe(false);
+		expect((await w.held()).armed).toBe(false);
 		w.broker.revokeSessionControl();
 		const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
-		expect((await w.status(grant)).sessionControl).toMatchObject({ state: "none", armed: false });
+		expect(await w.held(grant)).toMatchObject({ state: "none", armed: false });
 		expect(w.kinds()).toEqual([]);
 	});
 
@@ -673,7 +690,7 @@ describe("5. Expired or revoked: refused before dispatch", () => {
 		const w = setup();
 		const grant = await w.pair(true);
 		expect((await w.call("POST", "session-control/revoke", { extend: true }, grant)).status).toBe(400);
-		expect((await w.status(grant)).sessionControl.state).toBe("active");
+		expect((await w.held(grant)).state).toBe("active");
 		const revoked = await w.call("POST", "session-control/revoke", {}, grant);
 		expect(revoked.status).toBe(200);
 		expect(revoked.body.sessionControl).toMatchObject({ state: "none", ended: "revoked-by-page" });
@@ -724,7 +741,7 @@ describe("6. Replay and duplicates", () => {
 		expect([replay.body.proposalId, again.body.proposalId]).toEqual([first.body.proposalId, first.body.proposalId]);
 		expect(w.session.promptCalls).toEqual(["once"]);
 		expect(w.kinds().filter((k) => k === "workbench.prompt-dispatched")).toHaveLength(1);
-		expect((await w.status(grant)).sessionControl.sendsLeft).toBe(199);
+		expect((await w.held(grant)).sendsLeft).toBeNull();
 		// Even long after it settled.
 		expect((await w.prompt(grant, "once", { nonce })).status).toBe(200);
 		expect(w.session.promptCalls).toEqual(["once"]);
@@ -745,7 +762,7 @@ describe("6. Replay and duplicates", () => {
 		expect([stop.status, stopAgain.status]).toEqual([202, 200]);
 		expect(stopAgain.body.proposalId).toBe(stop.body.proposalId);
 		expect(w.desk.applyCalls).toHaveLength(2);
-		expect((await w.status(grant)).sessionControl.sendsLeft).toBe(198);
+		expect((await w.held(grant)).sendsLeft).toBeNull();
 	});
 
 	it("a nonce sent with a duplicate STOP names the STOP in flight: replayed in a later run it stops nothing", async () => {
@@ -805,7 +822,7 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		// The page reloaded: its memory, and so its tokens, are gone. The operator types `pair` and the page pairs again.
 		const second = await w.pair(false);
 		expect(w.ended()).toEqual(["re-paired"]);
-		expect((await w.status(second)).sessionControl).toMatchObject({
+		expect(await w.held(second)).toMatchObject({
 			state: "none",
 			holder: false,
 			ended: "re-paired",
@@ -815,7 +832,7 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		expect(w.session.promptCalls).toEqual(["before"]);
 		// Nor does pairing a third time.
 		const third = await w.pair(false);
-		expect((await w.status(third)).sessionControl.state).toBe("none");
+		expect((await w.held(third)).state).toBe("none");
 		expect(w.kinds().filter((k) => k === "workbench.session-control-granted")).toHaveLength(1);
 	});
 
@@ -823,21 +840,21 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		const w = setup();
 		const issued = w.broker.issuePairingCode({ control: true });
 		const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
-		expect((await w.status(grant)).sessionControl.state).toBe("active");
+		expect((await w.held(grant)).state).toBe("active");
 		expect((await w.call("POST", "pair", { code: issued.code })).status).toBe(401);
 		// `control` then `pair` on the terminal: the plain code replaces the armed one, and carries nothing.
 		w.broker.issuePairingCode({ control: true });
 		const plain = w.broker.issuePairingCode();
 		const next = (await w.call("POST", "pair", { code: plain.code })).body.grant as string;
-		expect((await w.status(next)).sessionControl).toMatchObject({ state: "none", armed: false });
+		expect(await w.held(next)).toMatchObject({ state: "none", armed: false });
 	});
 
 	it("an armed code that expires unredeemed arms nothing", async () => {
 		const w = setup();
 		w.broker.issuePairingCode({ control: true });
-		expect(w.broker.sessionControl().control.armed).toBe(true);
+		expect(w.broker.sessionControl().authority.armed).toBe(true);
 		w.clock.now += 10 * MINUTE;
-		expect(w.broker.sessionControl().control.armed).toBe(false);
+		expect(w.broker.sessionControl().authority.armed).toBe(false);
 	});
 
 	it("a code armed for one session grants nothing once another session is connected, even if the boundary follows it", async () => {
@@ -846,17 +863,17 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		w.session.piSessionId = "another-session";
 		w.boundary!.status = { ...w.boundary!.status, session: "endo.session.pi.another-session" };
 		const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
-		expect((await w.status(grant)).sessionControl.state).toBe("none");
+		expect((await w.held(grant)).state).toBe("none");
 		expect(w.kinds()).toEqual([]);
 	});
 
-	it("a wall clock that is set back does not lengthen a grant: its end is measured on a clock that only moves forward", () => {
+	it("a wall clock that is set back does not lengthen a configured budget: its end is measured on a monotonic clock", () => {
 		const wall = { now: 1_700_000_000_000 };
 		const steady = { now: 5_000 };
 		const endings: string[] = [];
-		const control = new EndoSessionControlV0({
+		const control = new EndoSessionAuthorityV0({
 			mode: "everyday",
-			protection: new Boundary(),
+			lifetimeMs: 30 * MINUTE,
 			now: () => wall.now,
 			monotonic: () => steady.now,
 			subject: () => ({
@@ -868,7 +885,7 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 			}),
 			closed: () => false,
 			onGranted: () => true,
-			onEnded: (_grant, reason) => endings.push(reason),
+			onEnded: (_authority, reason) => endings.push(reason),
 		});
 		control.arm(wall.now + MINUTE);
 		control.paired("token-a");
@@ -896,12 +913,12 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		expect(granted).toHaveLength(2);
 		expect(granted[1]!.payload.grantId).not.toBe(granted[0]!.payload.grantId);
 		expect(w.ended()).toEqual(["re-paired"]);
-		expect((await w.status(second)).sessionControl).toMatchObject({
+		expect(await w.held(second)).toMatchObject({
 			state: "active",
 			sendsLeft: 5,
-			expiresAtMs: w.clock.now + 30 * MINUTE,
+			endsAtMs: null,
 		});
-		expect((await w.status(first)).sessionControl.holder).toBe(false);
+		expect((await w.held(first)).holder).toBe(false);
 	});
 
 	it("a grant that cannot be recorded is not issued", async () => {
@@ -909,7 +926,7 @@ describe("7. Reconnection and reload: no silent renewal", () => {
 		w.session.failRecording = true;
 		const grant = await w.pair(true);
 		w.session.failRecording = false;
-		expect((await w.status(grant)).sessionControl.state).toBe("none");
+		expect((await w.held(grant)).state).toBe("none");
 		expect((await w.prompt(grant, "x")).body.state).toBe("awaiting-approval");
 		expect(w.notices).toEqual([]);
 	});
@@ -936,7 +953,7 @@ describe("8. Concurrency and STOP", () => {
 	});
 
 	it("a STOP under the grant does not wait behind a steer that is waiting for the terminal: it supersedes it and is sent", async () => {
-		const w = setup({ operations: ["stop"] });
+		const w = setup({ operations: ["interrupt"] });
 		const grant = await w.pair(true);
 		w.session.runActive = true;
 		const steer = await w.intervene(grant, "steer", "left");
@@ -955,11 +972,11 @@ describe("8. Concurrency and STOP", () => {
 		});
 		expect(
 			w.desk.authorizations.map((a) => a.authority.kind === "local-operator" && a.authority.confirmation),
-		).toEqual(["session-grant"]);
+		).toEqual(["session-authority"]);
 	});
 
 	it("a STOP under the grant is not held back by a prompt that is waiting for the terminal", async () => {
-		const w = setup({ operations: ["stop"] });
+		const w = setup({ operations: ["interrupt"] });
 		const grant = await w.pair(true);
 		await w.prompt(grant, "needs the terminal");
 		await w.terminal.waitFor(1);
@@ -1019,7 +1036,7 @@ describe("9. A compromised page cannot widen its authority", () => {
 			{ mode: "everyday" },
 			{ sessionControl: true },
 			{ authorizedBy: "terminal" },
-			{ operations: ["stop"] },
+			{ operations: ["interrupt"] },
 			{ expiresAtMs: 9e15 },
 			{ confirmation: "terminal" },
 			{ grant },
@@ -1030,7 +1047,7 @@ describe("9. A compromised page cannot widen its authority", () => {
 		expect((await w.intervene(grant, "approve")).status).toBe(400);
 		expect(w.session.promptCalls).toEqual([]);
 		expect(w.desk.applyCalls).toEqual([]);
-		expect((await w.status(grant)).sessionControl).toMatchObject({ operations: ["prompt"], sendsLeft: 2 });
+		expect(await w.held(grant)).toMatchObject({ operations: ["prompt"], sendsLeft: 2 });
 	});
 
 	it("no route issues, arms, extends or describes a grant", async () => {
@@ -1054,7 +1071,7 @@ describe("9. A compromised page cannot widen its authority", () => {
 		const plain = w.broker.issuePairingCode();
 		const token = (await w.call("POST", "pair", { code: plain.code, control: true, mode: "everyday" })).body
 			.grant as string;
-		expect((await w.status(token)).sessionControl.state).toBe("none");
+		expect((await w.held(token)).state).toBe("none");
 		expect((await w.call("POST", "session-control/revoke", {}, token)).status).toBe(409);
 		expect(w.kinds()).toEqual([]);
 	});
@@ -1062,11 +1079,11 @@ describe("9. A compromised page cannot widen its authority", () => {
 	it("only the holder is told the scope, and only the holder's requests are covered", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
-		const anonymous = await w.status();
-		expect(anonymous.sessionControl).toMatchObject({
+		const anonymous = await w.authority();
+		expect(anonymous.authority).toMatchObject({
 			state: "active",
 			holder: false,
-			grantId: null,
+			authorityId: null,
 			operations: [],
 			sendsLeft: null,
 			workspaceRoot: null,
@@ -1076,13 +1093,12 @@ describe("9. A compromised page cannot widen its authority", () => {
 			expect((await w.call("POST", "prompt/propose", { message: "x" }, token)).status, String(token)).toBe(401);
 		expect((await w.call("POST", "session-control/revoke", {}, null)).status).toBe(401);
 		expect(w.session.promptCalls).toEqual([]);
-		expect((await w.status(grant)).sessionControl.state).toBe("active");
+		expect((await w.held(grant)).state).toBe("active");
 	});
 
 	it("the grant's own holder check is exact (the contract)", () => {
-		const control = new EndoSessionControlV0({
+		const control = new EndoSessionAuthorityV0({
 			mode: "everyday",
-			protection: new Boundary(),
 			now: () => 1000,
 			subject: () => ({
 				launchId: "a".repeat(16),
@@ -1103,15 +1119,15 @@ describe("9. A compromised page cannot widen its authority", () => {
 			expect(control.relinquish(token), String(token)).toBe(false);
 		}
 		expect(control.covers("the-holder-token", "prompt")).toBe(true);
-		expect(control.view("another-token-xx").control).toMatchObject({
+		expect(control.view("another-token-xx").authority).toMatchObject({
 			holder: false,
 			workspaceRoot: null,
-			grantId: null,
+			authorityId: null,
 		});
-		expect(() => new EndoSessionControlV0({ ...({} as any), mode: "root" })).toThrow("unknown workbench mode");
+		expect(() => new EndoSessionAuthorityV0({ ...({} as any), mode: "root" })).toThrow("unknown interaction mode");
 		expect(
 			() =>
-				new EndoSessionControlV0({
+				new EndoSessionAuthorityV0({
 					mode: "everyday",
 					operations: ["prompt", "attempt" as never],
 					now: () => 0,
@@ -1120,13 +1136,13 @@ describe("9. A compromised page cannot widen its authority", () => {
 					onGranted: () => true,
 					onEnded: () => {},
 				}),
-		).toThrow("covers only prompt, steer, queue and stop");
+		).toThrow("covers only prompt, steer, queue and interrupt");
 	});
 });
 
-describe("10. No boundary, a lost boundary, a privileged host: fails closed", () => {
-	it("issues nothing when the boundary is absent, unknown, unreadable, malformed, too weak, or around something else", async () => {
-		const cases: [string, (b: Boundary) => void, EndoWorkbenchModeV0?][] = [
+describe("10. Protection is reported, never implied; a required profile fails closed", () => {
+	it("an Everyday authority needs no execution boundary: a weak, absent or unreadable observation is reported, not gated", async () => {
+		const cases: [string, (b: Boundary) => void][] = [
 			["unknown", change({ state: "unknown" })],
 			["not enforced", change({ state: "not-enforced" })],
 			["throws", unreadable],
@@ -1137,44 +1153,102 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 			["another workspace", change({ workspaceRoot: "/elsewhere" })],
 			["malformed", replace({ state: "enforced" } as never)],
 			["a truthy lie", change({ state: "yes" as never })],
-			["workspace level under Protected", () => {}, "protected"],
 		];
-		for (const [name, weaken, mode] of cases) {
+		for (const [name, weaken] of cases) {
 			const boundary = new Boundary();
 			weaken(boundary);
-			const w = setup({ boundary, ...(mode === undefined ? {} : { mode }) });
+			const w = setup({ boundary });
 			const issued = w.broker.issuePairingCode({ control: true });
-			expect(issued.control, name).toBeNull();
+			expect(issued.authority, name).not.toBeNull();
+			const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
+			const status = await w.status(grant);
+			// Everyday is usable, and the status says exactly what the provider observed — never `enforced` unless it said so.
+			expect(status.mode.effective, name).toBe("everyday");
+			// `profile` is served on `GET authority`, not in `status`: the page's status gate reads that shape exactly.
+			expect((await w.authority(grant)).protection.profile, name).toBe("none");
+			expect((await w.held(grant)).state, name).toBe("active");
+			// The recorded authority names containment only when it was observed as enforced.
+			expect(w.session.records[0]!.payload, name).toMatchObject({ protection: { level: "none", mechanism: null } });
+		}
+		const w = setup({ boundary: null });
+		const issued = w.broker.issuePairingCode({ control: true });
+		expect(issued.authority).not.toBeNull();
+		const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
+		expect((await w.status(grant)).protection).toMatchObject({
+			state: "not-enforced",
+			limitations: ["No execution boundary is configured for this launch."],
+		});
+		await w.prompt(grant, "x");
+		await settle(5);
+		expect(w.session.promptCalls).toEqual(["x"]);
+		expect(w.terminal.asked).toEqual([]);
+	});
+
+	it("a launch that requires a protection profile issues no authority until the profile is observed as enforced", async () => {
+		for (const [name, weaken, profile] of [
+			["nothing enforced", change({ state: "not-enforced", level: "none", mechanism: null }), "workspace"],
+			["unreadable", unreadable, "restricted"],
+			["too weak for restricted", () => {}, "restricted"],
+			["another session", change({ session: "endo.session.pi.other" }), "workspace"],
+		] as [string, (b: Boundary) => void, EndoProtectionProfileV0][]) {
+			const boundary = new Boundary();
+			weaken(boundary);
+			const w = setup({ boundary, profile });
+			const issued = w.broker.issuePairingCode({ control: true });
+			expect(issued.authority, name).toBeNull();
 			expect(issued.refused, name).toEqual(expect.any(String));
 			const grant = (await w.call("POST", "pair", { code: issued.code })).body.grant as string;
 			const status = await w.status(grant);
 			expect(status.mode.effective, name).toBe("strict");
-			expect(status.sessionControl.state, name).toBe("none");
+			expect((await w.authority(grant)).protection.profile, name).toBe(profile);
+			expect((await w.held(grant)).state, name).toBe("none");
 			expect((await w.prompt(grant, "x")).body.state, name).toBe("awaiting-approval");
 			expect(w.session.promptCalls, name).toEqual([]);
 			expect(w.kinds(), name).toEqual(["workbench.prompt-proposed"]);
 		}
-		const none = setup({ boundary: null });
+		const none = setup({ boundary: null, profile: "workspace" });
 		expect(none.broker.issuePairingCode({ control: true }).refused).toBe(
 			"No execution boundary is configured for this launch.",
 		);
 	});
 
-	it("Protected is in effect only at the restricted level", async () => {
+	it("an unknown interaction mode or protection profile is refused at construction: nothing unparsed becomes Everyday", () => {
+		const common = {
+			now: () => 0,
+			subject: () => ({ launchId: "", session: null, attachment: "", runner: null, workspaceRoot: "" }),
+			closed: () => false,
+			onGranted: () => true,
+			onEnded: () => {},
+		};
+		expect(() => new EndoSessionAuthorityV0({ ...common, mode: "root" as never })).toThrow(
+			"unknown interaction mode",
+		);
+		expect(() => new EndoSessionAuthorityV0({ ...common, mode: "everyday", profile: "root" as never })).toThrow(
+			"unknown protection profile",
+		);
+	});
+
+	it("Protected is a protection profile: Everyday interaction that requires the restricted level", async () => {
 		const boundary = new Boundary();
 		boundary.status = { ...boundary.status, level: "restricted" };
-		const w = setup({ boundary, mode: "protected" });
+		const w = setup({ boundary, mode: "everyday", profile: "restricted" });
 		const grant = await w.pair(true);
-		expect((await w.status(grant)).mode).toMatchObject({ requested: "protected", effective: "protected" });
-		expect(w.session.records[0]!.payload).toMatchObject({ mode: "protected", protection: { level: "restricted" } });
+		expect((await w.status(grant)).mode).toMatchObject({ requested: "everyday", effective: "everyday" });
+		expect((await w.status(grant)).protection).toMatchObject({ level: "restricted" });
+		expect((await w.authority(grant)).protection).toMatchObject({ profile: "restricted", level: "restricted" });
+		expect(w.session.records[0]!.payload).toMatchObject({
+			mode: "everyday",
+			basis: "trusted-local-operator",
+			protection: { level: "restricted" },
+		});
 		boundary.status = { ...boundary.status, level: "workspace" };
 		expect((await w.prompt(grant, "x")).body.state).toBe("awaiting-approval");
 		expect(w.ended()).toEqual(["protection-lost"]);
 	});
 
-	it("a boundary that is lost mid-session ends the grant at the next use, before anything is sent, for every operation", async () => {
+	it("a boundary that is lost mid-session ends a required profile's authority at the next use, before anything is sent", async () => {
 		for (const lose of [change({ state: "not-enforced" }), unreadable, change({ level: "none" })]) {
-			const w = setup();
+			const w = setup({ profile: "workspace" });
 			const grant = await w.pair(true);
 			w.session.runActive = true;
 			await w.intervene(grant, "steer", "ok");
@@ -1185,33 +1259,34 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 			expect(w.desk.applyCalls).toHaveLength(1);
 			expect(w.ended()).toEqual(["protection-lost"]);
 			expect((await w.status(grant)).mode.effective).toBe("strict");
-			// The boundary coming back does not bring the grant back.
+			// The boundary coming back does not bring the authority back.
 			w.boundary!.throws = false;
 			w.boundary!.status = new Boundary().status;
-			expect((await w.status(grant)).sessionControl).toMatchObject({ state: "none", ended: "protection-lost" });
+			expect(await w.held(grant)).toMatchObject({ state: "none", ended: "protection-lost" });
 		}
 	});
 
-	it("a boundary seen as lost by ANY observation ends the grant, even if it is back before the next use", async () => {
-		const w = setup();
+	it("a boundary seen as lost by ANY observation ends a required profile's authority, even if it is back before the next use", async () => {
+		const w = setup({ profile: "workspace" });
 		const grant = await w.pair(true);
 		const good = w.boundary!.status;
 		w.boundary!.status = { ...good, state: "not-enforced" };
-		// The terminal asks for a new code (`control`): that observes the boundary, finds it gone, and the grant ends there.
-		expect(w.broker.issuePairingCode({ control: true }).control).toBeNull();
+		// The terminal asks for a new code (`control`): that observes the boundary, finds it gone, and the authority ends there.
+		expect(w.broker.issuePairingCode({ control: true }).authority).toBeNull();
 		expect(w.ended()).toEqual(["protection-lost"]);
 		w.boundary!.status = good;
 		expect((await w.prompt(grant, "x")).body.state).toBe("awaiting-approval");
 		expect(w.session.promptCalls).toEqual([]);
 	});
 
-	it("a boundary that flickers between two observations of one check still ends the grant", () => {
+	it("a boundary that flickers between two observations of one check still ends a required profile's authority", () => {
 		const good = new Boundary().status;
 		let calls = 0;
 		let flickerAt = -1;
 		const endings: string[] = [];
-		const control = new EndoSessionControlV0({
+		const control = new EndoSessionAuthorityV0({
 			mode: "everyday",
+			profile: "workspace",
 			protection: { observe: () => (++calls === flickerAt ? { ...good, state: "not-enforced" } : good) },
 			now: () => 1000,
 			subject: () => ({
@@ -1223,7 +1298,7 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 			}),
 			closed: () => false,
 			onGranted: () => true,
-			onEnded: (_grant, reason) => endings.push(reason),
+			onEnded: (_authority, reason) => endings.push(reason),
 		});
 		control.arm(2000);
 		control.paired("token-a");
@@ -1232,15 +1307,19 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 		expect(control.availability().available).toBe(false);
 		expect(endings).toEqual(["protection-lost"]);
 		expect(control.authorize("token-a", "prompt")).toBeNull();
-		// And a status never describes a grant that its own observation just ended.
+		// And a status never describes an authority that its own observation just ended.
 		control.arm(2000);
 		control.paired("token-b");
 		flickerAt = calls + 2;
-		expect(control.view("token-b").control).toMatchObject({ state: "none", holder: false, ended: "protection-lost" });
+		expect(control.view("token-b").authority).toMatchObject({
+			state: "none",
+			holder: false,
+			ended: "protection-lost",
+		});
 	});
 
-	it("the boundary is observed again at every use, not remembered from the issue", async () => {
-		const w = setup();
+	it("the boundary is observed again at every use of a profile that requires one, not remembered from the issue", async () => {
+		const w = setup({ profile: "workspace" });
 		const grant = await w.pair(true);
 		const before = w.boundary!.observations;
 		await w.prompt(grant, "a");
@@ -1295,10 +1374,16 @@ describe("10. No boundary, a lost boundary, a privileged host: fails closed", ()
 		expect(root.join("\n")).toContain("the system libvirt socket");
 		expect(root.filter((line) => line.includes("Docker"))).toHaveLength(1);
 		expect(hostExecutionLimitationsV0(hosts[0]!)).toHaveLength(1);
-		// With the real provider wired in, an Everyday launch is Strict.
+		// With the real provider wired in, Everyday authority exists and containment does not: the launch says so plainly, and only a
+		// launch that REQUIRES a profile is refused before it starts.
 		const w = setup({ boundary: hostExecutionProtectionV0() as Boundary });
-		expect(w.broker.issuePairingCode({ control: true }).control).toBeNull();
-		expect(w.broker.sessionControl().mode).toMatchObject({ requested: "everyday", effective: "strict" });
+		expect(w.broker.issuePairingCode({ control: true }).authority).not.toBeNull();
+		expect(w.broker.sessionControl().mode).toMatchObject({ requested: "everyday", effective: "everyday" });
+		expect(w.broker.sessionControl().protection.state).toBe("not-enforced");
+		expect(w.broker.sessionControl().protection.limitations.length).toBeGreaterThan(0);
+		const required = setup({ profile: "workspace", boundary: hostExecutionProtectionV0() as Boundary });
+		expect(required.broker.issuePairingCode({ control: true }).authority).toBeNull();
+		expect(required.broker.sessionControl().mode).toMatchObject({ requested: "everyday", effective: "strict" });
 	});
 });
 
@@ -1321,6 +1406,7 @@ describe("12. Evidence and privacy", () => {
 		const granted = w.session.records[0]!.payload;
 		expect(Object.keys(granted).sort()).toEqual([
 			"attachment",
+			"basis",
 			"confirmation",
 			"expiresAt",
 			"grantId",
@@ -1340,10 +1426,13 @@ describe("12. Evidence and privacy", () => {
 			attachment: "pi.default",
 			launchId: w.broker.launchId,
 			mode: "everyday",
-			operations: ["prompt", "steer", "queue", "stop"],
+			operations: ["prompt", "steer", "queue", "interrupt"],
 			protection: { level: "workspace", mechanism: "test-stand-in.v0" },
 			confirmation: "terminal-pairing-code",
-			maxSends: 200,
+			// No configured budget: the record says "none" rather than an implied ceiling.
+			maxSends: null,
+			expiresAt: null,
+			basis: "trusted-local-operator",
 		});
 		expect(granted.workspace).toMatchObject({
 			algorithm: "hmac-sha256",
@@ -1358,6 +1447,7 @@ describe("12. Evidence and privacy", () => {
 	it("the record schema is closed: a grant-authorised send names its grant, a typed one names none, and nothing free-form fits", () => {
 		const proposalId = `endo.evidence.workbench-prompt-${"a".repeat(32)}`;
 		const grantId = `endo.evidence.workbench-session-grant-${"b".repeat(32)}`;
+		const authorityId = `endo.evidence.workbench-session-authority-${"b".repeat(32)}`;
 		const authorized = (extra: Record<string, unknown>) =>
 			endoWorkbenchPayloadProblemV0("workbench.prompt-authorized", {
 				schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
@@ -1369,13 +1459,13 @@ describe("12. Evidence and privacy", () => {
 			} as never);
 		expect(authorized({ confirmation: "terminal" })).toBeNull();
 		expect(authorized({ confirmation: "terminal-code" })).toBeNull();
-		expect(authorized({ confirmation: "session-grant", sessionGrant: grantId })).toBeNull();
+		expect(authorized({ confirmation: "session-authority", sessionAuthority: authorityId })).toBeNull();
 		expect(authorized({ confirmation: "session-grant" })).toBe("unexpected members");
 		expect(authorized({ confirmation: "session-grant", sessionGrant: "anything" })).toContain(
 			"sessionGrant must name",
 		);
-		expect(authorized({ confirmation: "session-grant", sessionGrant: grantId, decision: "deny" })).toBe(
-			"a session grant only allows",
+		expect(authorized({ confirmation: "session-authority", sessionAuthority: authorityId, decision: "deny" })).toBe(
+			"a session authority only allows",
 		);
 		expect(authorized({ confirmation: "terminal", sessionGrant: grantId })).toBe("unexpected members");
 		expect(authorized({ confirmation: "browser" })).toContain("confirmation must be");
@@ -1386,7 +1476,7 @@ describe("12. Evidence and privacy", () => {
 			attachment: "pi.default",
 			launchId: "0123456789abcdef",
 			mode: "everyday",
-			operations: ["prompt", "stop"],
+			operations: ["prompt", "interrupt"],
 			workspace: { algorithm: "hmac-sha256", keyId: "k", value: "d".repeat(64) },
 			protection: { level: "workspace", mechanism: "some-sandbox.v0" },
 			confirmation: "terminal-pairing-code",
@@ -1399,7 +1489,9 @@ describe("12. Evidence and privacy", () => {
 		expect(problem({})).toBeNull();
 		expect(problem({ workspace: "/home/operator/project" })).toBe("workspace must be a keyed digest");
 		expect(problem({ workspaceRoot: "/home/operator/project" })).toBe("unexpected members");
-		expect(problem({ mode: "strict" })).toContain("mode must be");
+		expect(problem({ mode: "strict" })).toBeNull();
+		expect(problem({ mode: "protected" })).toBeNull();
+		expect(problem({ mode: "root" })).toContain("mode must be");
 		expect(problem({ operations: ["prompt", "attempt"] })).toContain("operations must be");
 		expect(problem({ operations: ["prompt", "prompt"] })).toContain("operations must be");
 		expect(problem({ operations: [] })).toContain("operations must be");
@@ -1408,8 +1500,8 @@ describe("12. Evidence and privacy", () => {
 			"protection must name",
 		);
 		expect(problem({ confirmation: "browser" })).toContain("confirmation must be");
-		expect(problem({ expiresAt: "2026-11-17T00:00:00.000Z" })).toBe("a grant lives at most one hour");
-		expect(problem({ expiresAt: "2026-11-15T00:00:00.000Z" })).toBe("a grant lives at most one hour");
+		expect(problem({ expiresAt: "2026-11-17T00:00:00.000Z" })).toBe("a configured budget lives at most one hour");
+		expect(problem({ expiresAt: "2026-11-15T00:00:00.000Z" })).toBe("a configured budget lives at most one hour");
 		expect(problem({ maxSends: 0 })).toContain("maxSends");
 		const ended = (change: Record<string, unknown>) =>
 			endoWorkbenchPayloadProblemV0("workbench.session-control-ended", {
@@ -1423,6 +1515,6 @@ describe("12. Evidence and privacy", () => {
 		expect(ended({})).toBeNull();
 		expect(ended({ reason: "because" })).toBe("unknown end reason");
 		expect(ended({ note: "free text" })).toBe("unexpected members");
-		expect([...ENDO_WORKBENCH_GRANT_END_REASONS_V0]).toEqual([...ENDO_SESSION_CONTROL_END_REASONS_V0]);
+		expect([...ENDO_WORKBENCH_GRANT_END_REASONS_V0]).toEqual([...ENDO_SESSION_AUTHORITY_END_REASONS_V0]);
 	});
 });

@@ -16,6 +16,30 @@
   (stock Pi 1.5.2, local `Ornith-1.5-9B-Q8_0` through the governed relay, no tools; `cli/everyday-pi.ts`). Everywhere else, Strict applies.
 
 ### Added
+- **DEVELOP-EVERYDAY-FIRST-001: Everyday as the default interaction mode, with the operator's act as its authority basis**
+  ([design and limits](docs/designs/develop-everyday-first-001.md), [Studio contract](docs/designs/develop-control-plane-everyday.md)).
+  - `runtime/contracts/session-authority.ts` replaces the bounded session-control grant with a standing **session authority**: it is
+    established only by an authenticated local operator act (a pairing code the controlling terminal armed), names its `basis`
+    (`trusted-local-operator`), and has **no time limit and no send limit** unless the operator configured one (opt-in
+    `--authority-lifetime` minutes / `--authority-max-sends`, capped at one hour). It covers `prompt`, `steer`, `queue` and `interrupt`
+    and ends on a closed reason (`revoked-on-terminal`, `revoked-by-page`, `re-paired`, `session-changed`, `runner-changed`,
+    `workspace-changed`, `policy-changed`, `protection-lost`, `budget-spent`, `expired`, `closing`).
+  - **Everyday is the default** in `endo develop` and `endo codex session --workbench` (`--mode everyday|strict|protected`, plus
+    `--protection none|workspace|restricted`). Strict is unchanged and never silently selected; `--mode protected` is kept as an alias for
+    Everyday with the `restricted` protection profile, and a profile that is not observed as enforced starts nothing.
+  - **Pi and Codex have Everyday parity**: one code on the attached terminal carries the authority for the launch, and prompts, steers,
+    queues and interruptions are dispatched without a phrase, recorded as `confirmation: "session-authority"` with the authority's id,
+    never as a typed approval.
+  - **Interruption is its own request class**: `POST interrupt/request { targetTurnId?, nonce? }` on both brokers, one operator act with no
+    text and no phrase, targeting a run (compared, never counted) and answering `accepted`, `refused`, `unknown` or
+    `confirmed-interrupted` — the last only after the runtime reports that same run as aborted/interrupted. Acceptance is never dressed up
+    as confirmation, and where no authority covers it the page is told `needs-terminal` and nothing is dispatched.
+  - **`GET authority`** (`endo.workbench-authority.v0`) serves the mode in force, the protection observed, and what the caller's token
+    holds; it answers an unpaired page with what that page has. A browser that keeps the launch's retention cookie keeps its page past the
+    token's own expiry, so no artificial re-pairing timer sits inside an Everyday session.
+  - **Not changed:** no route issues, widens or extends authority; a page holds only what it redeemed; an attempt's brief is never covered;
+    the record kinds stay `workbench.session-control-granted` / `-ended` so older stores reduce as before; no provider is inferred and
+    containment is still reported as observed, never implied.
 - **COORDINATOR-MODEL-POOL-001 (M1): a local Coordinator Model Pool** ([design, evidence and limits](docs/designs/coordinator-model-pool-m1-implementation.md)).
   - `endo coordinator brief ... --pool <config.json> [--member <memberId>]`: the briefing's model is the highest-priority eligible member
     of an operator-written `endo.coordinator-model-pool.v0` file (local `http://127.0.0.1:<port>` OpenAI-compatible endpoints only), or

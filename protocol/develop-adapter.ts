@@ -112,8 +112,16 @@ export type EndoAdapterCapabilityStandingV0 = (typeof ENDO_ADAPTER_CAPABILITY_ST
 export const ENDO_ADAPTER_OPERATIONS_V0 = ["prompt", "steer", "queue", "stop", "resume", "native-command"] as const;
 export type EndoAdapterOperationKindV0 = (typeof ENDO_ADAPTER_OPERATIONS_V0)[number];
 
-/** How an operator authorized an operation. */
-export const ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0 = ["terminal-phrase", "terminal-code", "session-grant"] as const;
+/**
+ * How an operator authorized an operation. `session-authority` is a standing authority the operator established once on the attached
+ * process's controlling terminal (runtime/contracts/session-authority.ts); `session-grant` is the same basis under its earlier name.
+ */
+export const ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0 = [
+	"terminal-phrase",
+	"terminal-code",
+	"session-authority",
+	"session-grant",
+] as const;
 export type EndoAdapterAuthorityMechanismV0 = (typeof ENDO_ADAPTER_AUTHORITY_MECHANISMS_V0)[number];
 
 /** Closed refusal reasons at the operational admission boundary. */
@@ -313,6 +321,22 @@ export interface EndoAdapterOperationSemanticsV0 {
 	};
 }
 
+/** Governed control paths and the single integration source and harness family each is permitted to serve. */
+export const ENDO_GOVERNED_CONTROL_PATHS_V0: Readonly<
+	Record<string, { readonly source: string; readonly family: string }>
+> = Object.freeze(
+	Object.assign(Object.create(null) as Record<string, { readonly source: string; readonly family: string }>, {
+		"pi-workbench-broker": Object.freeze({ source: "pi-live", family: "pi" }),
+		"codex-live-controller": Object.freeze({ source: "codex-live", family: "codex" }),
+	}),
+);
+
+/** The governed control path through which a runtime admits Everyday session authority. */
+export interface EndoDevelopEverydayAuthorityProfileV0 {
+	controlPath: string;
+	source: string;
+}
+
 export interface EndoDevelopAdapterDescriptorV0 {
 	schemaVersion: typeof ENDO_DEVELOP_ADAPTER_DESCRIPTOR_SCHEMA_V0;
 	harness: {
@@ -323,8 +347,12 @@ export interface EndoDevelopAdapterDescriptorV0 {
 	synthetic: boolean;
 	/** Owning control path identifier (e.g. `pi-workbench-broker`). Scoped strictly to its source. */
 	controlPath: string | null;
-	/** Whether this runtime has an admitted Everyday session-grant profile. Pi-only in v0; never generalized automatically. */
-	everydayGrantEligible: boolean;
+	/**
+	 * This runtime's admitted Everyday authority profile, or null when it has none. It names the governed control path and source the
+	 * admission applies to, and a descriptor validator refuses any pair that does not match its own `controlPath`/`session.source` and a
+	 * governed path. A runtime is admitted by implementing the authority on its own governed path, never by asserting eligibility.
+	 */
+	everydayAuthority: EndoDevelopEverydayAuthorityProfileV0 | null;
 	runtimeFingerprint: EndoAdapterRuntimeFingerprintRefV0;
 	session: EndoAdapterSessionIdentityV0;
 	ownership: EndoAdapterOwnershipFactV0;
@@ -750,7 +778,7 @@ export function endoDevelopAdapterDescriptorProblemV0(
 			"harness",
 			"synthetic",
 			"controlPath",
-			"everydayGrantEligible",
+			"everydayAuthority",
 			"runtimeFingerprint",
 			"session",
 			"ownership",
@@ -772,16 +800,27 @@ export function endoDevelopAdapterDescriptorProblemV0(
 	if (d.synthetic && options.allowSynthetic !== true) return "synthetic adapter is not admitted in production";
 	if (d.controlPath !== null && (typeof d.controlPath !== "string" || !SOURCE_PATTERN.test(d.controlPath)))
 		return "controlPath must be an integration identifier or null";
-	if (typeof d.everydayGrantEligible !== "boolean") return "everydayGrantEligible must be a boolean";
-	// Guard: only real Pi on its governed live broker may claim Everyday grant eligibility in v0.
-	if (
-		d.everydayGrantEligible &&
-		(d.synthetic ||
-			d.harness.family !== "pi" ||
-			d.session?.source !== "pi-live" ||
-			d.controlPath !== "pi-workbench-broker")
-	)
-		return "everydayGrantEligible is restricted to non-synthetic pi-live adapters on pi-workbench-broker in v0";
+	// Everyday authority is admitted per governed control path, and a descriptor cannot claim it for a path or source that is not its own.
+	const everyday = d.everydayAuthority as unknown;
+	if (everyday !== null) {
+		if (
+			!exactKeys(everyday, ["controlPath", "source"]) ||
+			typeof (everyday as Record<string, unknown>).controlPath !== "string" ||
+			typeof (everyday as Record<string, unknown>).source !== "string"
+		)
+			return "everydayAuthority must name a control path and a source, or be null";
+		const profile = everyday as unknown as EndoDevelopEverydayAuthorityProfileV0;
+		if (d.synthetic) return "a synthetic adapter is not admitted an Everyday authority profile";
+		if (d.controlPath === null || profile.controlPath !== d.controlPath)
+			return "everydayAuthority.controlPath must be the descriptor's own control path";
+		if (profile.source !== d.session?.source)
+			return "everydayAuthority.source must be the descriptor's own session source";
+		const owned = Object.hasOwn(ENDO_GOVERNED_CONTROL_PATHS_V0, profile.controlPath)
+			? ENDO_GOVERNED_CONTROL_PATHS_V0[profile.controlPath as keyof typeof ENDO_GOVERNED_CONTROL_PATHS_V0]
+			: undefined;
+		if (owned === undefined || owned.source !== profile.source || owned.family !== d.harness.family)
+			return "everydayAuthority is admitted only on a governed control path of the same family and source";
+	}
 
 	// Runtime fingerprint
 	const fp = d.runtimeFingerprint as unknown;

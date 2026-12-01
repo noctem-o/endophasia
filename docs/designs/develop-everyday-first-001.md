@@ -159,6 +159,12 @@ The two historical record kinds keep their wire names — `workbench.session-con
 
 No record holds prompt text, a path in clear, a pairing code, a token, a cookie value or a credential. The workspace root stays a keyed digest. The retention cookie is never recorded, never logged and never sent to a page.
 
+An interruption is recorded on the intervention chain it shares with STOP, not in a record of its own: the same `intervention.proposal` →
+`intervention.authorization` (`mechanism`/`confirmation` as above) → disposition. `interrupt/request` adds nothing to the ledger, so a store
+written by either door reduces the same way; what it adds is an answer in interruption's own vocabulary (`accepted` / `refused` / `unknown` /
+`confirmed-interrupted`) and a target that is compared rather than counted. A page grant that lapses is renewed for the browser that still
+holds the launch's retention secret, and neither the renewal nor the secret is ever recorded.
+
 `authorityBasis` also distinguishes, for the Coordinator (§9), *who* acted: a human submitting, a human authorising, a Coordinator proposing, a scheduler observing, and an adapter receiving authority are five different claims.
 
 ## 8. Pi and Codex

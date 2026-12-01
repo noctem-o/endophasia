@@ -121,9 +121,7 @@ suite("the supervisory rail", () => {
 		).toBe("true");
 		expect(await page.text("[data-testid=rail-binding]")).toContain("controls act on pi.default");
 		expect(
-			await page.eval<string | null>(
-				"document.querySelector('[data-testid=attachment-rail]').dataset.controlsOn",
-			),
+			await page.eval<string | null>("document.querySelector('[data-testid=attachment-rail]').dataset.controlsOn"),
 		).toBe("live");
 		// A recording is described as what it holds, and never as stale.
 		const recording = await page.text("[data-testid=rail-item][data-attachment-kind=recording]");
@@ -142,9 +140,7 @@ suite("the supervisory rail", () => {
 		// The view moved; the binding did not.
 		expect(await page.text("[data-testid=rail-binding]")).toContain("controls act on pi.default");
 		expect(
-			await page.eval<string | null>(
-				"document.querySelector('[data-testid=attachment-rail]').dataset.controlsOn",
-			),
+			await page.eval<string | null>("document.querySelector('[data-testid=attachment-rail]').dataset.controlsOn"),
 		).toBe("live");
 		expect(
 			await page.eval<boolean>(

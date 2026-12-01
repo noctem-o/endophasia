@@ -1,0 +1,44 @@
+{
+  "phase": "C4",
+  "synthetic": false,
+  "standing": "fail-no-verified-post-interrupt-sibling-work",
+  "buildPin": "fee1e86aa680a98694eaf29ab1a8df5071e00dd9",
+  "waiverRecordFiledAfterLaunch": "e36cd77080be66bc0e1c08c22b6b64b5e13de6f8",
+  "operatorComment": "nah I probably missed the time, don't think it's possible for a human to do this in less than 90 seconds.",
+  "operatorProcedureObjection": "there's not enough space on the screen for everything, and i have to find the specific prompts etc again, scrolling etc - this would be automated in endophasia anyway.",
+  "stage": {
+    "capSeconds": 450, "elapsedSeconds": 263.521662, "modelReadySeconds": 13.327711,
+    "codexPaneStartSeconds": 39.587865, "piContext": 32768, "approvedPrompts": 2,
+    "codexStopRequests": 1, "noRedispatch": true
+  },
+  "approvalMs": { "codexPromptTerminal": 6021, "piProposalToApprovalUpper": 6068, "codexStopTerminal": 9216 },
+  "checks": {
+    "targetedStrictStop": true, "targetInterrupted": true, "siblingContinued": false,
+    "approvalBudgetMet": true, "verifiedSamples": 1847
+  },
+  "pi": {
+    "frames": 104, "bytes": 64515, "approvalPosition": 9, "runStartPosition": 14,
+    "successfulReadPositions": [22, 36, 48, 60, 72, 84],
+    "answerMatchesSixWordFixture": true, "runEndPosition": 97, "settledPosition": 98
+  },
+  "codex": {
+    "frames": 22, "bytes": 16137, "commandStartPosition": 11, "stopRequestPosition": 13,
+    "stopAcceptedPosition": 16, "nativeInterruptedPosition": 18, "scopeCleanupConfirmed": true
+  },
+  "sameHostOrderBoundsMs": {
+    "piAllowAndActiveBeforeStopLower": 18039.07105,
+    "piActiveToCommittedStopUpper": 18557.643479,
+    "lastPiReadBeforeStopLower": 507.057495,
+    "piSettlementAfterNativeInterruptionLower": -8.317677
+  },
+  "cleanup": {
+    "piPaneExit": 0, "codexPaneExit": 0, "launcherExit": 0, "modelExit": 0,
+    "witnessExit": -15, "modelOwnedProcessExited": true, "witnessOwnedProcessExited": true,
+    "scriptedPiCloseMarker": false, "piExpectedNativeExit": 0, "reservedListeners": 0
+  },
+  "privateEvidenceSha256": {
+    "piLog": "0313e88292a97a76471bd4344f8fdf5549b8107be9a45ca0bf4404c4ab4f18b8",
+    "codexLog": "f524d26b824b59346ecccdd743ab59b8d48034bdc79a36fc1ee1829064127696",
+    "witness": "7aad11b6b43a6138b9c8fb13705d5e98c20b13e453329e4c3f501535872e3025"
+  }
+}

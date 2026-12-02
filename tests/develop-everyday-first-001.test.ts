@@ -316,7 +316,16 @@ describe("2. Interruption is its own request class", () => {
 			ended: "revoked-on-terminal",
 		});
 		await w.pair(true);
-		expect((await w.call("POST", "pair/resume", {}, null, retention)).status).toBe(401);
+		expect(await w.call("POST", "pair/resume", {}, null, retention)).toEqual({ status: 204, body: null });
+		expect(await w.interrupt(null)).toMatchObject({ status: 401, body: { error: "grant-required" } });
+	});
+
+	it("does not retain a plain Pi pairing or grant control to an unpaired browser", async () => {
+		const w = setup();
+		const { retention } = await w.pairWithCookie(false);
+		expect(retention).toBeUndefined();
+		expect(await w.call("POST", "pair/resume", {})).toEqual({ status: 204, body: null });
+		expect(await w.interrupt(null)).toMatchObject({ status: 401, body: { error: "grant-required" } });
 	});
 
 	it("does not dispatch a Pi stop when the run changes after admission", async () => {

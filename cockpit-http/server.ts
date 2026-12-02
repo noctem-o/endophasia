@@ -217,7 +217,7 @@ export interface EndoCockpitServerV0 {
 /** The largest prompt (16 KiB) with every byte escaped (a quote, a backslash or a newline is two bytes in JSON), plus the envelope. */
 const MAX_WORKBENCH_BODY = 40 * 1024;
 /** The only statuses a workbench handler may answer with. */
-const WORKBENCH_STATUSES: readonly number[] = [200, 202, 400, 401, 403, 404, 409, 429, 503];
+const WORKBENCH_STATUSES: readonly number[] = [200, 202, 204, 400, 401, 403, 404, 409, 429, 503];
 
 type Query = { afterSequence?: number; firstStorageSequence?: number; limit?: number };
 
@@ -708,7 +708,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		response.writeHead(status, {
 			...SECURITY_HEADERS,
 			...(cookie === undefined ? {} : { "Set-Cookie": cookie }),
-			"Content-Length": Buffer.byteLength(body),
+			...(status === 204 ? {} : { "Content-Length": Buffer.byteLength(body) }),
 			...(streams === undefined ? {} : { "X-Endo-Streams": streams }),
 			...(status === 405 ? { Allow: "GET" } : {}),
 			...(status === 400 || status === 500 ? { Connection: "close" } : {}),
@@ -720,7 +720,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 					}
 				: {}),
 		});
-		response.end(body);
+		response.end(status === 204 ? undefined : body);
 	};
 	/** A page or asset: the page policy and isolation headers, and the content's own type. */
 	const sendFile = (response: ServerResponse, file: UiFile): void => {
@@ -831,7 +831,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			send(
 				response,
 				answer.status,
-				canonicalEndoJsonV0(answer.body as never),
+				answer.status === 204 ? "" : canonicalEndoJsonV0(answer.body as never),
 				undefined,
 				answer.retention === undefined
 					? undefined

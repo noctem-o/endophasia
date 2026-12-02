@@ -707,7 +707,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (!isRecord(request.body) || Object.keys(request.body).length !== 0) return refuse(400, "bad-request");
 			const resumed =
 				request.grant === null && holder !== null && this.#granted(holder) ? this.#pairing.resume(holder) : null;
-			return resumed === null ? refuse(401, "grant-required") : reply(200, resumed);
+			return resumed === null ? reply(204, null) : reply(200, resumed);
 		}
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "") {
 			return reply(200, this.#status(holder !== null && this.#granted(holder), holder));

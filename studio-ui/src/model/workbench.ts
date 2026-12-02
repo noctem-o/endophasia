@@ -54,6 +54,7 @@ export interface WorkbenchState {
 	 * configured budget. Its own route, because `status` is gated by exact shape (docs/designs/develop-control-plane-everyday.md §0).
 	 */
 	authority: WorkbenchAuthority | null;
+	interruptTarget: string | null;
 	/** The last interruption this page requested, and whether one is in flight. `accepted` is not `confirmed-interrupted`. */
 	interrupt: { view: WorkbenchInterrupt | null; at: Date | null; pending: boolean };
 	busy: boolean;
@@ -86,6 +87,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	command: null,
 	interventions: [],
 	authority: null,
+	interruptTarget: null,
 	interrupt: { view: null, at: null, pending: false },
 	busy: false,
 	problem: null,
@@ -106,6 +108,12 @@ export class WorkbenchReadGeneration {
 	}
 	beginRead() {
 		return { kind: "read", epoch: this.current, pair: this.#pair } as const;
+	}
+	acceptResume(epoch: number, held: WorkbenchState): boolean {
+		if (epoch !== this.current || this.#pair !== null || held.grant !== null || held.status?.paired !== true)
+			return false;
+		this.current += 1;
+		return true;
 	}
 	invalidate(): void {
 		this.#pair = null;
@@ -151,6 +159,7 @@ export type WorkbenchAction =
 	| { type: "finished" }
 	| { type: "reply"; reply: WorkbenchReply; at: Date }
 	| { type: "interrupt-started" }
+	| { type: "interrupt-failed"; targetTurnId: string; unknown: boolean }
 	| { type: "interrupt-dismissed" }
 	| { type: "follow"; on: boolean }
 	| { type: "view"; view: "live" | "recorded" }
@@ -195,7 +204,16 @@ export const checkRunning = (i: WorkbenchIntervention): boolean => i.consumption
 export const anyOpen = (s: WorkbenchState): boolean =>
 	commandOpen(s.command) ||
 	s.interventions.some((i) => interventionOpen(i) || checkRunning(i)) ||
+	(interruptReceiptToRead(s) !== null && (s.status?.run === "active" || s.interrupt.view?.state === "pending")) ||
 	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0;
+export function interruptReceiptToRead(s: WorkbenchState): string | null {
+	const v = s.interrupt.view;
+	return v !== null &&
+		v.runEnded === null &&
+		(v.state === "pending" || v.state === "accepted" || v.state === "unknown")
+		? v.requestId
+		: null;
+}
 /** The STOP in flight, if any. */
 export const stopInFlight = (s: WorkbenchState): WorkbenchIntervention | null =>
 	s.interventions.find((i) => i.operation === "stop" && interventionOpen(i)) ?? null;
@@ -218,6 +236,25 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 			return { ...state, busy: false };
 		case "interrupt-started":
 			return { ...state, interrupt: { view: null, at: null, pending: true } };
+		case "interrupt-failed":
+			return {
+				...state,
+				interrupt: {
+					...state.interrupt,
+					pending: false,
+					view: action.unknown
+						? {
+								schemaVersion: "endo.workbench-authority.v0",
+								requestId: null,
+								targetTurnId: action.targetTurnId,
+								state: "unknown",
+								reason: null,
+								authorizedBy: null,
+								runEnded: null,
+							}
+						: null,
+				},
+			};
 		case "interrupt-dismissed":
 			return { ...state, interrupt: { view: null, at: null, pending: false } };
 		case "follow":
@@ -225,7 +262,7 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 		case "view":
 			return { ...state, view: action.view };
 		case "unpair":
-			return { ...state, grant: null, authority: null, ...emptyTranscript };
+			return { ...state, grant: null, authority: null, interruptTarget: null, ...emptyTranscript };
 		case "reply":
 			return apply(state, action.reply, action.at);
 	}
@@ -260,6 +297,8 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				interventions: status.interventions,
 				// A different launch has a different authority; the next read of its own route replaces it.
 				authority: fresh ? null : base.authority,
+				interruptTarget:
+					gone || status.run !== "active" || base.status?.run !== "active" ? null : base.interruptTarget,
 				// A run that started after this page's interruption is a different run: the interruption's outcome is history and the strip
 				// goes back to naming the control for the run that is open now.
 				interrupt:
@@ -275,6 +314,19 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			if (state.launchId !== null && reply.record.launchId !== state.launchId) return state;
 			// A page that no longer holds the authority cannot be what an interruption under it was for; the next request says so itself.
 			return { ...state, authority: reply.record };
+		}
+		case "interrupt-target": {
+			if (state.status?.target !== reply.record.target) return state;
+			const target = reply.record.targetTurnId;
+			const previous = state.interrupt.view;
+			return {
+				...state,
+				interruptTarget: target,
+				interrupt:
+					target !== null && previous !== null && previous.targetTurnId !== target
+						? { view: null, at: null, pending: false }
+						: state.interrupt,
+			};
 		}
 		case "interrupt":
 			return { ...state, interrupt: { view: reply.record, at, pending: false } };

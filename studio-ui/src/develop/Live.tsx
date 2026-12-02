@@ -1229,9 +1229,8 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): void
  * `confirmed-interrupted` — the run observed to end as aborted — is "interrupted".
  */
 function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
-	const { status, grant, authority, interrupt } = wb.state;
+	const { status, grant, authority, interrupt, interruptTarget } = wb.state;
 	const harness = status?.harness;
-	const isCodex = harness === "codex";
 	const stopWords = operationWordsFor("stop", harness);
 	const covered = controlCovers(authority, "stop");
 	if (status === null || status.connection !== "connected") return null;
@@ -1256,13 +1255,14 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 	}
 	if (status.run !== "active") return null;
 	const offer = status.offers.stop;
-	const usable = offer.offered && grant !== null && covered;
+	const usable = offer.offered && grant !== null && covered && interruptTarget !== null;
 	const reason = (() => {
 		if (grant === null) return "Pair this page to request a stop.";
 		if (!offer.offered) return offer.reason ?? "";
 		if (!covered)
 			return "This page holds no session authority that covers interruption, so nothing was sent. Interrupt the run on the attached terminal.";
-		return `${stopWords.delivery} This page holds the session authority, so it is sent at once, without a terminal approval, and recorded as authorised by the session authority. Only the run named here is stopped.`;
+		if (interruptTarget === null) return "No exact active run has been read. Refresh before requesting a stop.";
+		return `${stopWords.delivery} This page holds the session authority and requests interruption only for the named run, without a terminal approval.`;
 	})();
 	return (
 		<span className="stop-control">
@@ -1270,15 +1270,13 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 				type="button"
 				className="btn small-btn"
 				data-testid="stop"
-				data-turn={isCodex ? (status.codex?.activeTurnId ?? null) : null}
-				title={
-					isCodex && status.codex?.activeTurnId != null
-						? `Stop the Codex turn ${status.codex.activeTurnId}, and no other.`
-						: undefined
-				}
+				data-turn={interruptTarget}
+				title={interruptTarget === null ? undefined : `Request interruption of ${interruptTarget}.`}
 				disabled={!usable}
 				aria-describedby="stop-reason"
-				onClick={() => void wb.interrupt(isCodex ? (status.codex?.activeTurnId ?? null) : null)}
+				onClick={() => {
+					if (interruptTarget !== null) void wb.interrupt(interruptTarget);
+				}}
 			>
 				{covered ? "Stop" : "Request stop"}
 			</button>
@@ -1288,9 +1286,11 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 					? "pair this page to request a stop"
 					: !offer.offered
 						? "not offered now"
-						: covered
-							? "sent at once, without a terminal approval"
-							: "approve in the terminal"}
+						: !covered
+							? "use the attached terminal"
+							: interruptTarget === null
+								? "waiting for the exact active run"
+								: "no terminal approval required"}
 			</span>
 			<span
 				className="dim small sr-only"
@@ -1310,11 +1310,17 @@ function interruptWords(interrupt: { view: WorkbenchInterrupt | null; pending: b
 	if (interrupt.pending) return "Stop requested · waiting for the runtime's answer";
 	const view = interrupt.view;
 	if (view === null) return "Stop requested";
+	if (view.state === "pending") return "Stop requested · waiting for acknowledgement";
+	if (view.state === "accepted" && view.runEnded === "completed")
+		return "Stop acknowledged · the run completed normally";
 	if (view.state === "accepted") return "Stop requested · the runtime accepted it · not yet confirmed interrupted";
 	if (view.state === "confirmed-interrupted")
 		return `Interrupted · the run was observed to end as ${view.runEnded ?? "aborted"}`;
-	if (view.state === "unknown") return "Nothing to interrupt · no run was open when the request was read";
-	return `Not interrupted · ${STOP_REFUSAL_WORDS[view.reason ?? ""] ?? view.reason ?? "the runtime refused it"}`;
+	if (view.state === "unknown")
+		return view.reason === "no-run"
+			? "Nothing to interrupt · no run was open when the request was read"
+			: "Stop outcome unknown · no conclusive reply was received";
+	return `Stop refused · ${STOP_REFUSAL_WORDS[view.reason ?? ""] ?? view.reason ?? "the runtime refused it"}`;
 }
 
 const STOP_REFUSAL_WORDS: Readonly<Record<string, string>> = {

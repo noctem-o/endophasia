@@ -17,40 +17,47 @@ export interface Supervisor {
 }
 
 export function useSupervisor(
-	/** The attachment the controls act on: a held prompt belongs to it and does not survive it. */
-	attachment: string | null,
+	target: string | null,
 	/** What the page asks the broker for, when the operator releases a held prompt. */
 	send: (text: string) => Promise<{ kind: string }>,
 ): Supervisor {
-	const [staged, setStaged] = useState<Staged[]>([]);
+	const [held, setHeld] = useState<{ target: string; items: Staged[] } | null>(null);
+	const staged = held?.target === target ? held.items : [];
 	const counter = useRef(0);
-	// A hold belongs to the attachment it was written for: when the attachment the controls act on changes (a new launch, a
-	// session that ended, a page that was re-paired to another workbench), nothing is carried over. It is never sent anywhere.
-	const bound = useRef(attachment);
+	const releasing = useRef(new Set<string>());
 	useEffect(() => {
-		if (bound.current === attachment) return;
-		bound.current = attachment;
-		setStaged((held) => (held.length === 0 ? held : []));
-	}, [attachment]);
+		setHeld((previous) => (previous?.target === target ? previous : null));
+	}, [target]);
 
-	const stage = useCallback((owner: string, text: string) => {
-		if (text.trim() === "") return;
-		counter.current += 1;
-		setStaged((held) => [...held, { id: `held-${counter.current}`, text, attachment: owner }]);
-	}, []);
+	const stage = useCallback(
+		(owner: string, text: string) => {
+			if (target === null || text.trim() === "") return;
+			counter.current += 1;
+			const item = { id: `held-${counter.current}`, text, attachment: owner };
+			setHeld((previous) => ({ target, items: [...(previous?.target === target ? previous.items : []), item] }));
+		},
+		[target],
+	);
 	const unstage = useCallback((id: string) => {
-		setStaged((held) => held.filter((item) => item.id !== id));
+		setHeld((previous) =>
+			previous === null ? null : { ...previous, items: previous.items.filter((item) => item.id !== id) },
+		);
 	}, []);
 	const release = useCallback(
 		async (id: string) => {
 			const item = staged.find((s) => s.id === id) ?? null;
-			if (item === null || item.attachment !== attachment) return false;
-			const reply = await send(item.text);
-			if (reply.kind !== "command") return false;
-			setStaged((held) => held.filter((s) => s.id !== id));
-			return true;
+			if (item === null || releasing.current.has(id)) return false;
+			releasing.current.add(id);
+			try {
+				const reply = await send(item.text);
+				if (reply.kind !== "command") return false;
+				unstage(id);
+				return true;
+			} finally {
+				releasing.current.delete(id);
+			}
 		},
-		[staged, attachment, send],
+		[staged, send, unstage],
 	);
 	return { staged, stage, unstage, release };
 }

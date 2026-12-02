@@ -570,6 +570,7 @@ export type WorkbenchRequest =
 	| { kind: "status" }
 	| { kind: "transcript"; after: number }
 	| { kind: "pair"; code: string }
+	| { kind: "resume-pairing" }
 	/** `nonce` names this one act of the operator, so a repeated request is the same request and never a second send. No authority. */
 	| { kind: "propose"; message: string; nonce: string }
 	/** Ask to send a prepared work attempt's brief: by its id only; the broker reads the brief from the attempt's own record. */
@@ -584,7 +585,8 @@ export type WorkbenchRequest =
 	/** What this page holds: the mode in effect, what bounds the agent, and the standing session authority. */
 	| { kind: "authority" }
 	/** One operator act against the run that is open. `targetTurnId` is the run the page saw; a successor is never touched. */
-	| { kind: "interrupt"; targetTurnId: string | null; nonce: string }
+	| { kind: "interrupt"; targetTurnId: string; nonce: string }
+	| { kind: "interrupt-target" }
 	/** The current view of an interruption already requested. */
 	| { kind: "interrupt-view"; requestId: string };
 
@@ -597,6 +599,7 @@ export type WorkbenchReply =
 	| { kind: "command"; record: WorkbenchCommand }
 	| { kind: "intervention"; record: WorkbenchIntervention }
 	| { kind: "authority"; record: WorkbenchAuthority }
+	| { kind: "interrupt-target"; record: WorkbenchInterruptTarget }
 	| { kind: "interrupt"; record: WorkbenchInterrupt }
 	/** 404 on the status route: this server has no workbench (it is the read-only Studio). */
 	| { kind: "absent" }
@@ -660,12 +663,27 @@ export interface WorkbenchInterrupt {
 	schemaVersion: "endo.workbench-authority.v0";
 	requestId: string | null;
 	targetTurnId: string | null;
-	state: "accepted" | "refused" | "unknown" | "confirmed-interrupted";
+	state: "pending" | "accepted" | "refused" | "unknown" | "confirmed-interrupted";
 	reason: string | null;
 	/** `session-authority` is the precise name; the runtime's interruption view still carries the older `session-grant` word. */
 	authorizedBy: "session-authority" | "session-grant" | null;
 	runEnded: string | null;
 }
+
+export interface WorkbenchInterruptTarget {
+	schemaVersion: "endo.workbench-interrupt-target.v0";
+	target: string;
+	targetTurnId: string | null;
+}
+
+export const readWorkbenchInterruptTarget = (value: unknown): WorkbenchInterruptTarget | null =>
+	shape(value, {
+		schemaVersion: one("endo.workbench-interrupt-target.v0"),
+		target: (x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x),
+		targetTurnId: eitherNull(text(256)),
+	})
+		? (value as unknown as WorkbenchInterruptTarget)
+		: null;
 
 const INTERACTION_MODE = one("everyday", "strict");
 const PROFILE = one("none", "workspace", "restricted");
@@ -721,9 +739,11 @@ export const readWorkbenchAuthority = (v: unknown): WorkbenchAuthority | null =>
 
 const interruptCore = {
 	schemaVersion: one("endo.workbench-authority.v0"),
-	requestId: eitherNull((x) => typeof x === "string" && x.length <= 200),
-	targetTurnId: eitherNull(text(200)),
-	state: one("accepted", "refused", "unknown", "confirmed-interrupted"),
+	requestId: eitherNull(
+		(x) => typeof x === "string" && /^endo\.evidence\.intervention\.proposal\.[0-9a-f]{64}$/.test(x),
+	),
+	targetTurnId: eitherNull(text(256)),
+	state: one("pending", "accepted", "refused", "unknown", "confirmed-interrupted"),
 	reason: eitherNull((x) => typeof x === "string" && /^[a-z0-9-]{1,48}$/.test(x)),
 };
 /**
@@ -741,6 +761,9 @@ const interruptRecord: Check = (v) =>
 export const readWorkbenchInterrupt = (v: unknown): WorkbenchInterrupt | null => {
 	if (!interruptRecord(v)) return null;
 	const r = v as Record<string, unknown>;
+	if (r.requestId === null && (r.targetTurnId !== null || r.state !== "unknown" || r.reason !== "no-run")) return null;
+	if (r.requestId !== null && r.targetTurnId === null) return null;
+	if (r.state === "confirmed-interrupted" && (r.runEnded !== "aborted" || r.authorizedBy == null)) return null;
 	return {
 		schemaVersion: "endo.workbench-authority.v0",
 		requestId: r.requestId as string | null,

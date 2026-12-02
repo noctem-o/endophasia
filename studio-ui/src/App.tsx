@@ -68,7 +68,10 @@ export function App(): ReactElement {
 	const omp = useOmp(workspace === "develop");
 	const workbench = useWorkbench(workspace === "develop", workspace === "coordinator");
 	// Prompts held in this window before anything is asked of the agent. Memory only, bound to the attachment the controls act on.
-	const supervisor = useSupervisor(workbench.state.status?.attachment ?? null, workbench.propose);
+	const supervisor = useSupervisor(
+		workbench.state.grant === null ? null : (workbench.state.status?.target ?? null),
+		workbench.propose,
+	);
 	const workbenchOn = workbench.state.availability === "available";
 	// Words only (DEVELOP-UX-002): what the broker last said this page holds, from the authority route where the broker serves one and from
 	// the status field it replaced otherwise. The broker decides what any request is authorised by; this page only names it.

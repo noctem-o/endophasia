@@ -44,11 +44,9 @@ A Studio page is served by **one** workbench broker, and that broker holds **one
 Reading a recording is read-only by construction: the recorded views have no composer, no stop and no approval. Selecting one
 changes what is read and nothing else, and the rail keeps saying which attachment the controls act on, with one click back.
 
-**What this does not do, yet.** Controlling several *live* attachments from one window needs the runtime contract
-(`docs/designs/develop-control-plane-everyday.md`, published by the runtime thread): the pages and routes that address one
-attachment among several, and the authority that binds a control to it. The rail, the review surface, the staging model and the
-keyboard model are written against an attachment list, so N live attachments are a change of source rather than of surface. The
-Studio thread did not invent that interface and does not claim it.
+**What this does not do, yet.** Controlling several live attachments from one window needs separate transport and lifecycle
+work as well as a new rail data source. The [multi-attachment tranche](designs/develop-studio-multi-attachment.md) describes the
+required routing, per-attachment trust and acceptance tests. The cockpit's origin checks and resource policy are unchanged.
 
 ## 2. State words, and what each rests on
 
@@ -102,31 +100,32 @@ the conversation.
 
 ### Interruption is its own request class
 
-A stop is not a message and not an intervention with text: it is one operator act against the run that is open
-(`POST interrupt/request`, or the terminal's own `STOP`). Studio shows what the runtime answered, and only what it answered:
+A stop is one operator act against a specific observed run. Studio reads the workbench and run identity from
+`GET interrupt/target`, sends both with `POST interrupt/request`, and updates the result via `GET interrupt/<id>`. It never fetches
+a replacement target on click and never retries a lost stop request.
 
 | The runtime said | What the strip beside the run says |
 | :--- | :--- |
+| `pending` | *Stop requested · waiting for acknowledgement* |
 | `accepted` | *Stop requested · the runtime accepted it · not yet confirmed interrupted* |
+| `accepted`, normal terminal observation | *Stop acknowledged · the run completed normally* |
 | `confirmed-interrupted` | *Interrupted · the run was observed to end as aborted* |
-| `unknown` | *Nothing to interrupt · no run was open when the request was read* |
-| `refused` | *Not interrupted ·* and the closed reason, in words |
+| `unknown` | *Stop outcome unknown*; if the broker explicitly says no run was open, *Nothing to interrupt* |
+| `refused` | *Stop refused* and the reason |
 
-The word "stopped" appears nowhere until the run itself was seen to end, and the control is offered only where the page may make
-one: the authority's `interrupt` operation, reported by `GET authority`. Where no authority covers it — including a Strict launch
-with a plain pairing code, and Codex while its own terminal is holding a question — the control is disabled and the clause beside
-it says the attached terminal is the way. Nothing on this page can approve an interruption, and no request is ever made without
-the page showing the outcome it got.
+Stop requires both an exact run identity and the holder's `interrupt` operation from `GET authority`. A plain Strict pairing
+doesn't cover it. Codex native approval is independent: the page can request an authorised stop without answering that native
+approval. An empty acknowledgement is never proof that the run stopped.
 
 ## 4. Holding a prompt, and releasing it
 
 `Hold` in the composer takes the draft out of the field and into the review surface, whole and unedited, and sends nothing.
 
-- A held prompt is bound to the attachment the controls act on. It is dropped — never sent — when that attachment changes (a new
-  launch, a re-paired workbench, a closed session).
+- A held prompt is bound to the exact workbench target (launch, attachment, session and runner), not the attachment's display name.
+  It is dropped rather than sent if that target changes or the page loses its pairing.
 - Nothing dispatches it: not a timer, not a poll, not a reconnection, not a change of attachment. Only **Release** asks for it to be
   sent, and asking is all it does: the mode's own authority decides next, exactly as for a typed prompt.
-- It is memory only, in the page's own state: a reload drops it, like the pairing grant and the draft.
+- It is memory only: a reload drops it and the draft even if the browser resumes the same pairing.
 
 ## 5. Keyboard, without a mouse
 
@@ -202,7 +201,8 @@ Anything else worth knowing:
   that terminal.
 - `--mode everyday|protected|strict` asks for a mode. The rail shows the mode **in effect**, and says so when the one asked for is
   not the one running.
-- Nothing is written to browser storage; a reload drops the pairing and any held prompt.
+- Nothing is written to web storage. Reload always drops held prompts. A previously authorised pairing can resume through its
+  same-origin, path-scoped HttpOnly cookie; plain pairing still needs a code after reload. Resuming does not restore revoked authority.
 
 ## 8. What is deliberately not here
 

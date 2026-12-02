@@ -72,7 +72,7 @@ const EFFECT_WORDS: Readonly<Record<"prompt" | "attempt" | "steer" | "queue" | "
 		"Approving records that you authorised this attempt to be sent once, then sends its brief to this Pi session as a new prompt. That starts agent work in this directory, which may use the model and cost money. It is not retried: to try again, prepare a new attempt. Pi finishing a run does not mean the attempt succeeded; check it with `endo attempt check` and decide the task yourself. Terminal approval is not a sandbox: Pi runs with its own tools and permissions.",
 	steer: "Approving sends this to the run that is open, after its current turn's tool calls and before the next model request. That may use the model and cost money. The page cannot approve this; only you can.",
 	queue: "Approving sends this to the run that is open, to be delivered when the agent has no more tool calls or steering. That may use the model and cost money. The page cannot approve this; only you can.",
-	stop: "This is an untargeted terminal approval. Pi aborts whichever operation is current when it processes the request, and answers only once idle. To end the attached session instead, press Ctrl-C here. The page cannot approve this.",
+	stop: "This is an untargeted terminal approval. Pi aborts whichever operation is current when it processes the request. Pi answers only once it is idle. To end the attached session instead, press Ctrl-C here. The page cannot approve this.",
 };
 
 const SESSION_CONTROL_END_WORDS: Readonly<Record<string, string>> = {

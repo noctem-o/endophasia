@@ -76,7 +76,7 @@ function storeWithRecordings(): string {
 	return root;
 }
 
-async function openPi(width = 1440, height = 900) {
+async function openPi(width = 1440, height = 900, hideTarget?: () => boolean) {
 	const session = new FakeSession();
 	const approval = new Approval();
 	const desk = new FakeDesk(session);
@@ -88,7 +88,20 @@ async function openPi(width = 1440, height = 900) {
 		interventions: desk,
 	});
 	const root = storeWithRecordings();
-	const server = await serve(root, { ui, workbench: broker });
+	const server = await serve(root, {
+		ui,
+		workbench:
+			hideTarget === undefined
+				? broker
+				: {
+						async handle(request) {
+							const reply = await broker.handle(request);
+							return request.route.join("/") === "status" && hideTarget()
+								? { ...reply, body: { ...(reply.body as Record<string, unknown>), target: null } }
+								: reply;
+						},
+					},
+	});
 	const page = await browser!.open(width, height);
 	tabs.push(page);
 	await page.goto(`${server.baseUrl}/`);
@@ -275,6 +288,34 @@ suite("what is waiting on a person", () => {
 		approval.answer("allow");
 		await page.waitFor("document.querySelector('[data-testid=command-card]')?.dataset.state === 'accepted'");
 		expect(session.promptCalls).toEqual(["Rename the module to fetch-retry."]);
+	});
+
+	it("holds only prompt drafts with an exact target and leaves ineligible text untouched", async () => {
+		let targetLost = false;
+		const { page, pair, approval, session } = await openPi(1440, 900, () => targetLost);
+		await pair();
+		const composer = "[data-testid=composer]";
+		const stage = "[data-testid=stage]";
+		await fill(page, composer, "revoke");
+		await page.waitFor(`document.querySelector('${stage}:disabled')`);
+		await page.eval(`document.querySelector('${stage}').click()`);
+		expect(await page.eval(`document.querySelector('${composer}').value`)).toBe("revoke");
+		await fill(page, composer, "Keep this synthetic text.");
+		for (const mode of ["steer", "queue"]) {
+			await page.click(`[data-testid=mode-${mode}]`);
+			await page.waitFor(`document.querySelector('${stage}:disabled')`);
+		}
+		await page.click("[data-testid=mode-prompt]");
+		await page.waitFor(`document.querySelector('${stage}:enabled')`);
+		targetLost = true;
+		await page.waitFor(`document.querySelector('${composer}')?.value === ''`);
+		await fill(page, composer, "An unbound synthetic draft.");
+		await page.waitFor(`document.querySelector('${stage}:disabled')`);
+		await page.eval(`document.querySelector('${stage}').click()`);
+		expect(await page.eval(`document.querySelector('${composer}').value`)).toBe("An unbound synthetic draft.");
+		expect(await page.eval("document.querySelector('[data-testid=review-item][data-kind=staged]')")).toBeNull();
+		expect(approval.requests).toEqual([]);
+		expect(session.promptCalls).toEqual([]);
 	});
 
 	it("drops a held prompt without sending anything, and keeps it bound to its attachment", async () => {

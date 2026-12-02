@@ -86,7 +86,7 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 		receipt?.state === "confirmed-interrupted" || (receipt?.runEnded === null && receipt.reason !== "no-run")
 			? receipt.state
 			: unsettledStop(state);
-	const stateWords = liveStateWords(status, state.unreachable, pending, stop);
+	const stateWords = liveStateWords(status, state.unreachable, pending, stop, receipt?.reason ?? null);
 	// The authority's own route is where the mode in effect, what bounds the agent and the standing authority are readable; a broker that
 	// does not serve it leaves these from `status`, which says the same things in its older shape.
 	const view = state.authority;
@@ -155,6 +155,7 @@ function liveStateWords(
 	unreachable: boolean,
 	pending: AttachmentPending,
 	stopState: WorkbenchInterrupt["state"] | null,
+	stopReason: WorkbenchInterrupt["reason"],
 ): { state: AttachmentState; words: string } {
 	if (unreachable)
 		return { state: "uncertain", words: "the broker is not answering; this is the last state it reported" };
@@ -163,7 +164,14 @@ function liveStateWords(
 	if (pending.total > 0) return { state: "waiting", words: `${pending.total} waiting on you` };
 	if (stopState === "confirmed-interrupted")
 		return { state: "interrupted", words: "the targeted run was observed to end interrupted" };
-	if (stopState === "unknown") return { state: "uncertain", words: "the stop had no conclusive reply" };
+	if (stopState === "unknown")
+		return {
+			state: "uncertain",
+			words:
+				stopReason === "target-unavailable"
+					? "no exact target was established; no stop was sent"
+					: "the stop had no conclusive reply",
+		};
 	if (stopState === "accepted" || stopState === "pending")
 		return {
 			state: "interrupting",

@@ -60,6 +60,7 @@ function makeSyntheticGitRepo(): string {
 async function launchCodexStudio(
 	options: {
 		scenario?: string;
+		mode?: "everyday" | "strict";
 		approver?: CodexWorkbenchApproverV0;
 		onNativeApprovalRequest?: CodexNativeApprovalHandlerV0;
 	} = {},
@@ -82,6 +83,7 @@ async function launchCodexStudio(
 		executable: FAKE_CODEX,
 		env: {
 			...baseEnv,
+			ENDO_DIGEST_KEY_FILE: join(makeTempDir("endo-codex-browser-key-"), "key.json"),
 			...(options.scenario === undefined ? {} : { FAKE_CODEX_SCENARIO: options.scenario }),
 		},
 		fingerprint: check.fingerprint,
@@ -98,6 +100,7 @@ async function launchCodexStudio(
 		adapter,
 		project: new GitProjectInspectorV0({ cwd: repo }),
 		approver: options.approver ?? (async () => ({ approved: true, mechanism: "terminal-phrase" })),
+		...(options.mode === undefined ? {} : { control: { mode: options.mode, workspaceRoot: repo } }),
 	});
 	await adapter.open();
 	const launched = await launchEndoCockpitV0({ root, uiDirectory: UI_DIR, workbench: broker, start: "develop" });
@@ -150,6 +153,49 @@ afterAll(async () => {
 });
 
 describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench (headless Chromium)", () => {
+	it("reports Everyday Codex scope and shows the terminal path after the page gives it up", async () => {
+		let asked = 0;
+		const studio = await launchCodexStudio({
+			mode: "everyday",
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "synthetic refusal" };
+			},
+		});
+		const page = await browser!.open(1440, 900);
+		cleanups.push(() => page.close());
+		await page.goto(studio.url);
+		await page.waitFor('document.querySelector("[data-testid=authority]")?.dataset.effective === "strict"');
+		const { code } = studio.broker.issuePairingCode({ control: true });
+		await fillInput(page, "[data-testid=pair-code]", code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor('document.querySelector("[data-testid=authority]")?.dataset.control === "held"');
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
+		expect(await page.text("[data-testid=authority-control]")).toBe(
+			"Session authority on · prompt, steer, interrupt · no configured budget",
+		);
+		expect(await page.text("[data-testid=authority]")).toContain(
+			"Native Codex approvals are always one-time and terminal-only.",
+		);
+		await fillInput(page, "[data-testid=composer]", "Read the synthetic fixture.");
+		await page.click("[data-testid=send]");
+		await page.waitFor('document.querySelector("[data-testid=command-card]")?.dataset.state === "accepted"');
+		expect(asked).toBe(0);
+		await maybeShot(page, "everyday-codex-held");
+		await page.click("[data-testid=authority-relinquish]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=authority-control]")?.textContent.includes("this page gave it up")',
+		);
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Strict");
+		expect(await page.text("[data-testid=authority]")).not.toContain("Strict-only");
+		expect(await page.text("[data-testid=authority-control]")).toBe(
+			"Session authority off (it ended: this page gave it up). Every request waits for the terminal.",
+		);
+		expect(await page.text("[data-testid=send]")).toBe("Request prompt");
+		await maybeShot(page, "everyday-codex-released");
+		expect(page.seen.problems).toEqual([]);
+	});
+
 	it("drives full Codex workbench flow: pairing, approval, streaming, reasoning provenance, tool/file-change activity, usage, Git context, Instrument + Field Storm, reload, and unsupported controls", async () => {
 		let pendingApproval: {
 			ctx: CodexWorkbenchApprovalContextV0;

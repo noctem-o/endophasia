@@ -974,15 +974,16 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 					</strong>
 				) : (
 					<span data-testid="authority-control">
-						{isCodex
-							? "Strict-only: every prompt, turn interruption and native Codex approval is confirmed on the attached terminal."
-							: mode.effective === "strict"
-								? "Every prompt, steer, queue and stop is approved in the attached terminal."
-								: a.state === "active"
-									? "A session authority covers this launch, and another page of this browser holds it. This page can read and ask."
-									: `Session authority off${a.ended === null ? "" : ` (it ended: ${CONTROL_END_WORDS[a.ended] ?? a.ended})`}. Every request waits for the terminal.`}
+						{a.state === "active"
+							? "A different page holds session authority. Sends from this page require terminal approval."
+							: mode.requested === "strict" && a.ended === null
+								? "Sends require approval in the attached terminal."
+								: `Session authority off${a.ended === null ? "" : ` (it ended: ${CONTROL_END_WORDS[a.ended] ?? a.ended})`}. Every request waits for the terminal.`}
 					</span>
 				)}{" "}
+				{isCodex ? (
+					<span className="dim small">· Native Codex approvals are always one-time and terminal-only.</span>
+				) : null}
 				{/* Said on the line only when it is a warning: an enforced boundary is the expected case, and its mechanism is in the
 				    disclosure beside the limitations. An unenforced one is what the operator must know before trusting a covered send. */}
 				{protection.state === "enforced" ? null : (
@@ -1033,17 +1034,17 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 					</ul>
 				</details>
 			) : null}
-			{mode.effective !== "strict" && !held && grant !== null ? (
+			{mode.requested === "everyday" && !held && grant !== null ? (
 				<Pairing
 					wb={wb}
-					hint="For a session authority, type `control` in the attached terminal: it says what the code covers, and shows it. Entering a code here pairs this page again; only a code the terminal armed carries the authority."
+					hint="For session authority, type `control` in the attached terminal. It says whether authority is available and what the code covers. Entering a code here pairs this page again."
 				/>
 			) : null}
 		</section>
 	);
 }
 
-function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): void }): ReactElement {
+function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): boolean }): ReactElement {
 	const { draft, setDraft, mode, setMode } = wb;
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -1052,6 +1053,7 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): void
 	const promptOpen = mode === "prompt" && commandOpen(wb.state.command);
 	// The terminal's own command is not a message: from here it would reach the agent as chat (REVIEW-PILOT-001, run 1).
 	const asCommand = terminalCommandIn(draft);
+	const canStage = mode === "prompt" && asCommand === null && wb.state.status?.target != null;
 	const ok = offer.offered && !sending && !promptOpen && asCommand === null && draft.trim() !== "";
 	const label = MODES.find((m) => m.id === mode)!.label;
 	// Words only: whether a request is authorised by the grant is the broker's decision when it arrives.
@@ -1156,9 +1158,10 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): void
 						type="button"
 						className="btn quiet"
 						data-testid="stage"
+						disabled={!canStage}
 						title="Hold this prompt in the window so it can be read whole and released later. Holding it asks the agent for nothing."
 						onClick={() => {
-							onStage(draft);
+							if (!canStage || !onStage(draft)) return;
 							setDraft("");
 							field.current?.focus();
 						}}
@@ -1413,7 +1416,7 @@ export function LiveConversation({
 	/** What is waiting on you, above the conversation: folded to one line until it is opened. */
 	review?: ReactNode;
 	/** Hold the composer's text without sending it. Absent where there is nothing to hold it for. */
-	onStage?(text: string): void;
+	onStage?(text: string): boolean;
 }): ReactElement {
 	const { state } = wb;
 	const words = runStripWords(state.status, state.unreachable);

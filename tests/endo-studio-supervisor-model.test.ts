@@ -213,6 +213,30 @@ describe("what the window holds", () => {
 		expect(a?.state).toBe(expected);
 	});
 
+	it("says no stop was sent when the native target was unavailable", () => {
+		const a = liveAttachment(
+			live(
+				{ run: "active" },
+				{
+					interrupt: {
+						at: new Date(0),
+						pending: false,
+						view: {
+							schemaVersion: "endo.workbench-authority.v0",
+							requestId: null,
+							targetTurnId: null,
+							state: "unknown",
+							reason: "target-unavailable",
+							authorizedBy: null,
+							runEnded: null,
+						},
+					},
+				},
+			),
+		);
+		expect(a).toMatchObject({ state: "uncertain", words: "no exact target was established; no stop was sent" });
+	});
+
 	it("counts a native Codex approval as waiting on a person", () => {
 		const a = liveAttachment(
 			live({

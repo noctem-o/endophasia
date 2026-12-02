@@ -10,7 +10,7 @@ import type { Staged } from "./model/supervisor.ts";
 export interface Supervisor {
 	staged: Staged[];
 	/** Hold the text for one attachment. Nothing is sent. */
-	stage(attachment: string, text: string): void;
+	stage(attachment: string, text: string): boolean;
 	unstage(id: string): void;
 	/** Ask to send a held prompt. True when the request reached the broker. */
 	release(id: string): Promise<boolean>;
@@ -31,10 +31,11 @@ export function useSupervisor(
 
 	const stage = useCallback(
 		(owner: string, text: string) => {
-			if (target === null || text.trim() === "") return;
+			if (target === null || text.trim() === "") return false;
 			counter.current += 1;
 			const item = { id: `held-${counter.current}`, text, attachment: owner };
 			setHeld((previous) => ({ target, items: [...(previous?.target === target ? previous.items : []), item] }));
+			return true;
 		},
 		[target],
 	);

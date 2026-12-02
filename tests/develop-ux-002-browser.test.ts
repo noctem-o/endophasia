@@ -153,7 +153,6 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 					provider: "endofake",
 					model: "fake-1",
 					tools: "none",
-					governedToolFree: true,
 					workbenchRunGuard: true,
 				});
 				if ((await pi.identify()).fingerprint?.reported.version !== "1.7.0") return skip();
@@ -202,7 +201,7 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 
 	it("pairs once, then sends prompt after prompt with no terminal approval, worded as authorised by the session authority", async () => {
 		const { page, session, approval, broker, server } = await open(everyday());
-		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Strict");
 		expect(await data(page, "control")).toBe("off");
 		const issued = broker.issuePairingCode({ control: true });
 		expect(issued.authority).not.toBeNull();
@@ -210,6 +209,7 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 		expect(issued.authority).toMatchObject({ lifetimeMs: null, maxSends: null });
 		await pairWith(page, issued.code);
 		await page.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
 		const control = await page.text("[data-testid=authority-control]");
 		expect(control).toBe("Session authority on · prompt, steer, queue, interrupt · no configured budget");
 		expect(await data(page, "protection")).toBe("enforced");
@@ -457,7 +457,7 @@ suite("Everyday where it cannot be in effect, and Strict", () => {
 		await pairWith(page, issued.code);
 		expect(await data(page, "control")).toBe("off");
 		expect(await page.text("[data-testid=authority-control]")).toBe(
-			"Every prompt, steer, queue and stop is approved in the attached terminal.",
+			"Session authority off. Every request waits for the terminal.",
 		);
 		expect(await page.eval<boolean>("!document.querySelector('[data-testid=authority-relinquish]')")).toBe(true);
 		expect(await page.text("[data-testid=send]")).toBe("Request prompt");
@@ -481,7 +481,7 @@ suite("Everyday where it cannot be in effect, and Strict", () => {
 				read: () => null,
 			}),
 		});
-		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Strict");
 		expect(await data(page, "protection")).toBe("not-enforced");
 		expect(await page.text("[data-testid=authority-protection]")).toBe("· not enforced");
 		expect(await page.eval<string>("document.querySelector('[data-testid=authority-protection]').title")).toContain(
@@ -491,6 +491,7 @@ suite("Everyday where it cannot be in effect, and Strict", () => {
 		expect(await page.eval<boolean>("!document.querySelector('[data-testid=authority-limitations]')")).toBe(true);
 		await pairWith(page, broker.issuePairingCode({ control: true }).code);
 		await page.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
 		expect(await page.text("[data-testid=authority-limitations]")).toContain("Docker daemon's socket");
 		expect(await page.eval<boolean>("!document.querySelector('[data-testid=authority-unavailable]')")).toBe(true);
 		expect(broker.issuePairingCode({ control: true }).authority).not.toBeNull();

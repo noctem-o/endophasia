@@ -799,7 +799,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			const holder = request.grant;
 			const resumed =
 				explicitGrant === null && holder !== null && this.#granted(holder) ? this.#pairing.resume(holder) : null;
-			return resumed === null ? refuse(401, "grant-required") : reply(200, resumed);
+			return resumed === null ? reply(204, null) : reply(200, resumed);
 		}
 		if (this.#o.session.piSessionId !== this.#transcriptSession) this.transcript.clear();
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")

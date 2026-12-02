@@ -924,6 +924,24 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		expect(okStatus.status).toBe(200);
 		expect(readWorkbenchStatus(await okStatus.json())?.harness).toBe("codex");
 
+		const post = (route: string, body: object) =>
+			fetch(`${base}/api/v0/workbench/${route}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin },
+				body: JSON.stringify(body),
+			});
+		const plainPairing = await post("pair", { code: broker.issuePairingCode().code });
+		expect(plainPairing.status).toBe(200);
+		expect(plainPairing.headers.get("set-cookie")).toBeNull();
+		const noRetention = await post("pair/resume", {});
+		expect(noRetention.status).toBe(204);
+		expect(noRetention.headers.get("set-cookie")).toBeNull();
+		expect(noRetention.headers.get("content-length")).toBeNull();
+		expect(await noRetention.text()).toBe("");
+		const unpairedPrompt = await post("prompt/propose", { message: "must not send" });
+		expect(unpairedPrompt.status).toBe(401);
+		expect(await unpairedPrompt.json()).toEqual({ error: "grant-required" });
+
 		// Foreign Origin on POST is rejected.
 		const foreignOrigin = await fetch(`${base}/api/v0/workbench/pair`, {
 			method: "POST",

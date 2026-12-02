@@ -46,7 +46,7 @@ All routes are under `<origin>/<capability>/api/v0/workbench/…`, `GET` for rea
 | :-- | :-- | :-- |
 | `GET status` | read | everything in §2 to §6 |
 | `POST pair { code }` | command | redeem a code shown on the terminal |
-| `POST pair/resume {}` | authentication | resume an existing pairing with the corresponding HttpOnly cookie |
+| `POST pair/resume {}` | authentication | resume an existing pairing with the corresponding HttpOnly cookie; otherwise `204` with no grant or cookie |
 | `GET transcript?after=<seq>` | read | the live transcript, by watermark |
 | `POST prompt/propose { message, nonce? }` | command | propose and release one prompt |
 | `POST prompt/discard { proposalId }` | command | withdraw a prompt still awaiting approval |

@@ -169,6 +169,35 @@ describe("lifecycle fold: the documented paths", () => {
 		expect(overview.counts.stopsRequested).toBe(0);
 	});
 
+	it("replays guarded Stop with an unknown reply independently of native settlement", () => {
+		const stream = recording()
+			.attach("i1")
+			.add("agent.run-started")
+			.add("control.requested", { action: "guarded-abort" })
+			.add("message.completed", { role: "assistant", stopReason: "error" })
+			.add("retry.finished", { success: false })
+			.add("control.unknown", { action: "guarded-abort" })
+			.add("agent.settled", { aborted: true });
+		const { derived, kinds, overview } = lifecycleOf(stream.events);
+		expect(kinds.slice(-3)).toEqual(["lifecycle.stop-requested", "lifecycle.stop-unknown", "lifecycle.run-aborted"]);
+		expect(derived.at(-2)?.derivedFrom).toEqual([stream.events.at(-2)?.id]);
+		expect(overview.lastRun).toMatchObject({ outcome: "aborted", stopRequested: true });
+		expect(overview.counts.stopsAccepted).toBe(0);
+	});
+
+	it.each([
+		["stop", false, "completed"],
+		["error", false, "failed"],
+		["aborted", undefined, "aborted"],
+	] as const)("keeps %s with native aborted=%s distinct", (stopReason, aborted, outcome) => {
+		const stream = recording()
+			.attach("i1")
+			.add("agent.run-started")
+			.add("message.completed", { role: "assistant", stopReason })
+			.add("agent.settled", aborted === undefined ? {} : { aborted });
+		expect(lifecycleOf(stream.events).overview.lastRun?.outcome).toBe(outcome);
+	});
+
 	it("continuations (a second agent_start before agent_settled) stay one run", () => {
 		const stream = recording().attach("i1");
 		stream

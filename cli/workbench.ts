@@ -37,6 +37,24 @@ function kernelDeviceNumber(rdev: bigint): number {
 	return Number((minor & 0xffn) | (major << 8n) | ((minor & ~0xffn) << 12n));
 }
 
+export function workbenchAuthorityBudgetV0(flags: ReadonlyMap<string, string>): {
+	lifetimeMs?: number;
+	maxSends?: number;
+} {
+	const lifetime = flags.get("--authority-lifetime");
+	const sends = flags.get("--authority-max-sends");
+	const lifetimeMs = lifetime === undefined ? undefined : Number(lifetime.replace(/m$/, "")) * 60_000;
+	const maxSends = sends === undefined ? undefined : Number(sends);
+	if (
+		lifetime !== undefined &&
+		(!/^\d+m?$/.test(lifetime) || !Number.isSafeInteger(lifetimeMs) || (lifetimeMs ?? 0) < 60_000)
+	)
+		throw new TypeError("--authority-lifetime is a positive whole number of minutes (for example 30m)");
+	if (sends !== undefined && (!/^\d+$/.test(sends) || !Number.isSafeInteger(maxSends) || (maxSends ?? 0) < 1))
+		throw new TypeError("--authority-max-sends is a positive whole number");
+	return { ...(lifetimeMs === undefined ? {} : { lifetimeMs }), ...(maxSends === undefined ? {} : { maxSends }) };
+}
+
 /** Throws unless stdin and stderr are this process's controlling terminal. Linux only: where it cannot be verified it refuses. */
 export function requireWorkbenchTerminalV0(): void {
 	if (!process.stdin.isTTY || !process.stderr.isTTY)

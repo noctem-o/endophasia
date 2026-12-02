@@ -21,6 +21,7 @@ import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
 import { codexSessionCommand } from "../cli/codex.ts";
 import { developCommand } from "../cli/harness.ts";
 import { launchEndoCockpitV0 } from "../cockpit-http/host.ts";
+import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
 import { presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
@@ -85,6 +86,7 @@ async function createCodexBroker(
 	);
 	const env = {
 		...baseEnv,
+		ENDO_DIGEST_KEY_FILE: join(root, "digest-key.json"),
 		...(options.scenario === undefined ? {} : { FAKE_CODEX_SCENARIO: options.scenario }),
 	};
 	const check = await runCodexLocalProtocolCheckV0({
@@ -322,7 +324,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 
 	it("Everyday: one code carries the session authority and Codex sends prompts and interruptions with no terminal question", async () => {
 		let asked = 0;
-		const { broker } = await createCodexBroker({
+		const { root, broker } = await createCodexBroker({
 			scenario: "stream-slow-deltas",
 			control: { mode: "everyday" },
 			approver: async () => {
@@ -331,7 +333,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			},
 		});
 		const issued = broker.issuePairingCode({ control: true });
-		expect(issued.authority).toMatchObject({ operations: ["prompt", "steer", "queue", "interrupt"], maxSends: null });
+		expect(issued.authority).toMatchObject({ operations: ["prompt", "steer", "interrupt"], maxSends: null });
 		const paired = await broker.handle({
 			method: "POST",
 			route: ["pair"],
@@ -348,6 +350,22 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			basis: "trusted-local-operator",
 			endsAtMs: null,
 			sendsLeft: null,
+		});
+		const canonical = () => {
+			const log = endoStoreSessionLogV0(root);
+			if (log.state === "unavailable") throw new Error("canonical log unavailable");
+			return log.events;
+		};
+		const granted = canonical().find((event) => event.kind === "workbench.session-control-granted");
+		expect(granted).toMatchObject({
+			source: "authority-decision",
+			payload: {
+				grantId: expect.any(String),
+				attachment: "codex.wb",
+				launchId: broker.launchId,
+				confirmation: "terminal-pairing-code",
+				maxSends: null,
+			},
 		});
 		const proposed = await broker.handle({
 			method: "POST",
@@ -368,6 +386,58 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		});
 		expect(read).toMatchObject({ approved: true, authorizedBy: "session-grant" });
 		expect(asked).toBe(0);
+		const grantId = broker.sessionControl().current?.authorityId;
+		expect(grantId).toBeDefined();
+		const records = canonical();
+		const grantIndex = records.findIndex((event) => event.kind === "workbench.session-control-granted");
+		const dispatched = records.findIndex((event) => event.kind === "codex.prompt-dispatched");
+		expect(grantIndex).toBeGreaterThanOrEqual(0);
+		expect(dispatched).toBeGreaterThan(grantIndex);
+		expect(records[dispatched]?.payload).toMatchObject({ authorityId: grantId });
+		expect(broker.revokeSessionControl()).toBe(true);
+		expect(canonical().find((event) => event.kind === "workbench.session-control-ended")).toMatchObject({
+			source: "policy-conclusion",
+			payload: { grantId, reason: "revoked-on-terminal", sends: 1 },
+		});
+	});
+
+	it("records the holder's revocation and issues no new authority if the canonical write fails", async () => {
+		const { root, adapter, broker } = await createCodexBroker({ control: { mode: "everyday" } });
+		const pair = () =>
+			broker.handle({
+				method: "POST",
+				route: ["pair"],
+				query: "",
+				grant: null,
+				body: { code: broker.issuePairingCode({ control: true }).code },
+			});
+		const issued = await pair();
+		expect(issued.status).toBe(200);
+		expect(issued.retention).toBeDefined();
+		const grantId = broker.sessionControl().current?.authorityId;
+		const answer = await broker.handle({
+			method: "POST",
+			route: ["session-control", "revoke"],
+			query: "",
+			grant: (issued.body as { grant: string }).grant,
+			body: {},
+		});
+		expect(answer.status).toBe(200);
+		expect(broker.sessionControl().current).toBeNull();
+
+		vi.spyOn(adapter, "recordWorkbench").mockImplementationOnce(() => {
+			throw new Error("test canonical storage failure");
+		});
+		const failed = await pair();
+		expect(failed.status).toBe(200);
+		expect(failed.retention).toBeUndefined();
+		expect(broker.sessionControl().current).toBeNull();
+		const log = endoStoreSessionLogV0(root);
+		if (log.state === "unavailable") throw new Error("canonical log unavailable");
+		expect(log.events.filter((event) => event.kind.startsWith("workbench.session-control-"))).toMatchObject([
+			{ kind: "workbench.session-control-granted", payload: { grantId } },
+			{ kind: "workbench.session-control-ended", payload: { grantId, reason: "revoked-by-page", sends: 0 } },
+		]);
 	});
 
 	it("Everyday interruption on Codex: accepted with no phrase, and confirmed only when that same turn is reported interrupted", async () => {
@@ -504,7 +574,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		expect(asked).toBe(1);
 	});
 
-	it.each(["normal completion", "replacement before dispatch"] as const)(
+	it.each(["normal completion", "interruption before dispatch"] as const)(
 		"shares one Codex interrupt receipt for concurrent requests: %s",
 		async (testCase) => {
 			const nativeSeen = Promise.withResolvers<void>();
@@ -513,7 +583,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 				scenario:
 					testCase === "normal completion"
 						? "native-approval-cmd,interrupt-ack-only"
-						: "native-approval-cmd,replace-turn-after-approval",
+						: "native-approval-cmd,replace-turn-after-approval,interrupt-before-dispatch",
 				control: { mode: "everyday" },
 				onNativeApprovalRequest: () => {
 					nativeSeen.resolve();
@@ -541,6 +611,11 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 				call("POST", "interrupt/request", grant, { targetTurnId: turn.targetTurnId, nonce });
 			const first = stop("codex-stop-click-1");
 			await entered.promise;
+			const legacy = () =>
+				call("POST", "intervention/propose", grant, {
+					operation: "stop",
+					nonce: "codex-legacy-stop-click",
+				});
 			try {
 				const duplicate = await stop("codex-stop-click-1");
 				const concurrent = await stop("codex-stop-click-2");
@@ -549,8 +624,11 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 					body: { state: "pending", targetTurnId: turn.targetTurnId },
 				});
 				expect(concurrent.body).toEqual(duplicate.body);
+				expect((await legacy()).body).toMatchObject({
+					proposalId: (duplicate.body as { requestId: string }).requestId,
+				});
 				expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toHaveLength(1);
-				if (testCase === "replacement before dispatch") {
+				if (testCase === "interruption before dispatch") {
 					const replacement = Promise.withResolvers<string>();
 					const unsubscribe = adapter.subscribeObservations((obs) => {
 						if (
@@ -564,6 +642,10 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 						nativeAnswer.resolve(null);
 						const successor = await replacement.promise;
 						expect(successor).not.toBe(turn.targetTurnId);
+						expect((await stop("codex-stop-click-1")).body).toMatchObject({
+							state: "pending",
+							runEnded: "aborted",
+						});
 						release.resolve();
 						expect((await first).body).toMatchObject({
 							state: "refused",
@@ -571,6 +653,10 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 							targetTurnId: turn.targetTurnId,
 						});
 						expect(broker.controller.status().activeTurnId).toBe(successor);
+						expect((await legacy()).body).toMatchObject({
+							proposalId: (duplicate.body as { requestId: string }).requestId,
+							state: "refused",
+						});
 						expect(readEventLogBytesV0(root).toString()).not.toContain("codex.stop-requested");
 					} finally {
 						unsubscribe();
@@ -597,6 +683,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 				await ended.promise;
 				expect((await stop("codex-stop-click-1")).body).toMatchObject({ state: "accepted", runEnded: "completed" });
 				const id = (ack.body as { requestId: string }).requestId;
+				expect((await legacy()).body).toMatchObject({ proposalId: id, runEnded: "completed" });
 				expect((await call("GET", `interrupt/${id}`, grant)).body).toMatchObject({
 					state: "accepted",
 					runEnded: "completed",
@@ -913,7 +1000,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 	});
 
 	it("enforces HTTP server loopback/Origin/Host/Content-Type/size guards and keeps read-only endo studio mutation-free", async () => {
-		const { root, broker } = await createCodexBroker();
+		const { root, broker } = await createCodexBroker({ control: { mode: "everyday" } });
 		const launched = await launchEndoCockpitV0({ root, uiDirectory: UI_DIR, workbench: broker, start: "develop" });
 		cleanups.push(() => launched.server.close());
 		const base = launched.server.baseUrl;
@@ -924,10 +1011,10 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		expect(okStatus.status).toBe(200);
 		expect(readWorkbenchStatus(await okStatus.json())?.harness).toBe("codex");
 
-		const post = (route: string, body: object) =>
+		const post = (route: string, body: object, cookie?: string) =>
 			fetch(`${base}/api/v0/workbench/${route}`, {
 				method: "POST",
-				headers: { "content-type": "application/json", origin },
+				headers: { "content-type": "application/json", origin, ...(cookie === undefined ? {} : { cookie }) },
 				body: JSON.stringify(body),
 			});
 		const plainPairing = await post("pair", { code: broker.issuePairingCode().code });
@@ -941,6 +1028,11 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		const unpairedPrompt = await post("prompt/propose", { message: "must not send" });
 		expect(unpairedPrompt.status).toBe(401);
 		expect(await unpairedPrompt.json()).toEqual({ error: "grant-required" });
+		const standing = await post("pair", { code: broker.issuePairingCode({ control: true }).code });
+		const cookie = standing.headers.get("set-cookie")?.split(";")[0];
+		if (cookie === undefined) throw new Error("expected the synthetic retention cookie");
+		expect((await post("pair/resume", {}, cookie)).status).toBe(200);
+		expect((await post("pair/resume", {}, `${cookie}; ${cookie}`)).status).toBe(204);
 
 		// Foreign Origin on POST is rejected.
 		const foreignOrigin = await fetch(`${base}/api/v0/workbench/pair`, {

@@ -84,7 +84,7 @@ The legacy `intervention/propose` with `operation: "stop"` still returns an inte
 
 The two are independent, and Studio should render them independently:
 
-* `mode` is about **authority to send**. `effective` is `everyday` exactly when a standing session authority covers the ordinary operations; otherwise it is `strict` and `reason` says why, in a fixed sentence (for example `"No session authority is held; each prompt, steer, queue and interrupt is approved on the terminal."`). Under a launch that asked for Strict, `requested` is `strict` from the start and `reason` is `null`.
+* `mode` is about **authority to send**. In a page response, `effective` is `everyday` when that page holds a standing authority covering one or more send operations; `authority.operations` says exactly which. Otherwise it is `strict` and `reason` says why. Interrupt-only authority does not change how sends are approved. Under a launch that asked for Strict, `requested` is `strict` from the start and `reason` is `null`. The controlling terminal separately reports the mode the launch can offer, so an Everyday launch can invite pairing before any page holds authority.
 * `protection` is about **what bounds the agent**. `state: "enforced"` is a claim a provider made from inside the boundary; `not-enforced` and `unknown` are the honest states and are never rendered as protection. A launch with `profile: "none"` says `"No execution boundary is configured for this launch."` — ordinary local development, stated plainly.
 
 `mode.effective: "strict"` under `requested: "everyday"` is **not** a fallback that hides anything: it is the state before the operator's first authorising act, and it is said out loud. Studio should render it as "no session authority yet", not as a mode change.

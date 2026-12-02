@@ -7,7 +7,10 @@
 // What they do NOT prove: containment. The boundary below is a stand-in told what to report (as in the session-authority suite); no agent
 // is confined by it. The clock is injected: these are deterministic facts about the broker's own arithmetic, not observations of a model.
 import { describe, expect, it, vi } from "vitest";
+import { PiRunGuardV0 } from "../adapters/pi/run-guard.ts";
+import installPiRunGuard, { PI_RUN_GUARD_ENV_V0, piRunGuardPrefixV0 } from "../adapters/pi/run-guard-extension.ts";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+import type { RpcConnectionV0, RpcEventV0 } from "../adapters/rpc-jsonl/rpc-connection.ts";
 import type {
 	EndoExecutionProtectionStatusV0,
 	EndoExecutionProtectionV0,
@@ -370,6 +373,27 @@ describe("2. Interruption is its own request class", () => {
 		expect(await w.interrupt(null)).toMatchObject({ status: 401, body: { error: "grant-required" } });
 	});
 
+	it("withdraws a Pi authority when the native guard retires without reissuing interrupt", async () => {
+		const w = setup();
+		const armed = w.broker.issuePairingCode({ control: true });
+		expect(armed.authority?.operations).toContain("interrupt");
+		Object.defineProperty(w.desk, "exactWorkbenchInterrupt", { value: false, configurable: true });
+		expect((await w.call("POST", "pair", { code: armed.code })).retention).toBeUndefined();
+		const without = w.broker.issuePairingCode({ control: true });
+		expect(without.authority?.operations).toEqual(["prompt", "steer", "queue"]);
+
+		Object.defineProperty(w.desk, "exactWorkbenchInterrupt", { value: true, configurable: true });
+		const grant = await w.pair(true);
+		expect((await w.authority(grant)).authority.holder).toBe(true);
+		Object.defineProperty(w.desk, "exactWorkbenchInterrupt", { value: false, configurable: true });
+		expect(await w.authority(grant)).toMatchObject({
+			mode: { requested: "everyday", effective: "strict" },
+			authority: { holder: false, operations: [], ended: "policy-changed" },
+		});
+		expect(w.broker.issuePairingCode({ control: true }).authority?.operations).not.toContain("interrupt");
+		expect(w.desk.applyCalls).toEqual([]);
+	});
+
 	it("does not dispatch a Pi stop when the run changes after admission", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
@@ -418,4 +442,47 @@ describe("2. Interruption is its own request class", () => {
 	});
 });
 
-import installPiRunGuard, { PI_RUN_GUARD_ENV_V0, piRunGuardPrefixV0 } from "../adapters/pi/run-guard-extension.ts";
+it("retires a missing acknowledgement at settlement and exposes the successor immediately", async () => {
+	vi.useFakeTimers();
+	try {
+		let onEvent!: (event: RpcEventV0) => void;
+		const answerExtensionUi = vi.fn(async () => {});
+		const guard = new PiRunGuardV0(
+			{
+				subscribe: (on: typeof onEvent) => {
+					onEvent = on;
+				},
+				exited: new Promise(() => {}),
+				answerExtensionUi,
+			} as unknown as RpcConnectionV0,
+			"fixture",
+		);
+		const prefix = piRunGuardPrefixV0("fixture");
+		const first = "12345678-1234-1234-1234-123456789abc";
+		const second = "12345678-1234-1234-1234-123456789def";
+		const emit = (type: string, record: Record<string, unknown> = {}) => onEvent({ type, record });
+		const marker = (key: string, statusText: string) =>
+			emit("extension_ui_request", { method: "setStatus", statusKey: prefix + key, statusText });
+		const start = (epoch: string) => {
+			emit("extension_ui_request", { method: "input", title: `${prefix}run:${epoch}`, id: epoch });
+			emit("agent_start");
+		};
+		marker("ready", "v0");
+		start(first);
+		expect(guard.target).toBe(first);
+		const expired = guard.stop(first).catch((error: unknown) => error);
+		emit("agent_settled", { aborted: false });
+		start(second);
+		expect(guard.target).toBe(second);
+		expect(await expired).toBeInstanceOf(Error);
+		const stopped = guard.stop(second);
+		marker(`ack:${first}`, "accepted");
+		expect(vi.getTimerCount()).toBe(1);
+		marker(`ack:${second}`, "accepted");
+		await stopped;
+		expect(answerExtensionUi).toHaveBeenCalledTimes(2);
+	} finally {
+		await vi.runOnlyPendingTimersAsync();
+		vi.useRealTimers();
+	}
+});

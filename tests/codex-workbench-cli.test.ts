@@ -129,6 +129,64 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		expect(existsSync(join(root, "events", "attachments", "codex.default", "attachment.lock"))).toBe(false);
 	});
 
+	it("honors budget flags and revokes the Everyday holder from inside a Codex terminal approval", async () => {
+		const root = temp("endo-codex-pty-budget-");
+		const cwd = temp("endo-codex-pty-budget-cwd-");
+		const cmd = [
+			process.execPath,
+			CLI,
+			"develop",
+			"--harness",
+			"codex",
+			"--root",
+			root,
+			"--cwd",
+			cwd,
+			"--executable",
+			FAKE_CODEX,
+			"--protection",
+			"none",
+			"--authority-lifetime",
+			"30m",
+			"--authority-max-sends",
+			"1",
+		]
+			.map(sq)
+			.join(" ");
+		const term = new Pty(cmd, {
+			...process.env,
+			ENDO_DIGEST_KEY_FILE: join(temp("endo-codex-pty-key-"), "digest-key.json"),
+		});
+		const base = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
+		const code = (await term.waitFor(/workbench: pairing code ([A-Za-z0-9-]+)\s+/))[1]!;
+		const origin = new URL(base).origin;
+		const fetchRoute = (route: string, grant?: string, body?: object) =>
+			fetch(`${base}api/v0/workbench/${route}`, {
+				...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+				headers: { "content-type": "application/json", origin, ...(grant ? { "x-endo-grant": grant } : {}) },
+			});
+		const paired = await fetchRoute("pair", undefined, { code });
+		expect(paired.status).toBe(200);
+		const { grant } = (await paired.json()) as { grant: string };
+		const view = (await (await fetchRoute("authority", grant)).json()) as {
+			authority: { sendsLeft: number; grantedAtMs: number; endsAtMs: number };
+		};
+		expect(view.authority.sendsLeft).toBe(1);
+		expect(view.authority.endsAtMs - view.authority.grantedAtMs).toBe(30 * 60_000);
+		const proposed = await fetchRoute("prompt/propose", grant, { message: "revoke" });
+		expect(proposed.status).toBe(202);
+		await term.waitFor(/approval> /);
+		term.type("revoke");
+		await term.waitFor(/session authority ended; the page is no longer paired/);
+		expect(await (await fetchRoute("authority", grant)).json()).toMatchObject({
+			mode: { requested: "everyday", effective: "strict" },
+			authority: { holder: false, state: "none", ended: "revoked-on-terminal" },
+		});
+		expect((await fetchRoute("transcript", grant)).status).toBe(401);
+		term.type("quit");
+		expect(await term.exit).toBe(0);
+	});
+
 	it("serves Codex workbench over loopback, enforces terminal phrase approval and terminal-only native approval, and exits cleanly", async () => {
 		const root = temp("endo-codex-pty-store-");
 		const cwd = temp("endo-codex-pty-cwd-");

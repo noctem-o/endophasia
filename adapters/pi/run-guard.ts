@@ -60,6 +60,7 @@ export class PiRunGuardV0 {
 		const marker = this.#marker(event);
 		if (event.type === "agent_settled") {
 			this.#active = this.#staged = null;
+			this.#pending?.finish(false);
 		} else if (event.type === "agent_start" && this.#active === null) {
 			this.#active = this.#staged;
 			this.#staged = null;

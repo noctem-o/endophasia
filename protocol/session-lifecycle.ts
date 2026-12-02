@@ -51,6 +51,7 @@ export const ENDO_LIFECYCLE_KINDS_V0 = [
 	"lifecycle.stop-accepted",
 	/** The runtime refused a stop request. Payload: runOpen. */
 	"lifecycle.stop-refused",
+	"lifecycle.stop-unknown",
 	/**
 	 * Observation of a session ended without a runtime-reported outcome. Payload: cause ("runtime-exited" |
 	 * "observer-lost"), instance, runOpen, turnOpen, turns, stopRequested, and for "runtime-exited" the exit; for

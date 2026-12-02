@@ -17,6 +17,7 @@ import {
 	ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0,
 	ENDO_WORKBENCH_MAX_PROMPT_BYTES_V0,
 	type EndoWorkbenchAuthorizedByV0,
+	endoWorkbenchTerminalCommandInV0,
 } from "../../protocol/workbench.ts";
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
@@ -41,6 +42,8 @@ import {
 	type EndoSessionAuthorityViewV0,
 	endoLegacySessionControlV0,
 	endoSameSecretV0,
+	endoSessionAuthorityEndedPayloadV0,
+	endoSessionAuthorityGrantedPayloadV0,
 } from "../../runtime/contracts/session-authority.ts";
 import { EndoPairingV0 } from "../../runtime/contracts/workbench-pairing.ts";
 import {
@@ -218,6 +221,7 @@ interface ActiveInterventionRecord {
 	readonly targetTurnId: string;
 	readonly interrupt: boolean;
 	readonly abort: AbortController;
+	dispatched: boolean;
 	done: Promise<void>;
 	withdrawn: boolean;
 	timedOut: boolean;
@@ -381,7 +385,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			...(options.protection === undefined ? {} : { protection: options.protection }),
 			...(control?.lifetimeMs === undefined ? {} : { lifetimeMs: control.lifetimeMs }),
 			...(control?.maxSends === undefined ? {} : { maxSends: control.maxSends }),
-			...(control?.operations === undefined ? {} : { operations: control.operations }),
+			operations: (
+				control?.operations ?? (control?.mode === "everyday" ? ["prompt", "steer", "interrupt"] : ["interrupt"])
+			).filter((operation) => operation !== "queue"),
 			now: this.#now,
 			// A test's clock is both clocks; otherwise a budget's end is measured on one that cannot be set back.
 			...(options.now === undefined ? {} : { monotonic: options.now }),
@@ -405,18 +411,27 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				};
 			},
 			onGranted: (authority) => {
-				try {
-					options.onSessionControl?.({ type: "granted", authority });
-				} catch {
-					// the terminal's own notice is not part of the authority
-				}
+				this.#adapter.recordWorkbench(
+					"workbench.session-control-granted",
+					endoSessionAuthorityGrantedPayloadV0(authority, this.#adapter.authorityDigestKey()),
+				);
+				queueMicrotask(() => {
+					try {
+						options.onSessionControl?.({ type: "granted", authority });
+					} catch {}
+				});
 				return true;
 			},
 			onEnded: (authority, reason, sends) => {
 				try {
-					options.onSessionControl?.({ type: "ended", authority, reason, sends });
-				} catch {
-					// as above
+					this.#adapter.recordWorkbench(
+						"workbench.session-control-ended",
+						endoSessionAuthorityEndedPayloadV0(authority, reason, sends, this.#now()),
+					);
+				} finally {
+					try {
+						options.onSessionControl?.({ type: "ended", authority, reason, sends });
+					} catch {}
 				}
 			},
 		});
@@ -427,6 +442,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// authority's own: a Codex `turn/interrupt` is an `interrupt`, never a fourth kind of prompt.
 			const covered =
 				ctx !== null &&
+				(prompt.operation !== "prompt" ||
+					ctx.fullMessage === null ||
+					endoWorkbenchTerminalCommandInV0(ctx.fullMessage) === null) &&
 				(prompt.operation !== "stop" || ctx.interrupt === true) &&
 				ctx.record.grant !== null &&
 				this.#granted(ctx.record.grant)
@@ -1043,20 +1061,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	#interruptView(grant: string, requestId: string): { status: number; body: unknown } {
 		const record = this.#interventions.get(requestId);
 		if (record === undefined || !record.interrupt || record.grant !== grant) return refuse(404, "not-found");
-		const body = this.#interruptViewOf(record.view, record.targetTurnId);
-		return reply(body.state === "pending" ? 202 : 200, body);
-	}
-
-	/**
-	 * `accepted` when the runtime took the request; only the exact turn's observed end can confirm interruption.
-	 */
-	#interruptViewOf(view: CodexWorkbenchInterventionViewV0, targetTurnId: string) {
-		return {
+		const { view, targetTurnId } = record;
+		const body = {
 			schemaVersion: ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0,
 			requestId: view.proposalId,
 			targetTurnId,
 			state:
-				view.state !== "refused" && view.approved && view.runEnded === "aborted"
+				record.dispatched && view.approved && view.runEnded === "aborted"
 					? "confirmed-interrupted"
 					: OPEN_INTERVENTION.has(view.state)
 						? "pending"
@@ -1065,6 +1076,14 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			authorizedBy: view.authorizedBy,
 			runEnded: view.runEnded,
 		};
+		return reply(body.state === "pending" ? 202 : 200, body);
+	}
+
+	#rememberInterventionNonce(nonce: unknown, record: ActiveInterventionRecord, grant: string): void {
+		if (typeof nonce !== "string") return;
+		this.#interventionNonces.set(nonce, { record, grant });
+		if (this.#interventionNonces.size > NONCES_KEPT)
+			this.#interventionNonces.delete(this.#interventionNonces.keys().next().value!);
 	}
 
 	#proposeIntervention(
@@ -1126,8 +1145,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					currentActiveTurnId !== null &&
 					existing.targetTurnId === currentActiveTurnId
 				) {
-					if (interruptTarget !== undefined && (!existing.interrupt || existing.grant !== grant))
+					if (existing.grant !== grant || (interruptTarget !== undefined && !existing.interrupt))
 						return refuse(409, "not-offered");
+					this.#rememberInterventionNonce(nonce, existing, grant);
 					return reply(200, { ...existing.view });
 				}
 			}
@@ -1181,6 +1201,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			targetTurnId,
 			interrupt: interruptTarget !== undefined,
 			abort: new AbortController(),
+			dispatched: false,
 			done: Promise.resolve(),
 			withdrawn: false,
 			timedOut: false,
@@ -1192,13 +1213,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			const oldest = this.#interventions.keys().next().value;
 			if (oldest !== undefined) this.#interventions.delete(oldest);
 		}
-		if (typeof nonce === "string") {
-			this.#interventionNonces.set(nonce, { record, grant });
-			if (this.#interventionNonces.size > NONCES_KEPT) {
-				const oldest = this.#interventionNonces.keys().next().value;
-				if (oldest !== undefined) this.#interventionNonces.delete(oldest);
-			}
-		}
+		this.#rememberInterventionNonce(nonce, record, grant);
 
 		const kind: "steer" | "stop" = isStop ? "stop" : "steer";
 		const ctxEntry: ApprovalBridgeContext = {
@@ -1217,6 +1232,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		record.done = runPromise
 			.then((outcome) => {
+				record.dispatched = outcome.status === "accepted" || (outcome.status === "unknown" && outcome.dispatched);
 				if (outcome.status === "accepted") {
 					record.view.state = "accepted";
 					record.view.disposition = isStop ? null : "handled";
@@ -1462,7 +1478,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			mechanism: seen.mechanism,
 			limitations: [...seen.limitations],
 		};
-		const view = this.#authority.view(holder);
+		const view = this.#authority.view(paired ? holder : null);
 		return {
 			schemaVersion: CODEX_WORKBENCH_STATUS_SCHEMA_V0,
 			launchId: this.launchId,

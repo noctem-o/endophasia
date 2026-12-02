@@ -169,6 +169,48 @@ describe("1. No artificial ceiling on ordinary interaction", () => {
 });
 
 describe("2. Interruption is its own request class", () => {
+	it("checks the native run epoch again when an old abort answer arrives after a successor started", async () => {
+		type Hook = Parameters<Parameters<typeof installPiRunGuard>[0]["on"]>[1];
+		const handlers = new Map<string, Hook>();
+		const nonce = "13".repeat(16);
+		vi.stubEnv(PI_RUN_GUARD_ENV_V0, nonce);
+		try {
+			installPiRunGuard({ on: (event, handler) => handlers.set(event, handler) });
+			expect(process.env[PI_RUN_GUARD_ENV_V0]).toBeUndefined();
+			const dialogs: Array<{ epoch: string; resolve: (answer: string) => void }> = [];
+			const abort = vi.fn();
+			const setStatus = vi.fn();
+			const ctx = {
+				mode: "rpc",
+				isIdle: () => false,
+				abort,
+				ui: {
+					setStatus,
+					input: (title: string) =>
+						new Promise<string>((resolve) => {
+							dialogs.push({ epoch: title.slice(`${piRunGuardPrefixV0(nonce)}run:`.length), resolve });
+						}),
+				},
+			};
+			const fire = (event: string) => handlers.get(event)!(null, ctx);
+			fire("session_start");
+			fire("agent_start");
+			fire("agent_settled");
+			fire("before_agent_start");
+			fire("agent_start");
+			expect(dialogs).toHaveLength(2);
+			dialogs[0]!.resolve(dialogs[0]!.epoch);
+			await Promise.resolve();
+			expect(abort).not.toHaveBeenCalled();
+			dialogs[1]!.resolve(dialogs[1]!.epoch);
+			await Promise.resolve();
+			expect(abort).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenLastCalledWith(`${piRunGuardPrefixV0(nonce)}ack:${dialogs[1]!.epoch}`, "accepted");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("says unknown with no run, refuses another run's target, accepts one act, and confirms only when the run itself ends aborted", async () => {
 		const w = setup();
 		const grant = await w.pair(true);
@@ -347,4 +389,33 @@ describe("2. Interruption is its own request class", () => {
 		expect(w.desk.applyCalls).toEqual([]);
 		expect(w.asked).toEqual([]);
 	});
+
+	it("does not dispatch or later claim interruption when the native guard target is lost", async () => {
+		const w = setup();
+		const grant = await w.pair(true);
+		w.session.runActive = true;
+		const target = vi.spyOn(w.desk, "interruptTarget");
+		target.mockReturnValueOnce(null);
+		expect((await w.interrupt(grant)).body).toMatchObject({
+			requestId: null,
+			state: "unknown",
+			reason: "target-unavailable",
+		});
+		expect(w.desk.proposals.size).toBe(0);
+		const authorize = w.desk.authorize.bind(w.desk);
+		vi.spyOn(w.desk, "authorize").mockImplementationOnce((...args) => {
+			const approved = authorize(...args);
+			target.mockReturnValue(null);
+			return approved;
+		});
+		const outcome = (await w.interrupt(grant)).body;
+		expect(outcome).toMatchObject({ state: "unknown", reason: "target-unavailable" });
+		w.session.live_({ type: "agent_settled", record: { aborted: true } });
+		expect((await w.call("GET", `interrupt/${outcome.requestId}`, null, grant)).body).toMatchObject({
+			state: "unknown",
+		});
+		expect(w.desk.applyCalls).toEqual([]);
+	});
 });
+
+import installPiRunGuard, { PI_RUN_GUARD_ENV_V0, piRunGuardPrefixV0 } from "../adapters/pi/run-guard-extension.ts";

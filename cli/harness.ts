@@ -382,6 +382,7 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
 		const pi = new PiAttachmentV0({
 			...(isolated?.options ?? selected),
+			...(parsed.switches.has("--workbench") ? { workbenchRunGuard: true } : {}),
 			...(live?.containment == null
 				? {}
 				: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),

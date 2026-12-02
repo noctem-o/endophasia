@@ -6,6 +6,7 @@
 // Correlation is by the IDs the connection assigns, never by arrival order (Pi may emit an event such as queue_update
 // before the response to the steer that caused it). Session events carry no command ID and are delivered as they arrive.
 
+import { randomBytes } from "node:crypto";
 import type { ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	RpcConnectionV0,
@@ -13,6 +14,8 @@ import {
 	type RpcEventV0,
 	type RpcTerminationV0,
 } from "../rpc-jsonl/rpc-connection.ts";
+import { PI_RUN_GUARD_EXTENSION_V0, PiRunGuardV0 } from "./run-guard.ts";
+import { PI_RUN_GUARD_ENV_V0 } from "./run-guard-extension.ts";
 
 /** A documented command was refused by Pi (`success: false`). The text is Pi's and may quote input: never persist it. */
 export class PiRpcRefusalV0 extends Error {
@@ -93,6 +96,7 @@ export interface PiRpcLaunchOptionsV0 {
 	readonly offline?: boolean;
 	/** Fixed resource-disabling profile for governed fresh execution. */
 	readonly governedToolFree?: boolean;
+	readonly guardedWorkbenchStop?: boolean;
 	readonly requestTimeoutMs?: number;
 	readonly closeTimeoutMs?: number;
 	readonly maxOutputBytes?: number;
@@ -136,6 +140,7 @@ export function piRpcArgumentsV0(options: PiRpcLaunchOptionsV0): string[] {
 			"--no-approve",
 		);
 	}
+	if (options.guardedWorkbenchStop === true) args.push("--extension", PI_RUN_GUARD_EXTENSION_V0);
 	if (args.some((value) => value.includes("\0"))) throw new TypeError("a Pi argument contains a NUL byte");
 	return args;
 }
@@ -245,15 +250,17 @@ function parseDisposition(command: string, data: unknown, allowed: readonly stri
 export class PiRpcClientV0 {
 	readonly connection: RpcConnectionV0;
 	readonly args: readonly string[];
+	readonly runGuard: PiRunGuardV0 | null;
 
 	constructor(options: PiRpcLaunchOptionsV0, owned?: import("../rpc-jsonl/rpc-connection.ts").RpcOwnedProcessV0) {
 		this.args = Object.freeze(piRpcArgumentsV0(options));
+		const nonce = options.guardedWorkbenchStop === true ? randomBytes(16).toString("hex") : null;
 		this.connection = new RpcConnectionV0(
 			{
 				launch: { command: options.executable, leadingArgs: [] },
 				label: "Pi",
 				args: this.args,
-				env: options.env,
+				env: nonce === null ? options.env : { ...options.env, [PI_RUN_GUARD_ENV_V0]: nonce },
 				cwd: options.cwd,
 				stderr: "capture",
 				...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
@@ -264,11 +271,14 @@ export class PiRpcClientV0 {
 			},
 			owned,
 		);
+		this.runGuard = nonce === null ? null : new PiRunGuardV0(this.connection, nonce);
 	}
 
 	/** Receive every session event as it arrives. */
 	subscribe(listener: (event: RpcEventV0) => void): () => void {
-		return this.connection.subscribe(listener);
+		return this.connection.subscribe((event) => {
+			if (!this.runGuard?.owns(event)) listener(event);
+		});
 	}
 
 	/** Send a documented command; resolve with its data on success, reject with PiRpcRefusalV0 on a refusal. */

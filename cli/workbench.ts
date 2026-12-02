@@ -479,17 +479,22 @@ export async function startWorkbenchV0(
 	write(`workbench: ${launched.server.baseUrl}/\n`);
 	// The mode, said before the first code: what was asked for, what is in effect, and exactly what prevents the difference.
 	const control = broker.sessionControl();
+	const hasGuard = session.exactWorkbenchInterrupt;
 	write(
 		mode === "everyday"
 			? [
 					"workbench: mode EVERYDAY. Pair with the code below and type `control` here (or pair with a code this terminal showed for `control`) to stop approving every request.",
-					"  Until then, each prompt, steer and queue is approved here. Pi cannot interrupt an exact run from Studio.",
+					hasGuard
+						? "  Until then, each prompt, steer and queue is approved here. Studio Stop needs a paired authority that covers interruption."
+						: "  Until then, each prompt, steer and queue is approved here. Pi cannot interrupt an exact run from Studio.",
 					protectionWords(control.protection, options.profile ?? "none"),
 					"",
 				].join("\n")
 			: [
 					`workbench: mode STRICT: every prompt, steer and queue is approved here${options.confirm === "short" ? " (by its code or its phrase)" : ", by its phrase"}.`,
-					"  Pi cannot interrupt an exact run from Studio. Use this terminal.",
+					hasGuard
+						? "  Type `control` to let the paired page stop the exact run. New work still needs this terminal."
+						: "  Pi cannot interrupt an exact run from Studio. Use this terminal.",
 					protectionWords(control.protection, options.profile ?? "none"),
 					"",
 				].join("\n"),

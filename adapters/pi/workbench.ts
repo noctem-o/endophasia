@@ -701,7 +701,11 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				attempt: this.#attemptOffer(prompt),
 				...Object.fromEntries(
 					(["steer", "queue", "stop"] as const).map((operation) => {
-						const offer = this.#interventions?.offer(operation, holder) ?? {
+						const offer = this.#interventions?.offer(
+							operation,
+							holder,
+							operation === "stop" && this.#exactInterrupt,
+						) ?? {
 							offered: false,
 							reason: "Interventions are not configured for this launch.",
 						};
@@ -1004,7 +1008,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				requestId: null,
 				targetTurnId: null,
 				state: "unknown",
-				reason: "no-run",
+				reason: this.#o.session.runActive ? "target-unavailable" : "no-run",
 			});
 		if (targetTurnId !== open) return refuse(409, "stale-turn");
 		if (!this.#granted(grant) || !this.#authority.covers(grant, "interrupt")) return refuse(409, "needs-terminal");
@@ -1023,7 +1027,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		const view = this.#interventions?.viewOf(id);
 		if (entry === undefined || view == null) return refuse(404, "not-found");
 		const state =
-			view.state !== "refused" && view.approved && view.runEnded === "aborted"
+			view.state !== "refused" &&
+			view.approved &&
+			view.runEnded === "aborted" &&
+			this.#interventions?.interruptWasRequested(id)
 				? "confirmed-interrupted"
 				: view.state === "awaiting-approval" || view.state === "dispatching" || view.state === "sent"
 					? "pending"

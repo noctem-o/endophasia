@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
+import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { type FakeOpenAiServer, startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
@@ -75,6 +77,100 @@ describe.runIf(executable !== undefined && executable.length > 0)("real Pi accep
 			model: "fake-1",
 			requestTimeoutMs: 60_000,
 		});
+
+	it("guards Studio Stop inside installed Pi using only the loopback fake endpoint", async ({ skip }) => {
+		const pi = new PiAttachmentV0({
+			root: join(scratch, "guarded-endo"),
+			cwd,
+			executable,
+			env,
+			provider: "endofake",
+			model: "fake-1",
+			tools: "none",
+			governedToolFree: true,
+			workbenchRunGuard: true,
+		});
+		if ((await pi.identify()).fingerprint?.reported.version !== "1.7.0") return skip();
+		const session = await pi.openSession();
+		const desk = new PiInterventionDeskV0(session, session.owner.digestKey());
+		const broker = new WorkbenchBrokerV0({
+			session,
+			key: session.owner.digestKey(),
+			attachment: session.owner.attachment,
+			interventions: desk,
+			approver: async () => {
+				throw new Error("the terminal must not be asked for exact Stop");
+			},
+			control: { mode: "everyday", workspaceRoot: cwd },
+		});
+		try {
+			expect(session.exactWorkbenchInterrupt).toBe(true);
+			const paired = broker.issuePairingCode({ control: true });
+			expect(paired.authority?.operations).toContain("interrupt");
+			const pairing = await broker.handle({
+				method: "POST",
+				route: ["pair"],
+				body: { code: paired.code },
+				query: "",
+				grant: null,
+			});
+			const grant = (pairing.body as { grant: string }).grant;
+			const call = (method: "GET" | "POST", route: string, body: unknown = null) =>
+				broker.handle({ method, route: route.split("/"), query: "", grant, body });
+			const target = async () => (await call("GET", "interrupt/target")).body as { targetTurnId: string | null };
+			const awaitTarget = async () => {
+				await expect.poll(async () => (await target()).targetTurnId).toBeTypeOf("string");
+				return (await target()).targetTurnId!;
+			};
+			await session.prompt("Count to forty for the first synthetic fixture.");
+			const first = await awaitTarget();
+			const nonce = "first-native-fixture";
+			const stopped = await call("POST", "interrupt/request", { targetTurnId: first, nonce });
+			expect(stopped.status).toBe(202);
+			const receipt = (stopped.body as { requestId: string }).requestId;
+			await expect
+				.poll(async () => (await call("GET", `interrupt/${receipt}`)).body)
+				.toMatchObject({
+					targetTurnId: first,
+					state: "confirmed-interrupted",
+					runEnded: "aborted",
+				});
+			await session.prompt("Count to forty for the successor synthetic fixture.");
+			const successor = await awaitTarget();
+			expect(successor).not.toBe(first);
+			expect(
+				await call("POST", "interrupt/request", { targetTurnId: first, nonce: "stale-native-fixture" }),
+			).toMatchObject({
+				status: 409,
+				body: { error: "stale-turn" },
+			});
+			expect((await call("POST", "interrupt/request", { targetTurnId: first, nonce })).body).toMatchObject({
+				requestId: receipt,
+			});
+			expect(await target()).toMatchObject({ targetTurnId: successor });
+			const next = await call("POST", "interrupt/request", {
+				targetTurnId: successor,
+				nonce: "second-native-fixture",
+			});
+			const nextId = (next.body as { requestId: string }).requestId;
+			await expect
+				.poll(async () => (await call("GET", `interrupt/${nextId}`)).body)
+				.toMatchObject({ state: "confirmed-interrupted", targetTurnId: successor });
+			const events = session.store.page({ limit: 10000 }).events;
+			const requests = events.filter((event) => event.kind === "intervention.request");
+			expect(requests).toHaveLength(2);
+			for (const request of requests) {
+				expect(request.payload).toMatchObject({ capability: "steering.stop-exact" });
+				expect(
+					events.find((event) => event.kind === "intervention.accepted" && event.derivedFrom.includes(request.id)),
+				).toBeDefined();
+			}
+			expect(JSON.stringify(events)).not.toContain("endo.run-guard.v0:");
+		} finally {
+			await broker.dispose();
+			await session.close();
+		}
+	}, 60_000);
 
 	it("identifies, checks locally, studies live, records a session, recovers from a crash and replays", async () => {
 		const pi = attach();

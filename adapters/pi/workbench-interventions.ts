@@ -63,6 +63,7 @@ import type { WorkbenchApproverV0, WorkbenchSessionV0 } from "./workbench.ts";
 /** What the broker needs of the intervention desk (PiInterventionDeskV0 satisfies it). */
 export interface WorkbenchDeskV0 {
 	readonly exactWorkbenchInterrupt: boolean;
+	interruptTarget(): string | null;
 	propose(input: {
 		operation: EndoInterventionOperationV0;
 		message?: string;
@@ -74,6 +75,7 @@ export interface WorkbenchDeskV0 {
 		provider: ReturnType<typeof localOperatorAuthorityV0>,
 	): EndoInterventionAuthorizationV0;
 	apply(proposalId: string, authorizationId: string): Promise<PiInterventionApplyResultV0>;
+	applyGuardedStop(proposalId: string, authorizationId: string, target: string): Promise<PiInterventionApplyResultV0>;
 	refuse(proposalId: string, reason: EndoInterventionRefusalReasonV0, detail: string): void;
 	requestOf(proposalId: string): { requestId: string; outcome: { status: string } | null } | null;
 	/** One bounded slice of the evidence check (the desk keeps the scan's place per proposal). */
@@ -82,7 +84,10 @@ export interface WorkbenchDeskV0 {
 		limits: EndoConsumptionSliceLimitsV0,
 		options?: { fresh?: boolean },
 	): PiConsumptionStepV0;
-	admissionFor(operation: EndoInterventionOperationV0): { admitted: true } | { admitted: false; reason: string };
+	admissionFor(
+		operation: EndoInterventionOperationV0,
+		exactStop?: boolean,
+	): { admitted: true } | { admitted: false; reason: string };
 	onFinishing(listener: () => void): void;
 }
 
@@ -91,6 +96,7 @@ export type WorkbenchInterventionReasonV0 =
 	| EndoInterventionRefusalReasonV0
 	| "approval-timed-out"
 	| "withdrawn"
+	| "target-unavailable"
 	/** A STOP was requested while this still awaited its approval, so it was cancelled unapproved (recorded as not authorized, with that detail). */
 	| "superseded-by-stop";
 
@@ -167,7 +173,7 @@ interface Command {
 	proposal: EndoInterventionProposalV0;
 	message: string | null;
 	grant: string;
-	interrupt: boolean;
+	interruptTarget: string | null;
 	session: string;
 	/** The run (by the broker's own count) the request was made in. */
 	run: number;
@@ -314,7 +320,7 @@ export class WorkbenchInterventionsV0 {
 		const ending: WorkbenchRunEndingV0 =
 			this.#retryExhausted || this.#lastStopReason === "error"
 				? "failed"
-				: this.#lastStopReason === "aborted"
+				: event.record.aborted === true || this.#lastStopReason === "aborted"
 					? "aborted"
 					: this.#lastStopReason === null
 						? "unclassified"
@@ -360,6 +366,7 @@ export class WorkbenchInterventionsV0 {
 	offer(
 		operation: EndoInterventionOperationV0,
 		holder: string | null = null,
+		exactStop = false,
 	): { offered: boolean; reason: string | null } {
 		const covered =
 			holder !== null && this.#h.sessionControl?.covers(holder, asAuthorityOperation(operation)) === true;
@@ -372,7 +379,7 @@ export class WorkbenchInterventionsV0 {
 			return no(
 				"No run is open. Steer, queue and stop act on a run that is open; a new prompt starts one. A recording's last known state is never a live run.",
 			);
-		const admission = this.#h.desk.admissionFor(operation);
+		const admission = this.#h.desk.admissionFor(operation, exactStop);
 		if (!admission.admitted)
 			return no(
 				// The common case after a Pi upgrade, said plainly: the evidence was for another Pi, what re-verifies it, and how to end a run now.
@@ -419,7 +426,11 @@ export class WorkbenchInterventionsV0 {
 	 * position in the transcript, so a page that names it back is compared with the run that is open now.
 	 */
 	interruptTarget(): string | null {
-		return this.#h.session.runStartId;
+		return this.#h.desk.interruptTarget();
+	}
+
+	interruptWasRequested(id: string): boolean {
+		return this.#h.desk.requestOf(id) !== null;
 	}
 
 	views(): WorkbenchInterventionViewV0[] {
@@ -480,12 +491,11 @@ export class WorkbenchInterventionsV0 {
 					: ([...this.#commands.values()].find(
 							(c) =>
 								c.view.operation === "stop" &&
-								c.proposal.runStartId === interruptTarget &&
+								c.interruptTarget === interruptTarget &&
 								c.view.state !== "refused",
 						) ?? null);
 		if (stop !== null) {
-			if (interruptTarget !== undefined && (!stop.interrupt || stop.grant !== grant))
-				return refuse(409, "not-offered");
+			if (interruptTarget !== undefined && stop.grant !== grant) return refuse(409, "not-offered");
 			// Its nonce now names that STOP too: replayed after the STOP has settled, it must not become a new one in a later run.
 			if (typeof nonce === "string") this.#remember(nonce, stop, grant);
 			return reply(200, this.#view(stop));
@@ -495,8 +505,11 @@ export class WorkbenchInterventionsV0 {
 		// the terminal's terms: it waits its turn behind a question already open there.
 		const asCommand = message !== null && endoWorkbenchTerminalCommandInV0(message) !== null;
 		if (
-			!this.offer(operation, asCommand || (operation === "stop" && interruptTarget === undefined) ? null : grant)
-				.offered
+			!this.offer(
+				operation,
+				asCommand || (operation === "stop" && interruptTarget === undefined) ? null : grant,
+				interruptTarget !== undefined,
+			).offered
 		)
 			return refuse(409, "not-offered");
 		let proposal: EndoInterventionProposalV0;
@@ -512,7 +525,10 @@ export class WorkbenchInterventionsV0 {
 		} catch {
 			return refuse(503, "not-recording");
 		}
-		if (interruptTarget !== undefined && proposal.runStartId !== interruptTarget) {
+		if (
+			interruptTarget !== undefined &&
+			(this.interruptTarget() !== interruptTarget || proposal.runStartId !== this.#h.session.runStartId)
+		) {
 			this.#h.desk.refuse(proposal.proposalId, "run-changed", "the observed Pi run changed before the proposal");
 			return refuse(409, "stale-turn");
 		}
@@ -543,7 +559,7 @@ export class WorkbenchInterventionsV0 {
 			proposal,
 			message,
 			grant,
-			interrupt: interruptTarget !== undefined,
+			interruptTarget: interruptTarget ?? null,
 			session: proposal.session,
 			run: this.#runCount,
 			abort,
@@ -727,10 +743,10 @@ export class WorkbenchInterventionsV0 {
 		// is asked and says so.
 		const asCommand = c.message !== null && endoWorkbenchTerminalCommandInV0(c.message) !== null;
 		const covered =
-			askable && !asCommand && (op !== "stop" || c.interrupt)
+			askable && !asCommand && (op !== "stop" || c.interruptTarget !== null)
 				? (this.#h.sessionControl?.authorize(c.grant, asAuthorityOperation(op)) ?? null)
 				: null;
-		if (c.interrupt && covered === null)
+		if (c.interruptTarget !== null && covered === null)
 			return settle("not-authorized", "the session authority no longer covers interruption", "not-authorized");
 		if (covered !== null) answer = "allow";
 		try {
@@ -802,17 +818,28 @@ export class WorkbenchInterventionsV0 {
 			);
 		if (!this.#h.granted(c.grant)) return settle("not-authorized", "the page was no longer paired", "not-authorized");
 		if (
-			c.interrupt &&
+			c.interruptTarget !== null &&
 			covered !== null &&
 			!this.#h.sessionControl?.permitsAuthorizedDispatch(c.grant, covered.authorityId)
 		)
 			return settle("not-authorized", "the session authority ended before dispatch", "not-authorized");
-		if (c.interrupt && c.proposal.runStartId !== this.#h.session.runStartId)
+		if (c.interruptTarget !== null && c.proposal.runStartId !== this.#h.session.runStartId)
 			return settle("run-changed", "the observed Pi run changed before dispatch", "run-changed");
+		if (c.interruptTarget !== null && this.interruptTarget() !== c.interruptTarget) {
+			settle(
+				"target-unavailable",
+				"The exact native Pi run could not be established; no abort was sent.",
+				"runtime-failed",
+			);
+			c.view = { ...c.view, state: "unknown" };
+			return;
+		}
 		c.view = { ...c.view, state: "dispatching" };
 		let result: PiInterventionApplyResultV0 | null = null;
 		try {
-			result = await desk.apply(id, authorization.authorizationId);
+			result = await (c.interruptTarget !== null
+				? desk.applyGuardedStop(id, authorization.authorizationId, c.interruptTarget)
+				: desk.apply(id, authorization.authorizationId));
 		} catch {
 			result = null;
 		}

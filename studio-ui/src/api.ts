@@ -393,6 +393,7 @@ export async function fetchWorkbench(
 			...(body === null ? {} : { body }),
 			signal: AbortSignal.any([cancel, timeout]),
 		});
+		if (response.status === 204 && request.kind === "resume-pairing") return { kind: "absent" };
 		let json: unknown = null;
 		try {
 			json = await response.json();

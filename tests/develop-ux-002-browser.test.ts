@@ -54,9 +54,9 @@ const STAND_IN: EndoExecutionProtectionStatusV0 = {
 	limitations: [],
 };
 
-async function open(control: WorkbenchControlOptionsV0 | null, width = 1440, height = 900) {
+async function open(control: WorkbenchControlOptionsV0 | null, width = 1440, height = 900, exactInterrupt = true) {
 	const session = new FakeSession();
-	const desk = new FakeDesk(session);
+	const desk = new FakeDesk(session, exactInterrupt);
 	desk.hold = false;
 	const approval = new Approval();
 	const broker = new WorkbenchBrokerV0({
@@ -78,16 +78,16 @@ async function open(control: WorkbenchControlOptionsV0 | null, width = 1440, hei
 	const server = await serve(root, { ui, workbench: broker, readBudget: { duty: 1, burstMs: 1e6 } });
 	const page = await browser.open(width, height);
 	tabs.push(page);
-	const enter = async () => {
-		await page.goto(`${server.baseUrl}/`);
-		await page.settled();
-		await page.click("button[data-workspace=develop]");
+	const enter = async (tab = page) => {
+		await tab.goto(`${server.baseUrl}/`);
+		await tab.settled();
+		await tab.click("button[data-workspace=develop]");
 		// On a narrow screen DEVELOP starts at the session list: the conversation, and the strip above its input, are one stage away.
 		if (width < 1024) {
-			await page.waitFor("document.querySelector('[data-testid=live-row]')");
-			await page.click("[data-testid=live-row]");
+			await tab.waitFor("document.querySelector('[data-testid=live-row]')");
+			await tab.click("[data-testid=live-row]");
 		}
-		await page.waitFor("document.querySelector('[data-testid=authority]')");
+		await tab.waitFor("document.querySelector('[data-testid=authority]')");
 	};
 	await enter();
 	return { page, session, desk, approval, broker, server, enter };
@@ -201,6 +201,51 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 		expect(session.promptCalls).toEqual(["after the reload"]);
 		expect(await page.text("[data-testid=command-card]")).toContain("approved in the terminal");
 		expect(session.records.filter((r) => r.kind === "workbench.session-control-granted")).toHaveLength(1);
+	});
+
+	it("shares retained pairing across tabs in one profile, then rejects the superseded cookie in both tabs", async () => {
+		const { page, session, approval, broker, enter } = await open(everyday());
+		await pairWith(page, broker.issuePairingCode({ control: true }).code);
+		const siblingTab = await browser.open();
+		tabs.push(siblingTab);
+		await enter(siblingTab);
+		await siblingTab.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
+		await sendPrompt(siblingTab, "one prompt from the same profile");
+		await siblingTab.waitFor("document.querySelector('[data-testid=command-card]')?.dataset.state === 'accepted'");
+		expect(session.promptCalls).toEqual(["one prompt from the same profile"]);
+		expect(approval.requests).toEqual([]);
+
+		const separateProfile = await Browser.launch(executable!);
+		try {
+			const separateTab = await separateProfile.open();
+			await enter(separateTab);
+			await separateTab.waitFor("document.querySelector('[data-testid=pair-code]')");
+			expect(await data(separateTab, "control")).not.toBe("held");
+			await pairWith(separateTab, broker.issuePairingCode({ control: true }).code);
+			await separateTab.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
+			for (const tab of [page, siblingTab]) {
+				await enter(tab);
+				await tab.waitFor("document.querySelector('[data-testid=pair-code]')");
+				expect(await data(tab, "control")).not.toBe("held");
+				expect(await tab.eval<boolean>("document.querySelector('[data-testid=composer]') === null")).toBe(true);
+				expect(tab.seen.problems).toEqual([]);
+			}
+			expect(session.records.filter((r) => r.kind === "workbench.session-control-granted")).toHaveLength(2);
+		} finally {
+			await separateProfile.close();
+		}
+	});
+
+	it("shows Pi's terminal-only fallback when its desk has no exact native target", async () => {
+		const { page, session, broker, enter, desk } = await open(everyday(), 1440, 900, false);
+		await pairWith(page, broker.issuePairingCode({ control: true }).code);
+		expect(await page.text("[data-testid=authority-control]")).not.toContain("interrupt");
+		session.runActive = true;
+		await enter();
+		await page.waitFor("document.querySelector('[data-testid=stop]')?.disabled");
+		expect(await page.text(".stop-short")).toBe("use the attached terminal");
+		expect(await page.text("[data-testid=stop-reason]")).toContain("Pi cannot interrupt an exact run from Studio");
+		expect(desk.applyCalls).toEqual([]);
 	});
 
 	it("gives the session authority up from the page, and an interruption under it is one act with no terminal approval", async () => {

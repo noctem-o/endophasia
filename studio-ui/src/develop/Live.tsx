@@ -1244,7 +1244,9 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 				{grant === null
 					? "pair this page to request a stop"
 					: !offer.offered
-						? "not offered now"
+						? harness === "pi"
+							? "use the attached terminal"
+							: "not offered now"
 						: !covered
 							? "use the attached terminal"
 							: interruptTarget === null

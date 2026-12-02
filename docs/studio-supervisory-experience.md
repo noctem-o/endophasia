@@ -114,7 +114,7 @@ a replacement target on click and never retries a lost stop request.
 | `unknown` | *Stop outcome unknown*; if the broker explicitly says no run was open, *Nothing to interrupt* |
 | `refused` | *Stop refused* and the reason |
 
-Stop requires both an exact run identity and the holder's `interrupt` operation from `GET authority`. A plain Strict pairing
+Stop requires both a native target and the holder's `interrupt` operation from `GET authority`. Pi doesn't supply a native target for abort, so the Studio control points to the attached terminal. A plain Strict pairing
 doesn't cover it. Codex native approval is independent: the page can request an authorised stop without answering that native
 approval. The consolidated review card is the only detailed native approval display, so it does not duplicate a banner below
 the conversation. An empty acknowledgement is never proof that the run stopped.

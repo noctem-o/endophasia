@@ -676,7 +676,7 @@ suite("nothing here can change the repository, authorise or run anything", () =>
 		expect(urls.some((u) => u.includes("tokenizer") || u.includes("src%2F") || u.includes("/src/"))).toBe(false);
 	});
 
-	it("leaves STOP, STEER, QUEUE and prompt exactly as governed as before: requested here, approved only in the terminal", async () => {
+	it("does not offer a browser stop without interruption authority", async () => {
 		const { page, approval, desk } = await open(1440, 900);
 		await page.waitFor("document.querySelector('[data-testid=change-row]')");
 		await choose(page, "tokenizer.ts");
@@ -685,7 +685,7 @@ suite("nothing here can change the repository, authorise or run anything", () =>
 		expect(await page.text("[data-testid=stop]")).toBe("Request stop");
 		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(true);
 		expect(await page.eval<string>("document.querySelector('.stop-short')?.textContent ?? ''")).toContain(
-			"approve in the terminal",
+			"use the attached terminal",
 		);
 		// Reading a diff approved nothing and asked nothing.
 		await new Promise((resolve) => setTimeout(resolve, 200));
@@ -729,7 +729,7 @@ suite("what Opus's second review found, pinned", () => {
 		const { page } = await open(1440, 900);
 		expect(await page.text("[data-testid=run-strip-session]")).toContain("pi.fake-session-1");
 		const visible = await page.eval<string>("document.querySelector('.stop-short')?.textContent ?? ''");
-		expect(visible).toContain("approve in the terminal");
+		expect(visible).toContain("use the attached terminal");
 		expect(
 			await page.eval<string>("document.querySelector('[data-testid=stop]').getAttribute('aria-describedby')"),
 		).toBe("stop-reason");

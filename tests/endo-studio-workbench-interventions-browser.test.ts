@@ -335,12 +335,16 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 	});
 
 	it("interrupts through the broker's own route, keeps acceptance apart from the run's end, and offers no withdrawal", async () => {
-		const { page, broker, desk, approval } = await open(1440, 900, { authority: "everyday" });
+		const { page, broker, desk, approval, session } = await open(1440, 900, { authority: "everyday" });
 		await pairWithAuthority(page, broker);
 		// Under a covering authority the interruption is one operator act with no terminal question, and the page says which.
 		expect(await page.text("[data-testid=stop]")).toBe("Stop");
-		expect(await page.text("[data-testid=stop-reason]")).toContain("sent at once, without a terminal approval");
+		expect(await page.text("[data-testid=stop-reason]")).toContain("without a terminal approval");
+		expect(await page.eval<string>("document.querySelector('[data-testid=stop]').dataset.turn")).toBe(session.runId);
 		await page.click("[data-testid=stop]");
+		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'pending'");
+		expect(await page.text("[data-testid=stop-status]")).toContain("waiting for acknowledgement");
+		desk.release(desk.applyCalls[0]!);
 		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'accepted'");
 		const asked = await page.text("[data-testid=stop-status]");
 		expect(asked).toContain("the runtime accepted it");
@@ -471,11 +475,9 @@ suite("steer, queue and stop in the DEVELOP workbench", () => {
 			),
 		).toBe("false");
 		// The interruption itself needed no terminal question: the authority covered it, and only the steer was ever asked.
-		// The broker, not the page, decides: here it answered that the interruption was left to the attached terminal, and the page says
-		// exactly that rather than claiming the run stopped.
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')");
+		await page.waitFor("document.querySelector('[data-testid=stop-status]')?.dataset.state === 'pending'");
 		const asked2 = await page.text("[data-testid=stop-status]");
-		expect(asked2).toMatch(/Not interrupted · (the runtime left it to the attached terminal|a stop was requested)/);
+		expect(asked2).toContain("waiting for acknowledgement");
 		expect(asked2).not.toContain("Interrupted ·");
 		expect(approval.requests.map((r) => r.operation)).toEqual(["steer"]);
 		// The page offers nothing that approves anything.

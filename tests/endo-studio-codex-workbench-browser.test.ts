@@ -284,7 +284,7 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 	it("renders unmistakable read-only pending native approval banner, targeted turn/interrupt flow, XSS-safe text, and disconnect teardown", async () => {
 		let resolveNative: ((d: ReturnType<typeof buildCodexNativeApprovalDecisionV0> | null) => void) | null = null;
 		const studio = await launchCodexStudio({
-			scenario: "native-approval-cmd",
+			scenario: "native-approval-cmd,interrupt-ack-only",
 			onNativeApprovalRequest: (_req, signal) =>
 				new Promise((resolve) => {
 					resolveNative = resolve;
@@ -322,8 +322,7 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		).toBe(0);
 		await maybeShot(page, "06-pending-native-approval-4k");
 
-		// Ask for the targeted interruption while the native approval is pending. Codex's own terminal owns that question, so the page
-		// is told the interruption was left there and nothing is dispatched: it never claims a turn stopped without Codex saying so.
+		// The exact stop may be acknowledged while native approval remains independently pending.
 		await page.waitFor(
 			'document.querySelector("[data-testid=stop]") && !document.querySelector("[data-testid=stop]").disabled',
 		);
@@ -333,14 +332,17 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		).not.toBeNull();
 		await page.click("[data-testid=stop]");
 		await page.waitFor(
-			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "refused"',
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "accepted"',
 		);
-		expect(await page.text("[data-testid=stop-status]")).toContain("the runtime left it to the attached terminal");
+		expect(await page.text("[data-testid=stop-status]")).toContain("not yet confirmed interrupted");
 		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
-		await maybeShot(page, "07-interruption-left-to-terminal");
-		// The native approval is the question the terminal is holding: answering it lets the turn go on.
+		expect(await page.eval('Boolean(document.querySelector("[data-testid=codex-native-approvals]"))')).toBe(true);
+		await maybeShot(page, "07-interruption-acknowledged");
 		resolveNative!(null);
 		await page.waitFor('!document.querySelector("[data-testid=codex-native-approvals]")');
+		await page.waitFor(
+			'document.querySelector("[data-testid=stop-status]")?.textContent.includes("completed normally")',
+		);
 
 		// Simulate disconnect between reads -> transcript cleared & disconnected message rendered honestly.
 		await page.waitFor('!document.querySelector("#workbench-refresh")?.disabled');
@@ -355,10 +357,7 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		expect(page.seen.problems.filter((p) => !/401/.test(p))).toEqual([]);
 	}, 60_000);
 
-	it("offers the interruption Codex's authority names, and reports the terminal as the way when Codex leaves it there", async () => {
-		// Codex is Strict-only for its own flows: even where a session authority covers `interrupt`, its interruption is answered in the
-		// attached terminal. This is the page's half of that: the control is offered and named, one act is made, and the answer — refused,
-		// left to the terminal — is shown as the runtime gave it, with nothing dispatched and nothing claimed.
+	it("honors the Strict interrupt-only authority and shows exact native confirmation in Studio", async () => {
 		const studio = await launchCodexStudio({ scenario: "slow-turn" });
 		const page = await browser!.open(1440, 900);
 		cleanups.push(() => page.close());
@@ -380,11 +379,11 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		expect(target).not.toBeNull();
 		await page.click("[data-testid=stop]");
 		await page.waitFor(
-			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "refused"',
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "confirmed-interrupted"',
 		);
-		expect(await page.text("[data-testid=stop-status]")).toContain("the runtime left it to the attached terminal");
-		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
-		// Nothing on the page approves it, and nothing is called stopped.
+		expect(await page.text("[data-testid=stop-status]")).toContain(
+			"Interrupted · the run was observed to end as aborted",
+		);
 		expect(
 			await page.eval<boolean>(
 				'![...document.querySelectorAll("button")].some(b => /approve|authori[sz]e|confirm/i.test(b.textContent))',

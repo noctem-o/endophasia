@@ -267,7 +267,7 @@ describe("the frontend's source", () => {
 		expect(styled).toEqual(["observe/Overview.tsx"]);
 	});
 
-	it("uses fetch in exactly one module, relative to the page, on closed routes with no credentials, referrer or redirect", () => {
+	it("uses fetch in exactly one module, on closed relative routes with only the workbench permitted its same-origin cookie", () => {
 		const users = Object.entries(sources)
 			.filter(([, text]) => /\bfetch\(/.test(text))
 			.map(([name]) => name);
@@ -277,7 +277,7 @@ describe("the frontend's source", () => {
 			/new URL\(\s*`\.\/api\/v0\/snapshot\?afterSequence=\$\{request\.afterSequence\}&limit=\$\{request\.limit\}`,\s*document\.baseURI/,
 		);
 		// DEVELOP-EVERYDAY-FIRST-001 adds three: the authority it reads, and the two halves of an interruption (ask, read back).
-		expect(api.match(/\/api\//g)?.length).toBe(35);
+		expect(api.match(/\/api\//g)?.length).toBe(37);
 		expect(api).toContain("./api/v0/streams");
 		// Evolve Protected Experiment Inspector (EVOLVE-INSPECT-001): two fixed GET routes, gated by opaque selector, zero write routes.
 		expect(api).toContain("./api/v0/evolve/experiments");
@@ -293,10 +293,18 @@ describe("the frontend's source", () => {
 		expect(api).toMatch(/\.\/api\/v0\/develop\/omp\/session\/\$\{request\.selector\}/);
 		expect(api).toMatch(/if \(!ompSelector\(request\.selector\)\)/);
 		// The workbench routes: one fixed prefix, a closed list; the grant only in one header, never in a URL or the body.
-		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(21);
+		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(23);
 		// The authority is a READ, so the page displays what the broker says instead of deciding from `status`; the interruption is one
 		// operator act against a named run, whose body names no message, mode, scope or lifetime, and which only ever reduces activity.
 		expect(api).toContain('route = "./api/v0/workbench/authority";');
+		expect(api).toContain('route = "./api/v0/workbench/pair/resume";');
+		expect(api).toContain('route = "./api/v0/workbench/interrupt/target";');
+		expect(api.match(/credentials: "same-origin"/g)).toHaveLength(1);
+		const workbench = api.slice(
+			api.indexOf("export async function fetchWorkbench"),
+			api.indexOf("export async function fetchProject"),
+		);
+		expect(workbench).toContain('credentials: "same-origin"');
 		expect(api).toContain('route = "./api/v0/workbench/interrupt/request";');
 		expect(api).toMatch(/\.\/api\/v0\/workbench\/interrupt\/\$\{request\.requestId\}/);
 		expect(api).not.toMatch(/interrupt\/(approve|authorize|grant|extend|renew)/);

@@ -174,26 +174,31 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 		expect(page.seen.problems).toEqual([]);
 	});
 
-	it("a reload renews nothing: the page is unpaired, and pairing again with a plain code gives no session authority", async () => {
+	it("reload retains the browser's existing authority, then cannot resurrect it after revocation", async () => {
 		const { page, session, approval, broker, enter } = await open(everyday());
 		await pairWith(page, broker.issuePairingCode({ control: true }).code);
 		await page.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'held'");
 		await enter();
-		// Its memory is gone, and with it both tokens.
-		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
-		expect(await page.eval<boolean>("!document.querySelector('[data-testid=composer]')")).toBe(true);
-		expect(await data(page, "control")).not.toBe("held");
-		expect(await page.text("[data-testid=authority-chip]")).toContain("not paired");
-		await pairWith(page, broker.issuePairingCode().code);
+		await page.waitFor("document.querySelector('[data-testid=composer]')");
+		expect(await data(page, "control")).toBe("held");
+		expect(await page.eval<string>("document.cookie")).toBe("");
+		expect(await page.eval<number>("localStorage.length + sessionStorage.length")).toBe(0);
+		await sendPrompt(page, "after the reload");
+		await page.waitFor("document.querySelector('[data-testid=command-card]')?.dataset.state === 'accepted'");
+		expect(session.promptCalls).toEqual(["after the reload"]);
+		expect(approval.requests).toEqual([]);
+		expect(broker.revokeSessionControl()).toBe(true);
+		await enter();
+		await page.waitFor("document.querySelector('[data-testid=composer]')");
 		await page.waitFor("document.querySelector('[data-testid=authority]').dataset.control === 'off'");
 		expect(await page.text("[data-testid=authority-control]")).toBe(
-			"Session authority off (it ended: a page was paired again). Every request waits for the terminal.",
+			"Session authority off (it ended: it was revoked in the terminal). Every request waits for the terminal.",
 		);
 		expect(await page.text("[data-testid=send]")).toBe("Request prompt");
-		await sendPrompt(page, "after the reload");
+		await sendPrompt(page, "after revocation");
 		await page.waitFor("document.querySelector('[data-testid=command-card]')?.dataset.state === 'awaiting-approval'");
 		expect((await approval.waitForRequest()).phrase).toMatch(/^APPROVE PROMPT /);
-		expect(session.promptCalls).toEqual([]);
+		expect(session.promptCalls).toEqual(["after the reload"]);
 		expect(await page.text("[data-testid=command-card]")).toContain("approved in the terminal");
 		expect(session.records.filter((r) => r.kind === "workbench.session-control-granted")).toHaveLength(1);
 	});
@@ -209,7 +214,8 @@ suite("Everyday in the page (a stand-in boundary: authority only, not containmen
 			"document.querySelector('[data-testid=stop]') && !document.querySelector('[data-testid=stop]').disabled",
 		);
 		expect(await page.text("[data-testid=stop]")).toBe("Stop");
-		expect(await page.text("[data-testid=stop-reason]")).toContain("sent at once, without a terminal approval");
+		expect(await page.text("[data-testid=stop-reason]")).toContain("without a terminal approval");
+		expect(await page.eval<string>("document.querySelector('[data-testid=stop]').dataset.turn")).toBe(session.runId);
 		await page.click("[data-testid=stop]");
 		for (let n = 0; n < 100 && desk.applyCalls.length < 1; n++) await settle(20);
 		expect(desk.applyCalls).toHaveLength(1);

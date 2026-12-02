@@ -208,6 +208,22 @@ suite("a narrow window", () => {
 });
 
 suite("what is waiting on a person", () => {
+	it("forgets held text when the same attachment gets a new session", async () => {
+		const { page, pair, session, approval } = await openPi();
+		await pair();
+		await fill(page, "[data-testid=composer]", "Held for the original session.");
+		await page.click("[data-testid=stage]");
+		await page.waitFor("document.querySelector('[data-testid=review-release]')");
+		session.piSessionId = "fake-session-replaced";
+		await page.waitFor("!document.querySelector('#workbench-refresh').disabled");
+		await page.click("#workbench-refresh");
+		await page.waitFor("document.querySelector('[data-testid=pair-code]')");
+		await pair();
+		expect(await page.eval("document.querySelector('[data-testid=review-release]')")).toBeNull();
+		expect(session.promptCalls).toEqual([]);
+		expect(approval.requests).toEqual([]);
+	});
+
 	it("surfaces a waiting prompt above the conversation with its action, target, scope and consequence, and withdraws it from there", async () => {
 		const { page, pair, approval, session } = await openPi();
 		await pair();

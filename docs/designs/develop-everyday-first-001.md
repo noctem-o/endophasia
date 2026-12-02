@@ -106,7 +106,7 @@ Nothing revives an ended authority. A reload, a reconnection, a returning bounda
 
 | Event | Behaviour |
 | :-- | :-- |
-| Page reload | Authority survives through the retention cookie. `status` reports `authority.state: "active"`, `holder: true`. No new terminal act. |
+| Page reload | Authority survives through the retention cookie. `POST pair/resume` recovers the existing pairing and `GET authority` reports `holder: true`; configured budgets are unchanged. No new terminal act. |
 | Reconnection after a lost reply | Same. A request whose reply was lost is never retried automatically; the page re-reads `status` and the proposal's own view. |
 | New tab, same browser | Same authority (one authority per session, held by the browser). Both tabs see `holder: true`; a request from either is covered. |
 | Second browser / second profile | No cookie: `holder: false`, and a covered send is not authorised from there. Pairing from it replaces the holder (`re-paired`). |
@@ -126,12 +126,12 @@ Nothing revives an ended authority. A reload, a reconnection, a returning bounda
 Authorising execution and withdrawing it are not the same act, and the runtime now treats them as different classes:
 
 * **Different authority.** Interrupt is its own covered operation and its own request shape. It is not a fourth kind of intervention message: it carries no text, and its target is a turn, not a conversation. A page that holds only an Observe stream has no path to it at all — read capability and the capability to interrupt remain separate, as the mission requires.
-* **One bound operator action.** `POST interrupt/request` with `{ targetTurnId?, nonce }`. No phrase, no terminal, no second surface, in both modes: under Everyday the session authority covers it; under Strict, interrupt is authorised by the session authority *if one exists*, and otherwise by the terminal — the "separately scoped operator stop capability" the mission asks for, documented rather than removed (§6).
+* **One bound operator action.** `POST interrupt/request` with `{ targetTurnId, nonce }`. No phrase, no terminal, no second surface, in both modes: under Everyday the session authority covers it; under Strict, interrupt is authorised by the session authority *if one exists*, and otherwise by the terminal — the "separately scoped operator stop capability" the mission asks for, documented rather than removed (§6).
 * **Exact identity.** The request is bound to session, attachment, runner instance and the active turn (Codex: `turnId`; Pi: the broker's observed run, `runStartId`). A wrong attachment or runner is refused, not redirected.
-* **Stale rejection.** A `targetTurnId` that is not the active turn is refused `stale-turn`. A completed turn's request can never interrupt its successor: the target is compared, not the sequence.
+* **Stale rejection.** A `targetTurnId` that is not the active turn is refused `stale-turn`. The broker rejects stale observations rather than targeting a successor. Codex also sends the native target; Pi's local exact check is not an atomic native compare-and-abort.
 * **Anti-replay.** A nonce identifies one operator act; a repeated nonce returns the request already made and delivers nothing twice.
-* **Honest outcomes.** `accepted` (native acknowledgement), `refused` (with a closed reason), `unknown` (written, no reply — never retried), `confirmed-interrupted` (the native terminal state for *that same target* was observed afterwards). Acceptance is never reported as confirmed interruption.
-* **Availability.** An interrupt is offered while a prompt awaits approval and while a native approval is pending; a pending interrupt does not block status, reads or sibling work. One interrupt in flight per target; a duplicate returns it.
+* **Honest outcomes.** `pending` (not yet acknowledged), `accepted` (native acknowledgement), `refused` (with a closed reason), `unknown` (written, no reply — never retried), `confirmed-interrupted` (the native terminal state for *that same target* was observed afterwards). Acceptance is never reported as confirmed interruption.
+* **Availability.** An authorised Pi stop can preempt a pending steer. Codex can address an active turn with a native approval pending; native approval never comes from the page. A pending interrupt does not block status, reads or sibling work. One interrupt in flight per target; a duplicate returns it.
 * **Sibling isolation.** Nothing in the path touches another attachment, another session, or another process.
 
 ## 6. Strict, Protected, and what does not move

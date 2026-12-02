@@ -6,7 +6,7 @@
 // The distinction this file exists to keep: the attachment the operator is READING and the attachment their CONTROLS act on are
 // two different things, and both are always named. Selecting a recording changes what is read; it never moves a control.
 import { controlCovers, harnessDisplayName, type WorkbenchState } from "./workbench.ts";
-import type { ExecutionProtection, WorkbenchMode, WorkbenchStatus } from "./workbench-wire.ts";
+import type { ExecutionProtection, WorkbenchInterrupt, WorkbenchMode, WorkbenchStatus } from "./workbench-wire.ts";
 
 /**
  * What a recording's standing has to say, named here so this model reads the fields it needs and nothing else. It is the shape
@@ -25,6 +25,7 @@ export interface RecordingStream {
 export type AttachmentState =
 	| "running"
 	| "waiting"
+	| "interrupting"
 	| "interrupted"
 	| "idle"
 	| "disconnected"
@@ -56,7 +57,7 @@ export interface Attachment {
 	state: AttachmentState;
 	/** The state in the page's words, with the fact it rests on. */
 	words: string;
-	/** The turn the runtime names, when it names one (Codex reports one; Pi does not). */
+	/** The exact run identity projected for the rail, when the broker names one. */
 	turn: string | null;
 	session: string | null;
 	pending: AttachmentPending;
@@ -80,7 +81,11 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 	const status = state.status;
 	if (state.availability !== "available" || status === null) return null;
 	const pending = pendingOf(status);
-	const stop = unsettledStop(state);
+	const receipt = state.interrupt.view;
+	const stop =
+		receipt?.state === "confirmed-interrupted" || (receipt?.runEnded === null && receipt.reason !== "no-run")
+			? receipt.state
+			: unsettledStop(state);
 	const stateWords = liveStateWords(status, state.unreachable, pending, stop);
 	// The authority's own route is where the mode in effect, what bounds the agent and the standing authority are readable; a broker that
 	// does not serve it leaves these from `status`, which says the same things in its older shape.
@@ -97,14 +102,14 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 		protection: view === null ? status.protection : view.protection,
 		state: stateWords.state,
 		words: stateWords.words,
-		turn: status.codex?.activeTurnId == null ? null : short(status.codex.activeTurnId),
+		turn: shortRun(state.interruptTarget ?? status.codex?.activeTurnId ?? null),
 		session: status.session,
 		pending,
 		recorded: null,
 	};
 }
 
-const short = (id: string): string => (id.length <= 12 ? id : `${id.slice(0, 8)}…`);
+const shortRun = (id: string | null): string | null => (id === null || id.length <= 12 ? id : `…${id.slice(-8)}`);
 
 /** The session's own name, without the namespace every alias carries: an approval names the session it belongs to. */
 const sessionName = (alias: string | null): string =>
@@ -149,20 +154,23 @@ function liveStateWords(
 	status: WorkbenchStatus,
 	unreachable: boolean,
 	pending: AttachmentPending,
-	stopState: string | null,
+	stopState: WorkbenchInterrupt["state"] | null,
 ): { state: AttachmentState; words: string } {
 	if (unreachable)
 		return { state: "uncertain", words: "the broker is not answering; this is the last state it reported" };
 	if (status.connection === "disconnected")
 		return { state: "disconnected", words: "the harness is not connected; nothing can be sent or stopped" };
 	if (pending.total > 0) return { state: "waiting", words: `${pending.total} waiting on you` };
-	if (stopState === "accepted" || stopState === "unknown")
+	if (stopState === "confirmed-interrupted")
+		return { state: "interrupted", words: "the targeted run was observed to end interrupted" };
+	if (stopState === "unknown") return { state: "uncertain", words: "the stop had no conclusive reply" };
+	if (stopState === "accepted" || stopState === "pending")
 		return {
-			state: "interrupted",
+			state: "interrupting",
 			words:
 				stopState === "accepted"
 					? "a stop was accepted; the end of the run has not been reported"
-					: "a stop was dispatched and its outcome is unknown",
+					: "a stop was requested; no acknowledgement has been reported",
 		};
 	if (status.run === "active") return { state: "running", words: "a run is active" };
 	if (status.run === "idle") return { state: "idle", words: "no run is open" };
@@ -338,7 +346,7 @@ export function reviewItems(
 				kind: "native",
 				action: `${n.approvalKind} requested by Codex`,
 				target: `${status.attachment} · ${n.nativeMethod}`,
-				scope: `scope: ${n.requestedScope} · one request, one decision`,
+				scope: `scope: ${n.requestedScope === "once" ? "one-time only" : n.requestedScope} · one request, one decision`,
 				consequence:
 					"Codex acts with the authority you give it here, for this request only; refusing leaves the turn as it is",
 				approval: "terminal",

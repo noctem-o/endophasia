@@ -10,7 +10,8 @@ import type { Attachment } from "../model/supervisor.ts";
 const STATE_WORD: Readonly<Record<Attachment["state"], string>> = {
 	running: "running",
 	waiting: "waiting on you",
-	interrupted: "stop sent",
+	interrupting: "stop requested",
+	interrupted: "interrupted",
 	idle: "idle",
 	disconnected: "disconnected",
 	uncertain: "uncertain",

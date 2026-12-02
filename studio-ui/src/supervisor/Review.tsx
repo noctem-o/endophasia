@@ -31,7 +31,7 @@ function whoDecides(item: ReviewItem): string {
 function boundary(item: ReviewItem): string {
 	if (item.approval === "terminal")
 		return item.kind === "native"
-			? "Codex decides this in the attached terminal, by its own protocol. Studio cannot answer it and does not pretend to."
+			? "Codex decides this in the attached terminal, by its own protocol. Studio cannot approve native requests, grant a session approval or widen the policy."
 			: "This policy requires independent terminal approval. Studio shows the request; it cannot approve it. Type the phrase shown in the attached terminal.";
 	if (item.approval === "session-grant")
 		return "This page holds session authority for this operation: releasing it sends at once and is recorded as authorised by the session authority, not by a terminal approval.";

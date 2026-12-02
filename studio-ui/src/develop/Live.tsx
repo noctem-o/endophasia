@@ -50,7 +50,6 @@ import {
 	terminalCommandWords,
 } from "../model/workbench.ts";
 import type {
-	CodexStatusInfo,
 	CodexUsageSummary,
 	MessagePart,
 	OpenMessage,
@@ -847,46 +846,6 @@ const COVERED_HINT: Readonly<Record<(typeof MODES)[number]["id"], string>> = {
  * not, whether session authority is on, what it permits, where and until when. It displays what the broker said. It asks for nothing:
  * the only control here REDUCES what this page may do, and a new grant is a code from the terminal, typed below like any pairing code.
  */
-/** Read-only display of pending native Codex approvals. Never offers an Approve/Allow button in the browser. */
-function CodexNativeApprovals({ codex }: { codex: CodexStatusInfo | undefined }): ReactElement | null {
-	if (codex === undefined || codex.pendingNativeApprovals.length === 0) return null;
-	return (
-		<section
-			className="codex-approval-banner"
-			data-testid="codex-native-approvals"
-			aria-label="Pending native Codex approvals"
-			aria-live="polite"
-		>
-			<div className="codex-approval-head">
-				<span className="chip-ref">Terminal action required</span>
-				<strong>
-					{codex.pendingNativeApprovals.length === 1
-						? "1 native Codex approval waiting on the attached terminal"
-						: `${codex.pendingNativeApprovals.length} native Codex approvals waiting on the attached terminal`}
-				</strong>
-			</div>
-			<ul className="plain codex-approval-list">
-				{codex.pendingNativeApprovals.map((req) => (
-					<li key={req.requestId} className="codex-approval-item" data-testid="codex-native-approval-item">
-						<p className="small">
-							<span className="mono">{req.approvalKind}</span> <span className="dim">({req.nativeMethod})</span>{" "}
-							· scope: <span>one-time only (Endophasia does not allow session or policy broadening)</span>
-						</p>
-						<p className="codex-approval-summary">
-							<code>{req.summary}</code>
-						</p>
-					</li>
-				))}
-			</ul>
-			<p className="dim small">
-				Resolve on the attached terminal (<span className="mono">ALLOW ONCE</span>,{" "}
-				<span className="mono">CANCEL</span>, or decline). This page is read-only and cannot approve native Codex
-				requests.
-			</p>
-		</section>
-	);
-}
-
 function formatTokenCount(n: number | null | undefined): string {
 	return n === null || n === undefined ? "unavailable" : n.toLocaleString("en-US");
 }
@@ -1652,7 +1611,6 @@ export function LiveConversation({
 						request={(attempt) => <AttemptRequest wb={wb} attempt={attempt} onSettled={workspace.refresh} />}
 					/>
 				</div>
-				<CodexNativeApprovals codex={state.status?.codex} />
 				<AuthorityStrip wb={wb} />
 				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} onStage={onStage} />}
 			</section>

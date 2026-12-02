@@ -169,7 +169,7 @@ describe("the broker on the real desk (fake Pi)", () => {
 		await untilStreaming(t.session);
 		const before = t.commands().length;
 		const offers = (await t.status()).offers;
-		expect(offers).toMatchObject({ steer: { offered: true }, queue: { offered: true }, stop: { offered: true } });
+		expect(offers).toMatchObject({ steer: { offered: true }, queue: { offered: true }, stop: { offered: false } });
 		expect(offers.prompt.offered).toBe(false);
 		const proposed = await t.call(
 			"POST",
@@ -383,7 +383,7 @@ describe("the broker on the real desk (fake Pi)", () => {
 		expect(await t.view(id)).toMatchObject({ state: "awaiting-approval" });
 		t.approval.answer("allow");
 		await t.until("accepted", async () => (await t.view(id)).state === "accepted");
-		expect((await t.status()).offers.stop.offered).toBe(true);
+		expect((await t.status()).offers.steer.offered).toBe(true);
 	}, 60_000);
 
 	it("withdraws a waiting approval when the desk finishes, so no request is approved after the consequences", async () => {

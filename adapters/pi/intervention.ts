@@ -447,6 +447,8 @@ export class PiInterventionDeskV0 {
 		return this.session.admission(PI_INTERVENTION_CAPABILITIES_V0[operation]);
 	}
 
+	readonly exactWorkbenchInterrupt = false;
+
 	/**
 	 * Record that a proposal will not be sent, for a reason the gate does not see (the host's own approval window, a withdrawn or
 	 * unanswered approval, a revoked grant). Nothing was sent: the refusal carries no request. A proposal that was already sent keeps its

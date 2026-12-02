@@ -118,7 +118,7 @@ Rules Studio can rely on:
 * `live.state: "waiting-approval"` means a request is pending and the operator's decision is expected somewhere — `authority` says where (§4).
 * `live.state: "interrupted"` is set only when the native terminal state for the interrupted target was **observed**; it is the same fact as `confirmed-interrupted` in §7. A run whose interruption was only accepted is `running` until the runtime settles.
 * `live.state: "uncertain"` means the broker wrote a request and did not see the reply. Never render it as success or as failure.
-* `live.activeTurn.id` is stable for the whole turn and is the value `interrupt/request` must send to be exact. For Pi the id is `null` and `basis` is `broker-run`; the interrupt then targets the broker's observed run, and the request carries no `targetTurnId`.
+* `live.activeTurn.id` is stable for the whole turn and is the value `interrupt/request` must send to be exact. An observed run with no native target can be displayed, but offers no exact interruption.
 * `live` is present for unpaired pages too: it is connectivity and lifecycle state, never content.
 
 ## 4. Session authority
@@ -204,7 +204,7 @@ A request the authority does not cover (an attempt's brief; a message whose text
 
 ## 7. Targeted interruption
 
-`GET interrupt/target` returns exactly `{ schemaVersion: "endo.workbench-interrupt-target.v0", target, targetTurnId }`. `target` is the current workbench identity digest and must agree with the status this page is controlling. `targetTurnId` is the native Codex turn ID or Pi's observed `runStartId`, or null when none is known. Studio disables Stop without an exact observed ID. It never substitutes a target fetched at click time.
+`GET interrupt/target` returns exactly `{ schemaVersion: "endo.workbench-interrupt-target.v0", target, targetTurnId }`. `target` is the current workbench identity digest and must agree with the status this page is controlling. `targetTurnId` is the native Codex turn ID, or null when no native target is available. Studio disables Stop without an exact observed ID. It never substitutes a target fetched at click time.
 
 `POST interrupt/request { targetTurnId, nonce }` requires a non-empty ID of at most 256 characters and a 16–64 character nonce drawn from `[A-Za-z0-9_-]`. It carries the `X-Endo-Target` digest like other browser commands. The broker compares the named run at admission; the runner adapter checks before dispatch. A mismatch cannot select a successor. The same nonce within the bounded receipt window returns the same act under the same pairing. Pending, acknowledged and uncertain stops coalesce while their exact run is still active. No UI code retries a stop POST. `GET interrupt/<requestId>` reads the live receipt under the initiating pairing without dispatching anything.
 
@@ -220,7 +220,7 @@ The interruption receipt uses `endo.workbench-authority.v0` and names `requestId
 
 An invalid shape returns `400 bad-request`, an unauthenticated request `401 grant-required`, a different broker target `409 stale-target`, another active run `409 stale-turn`, and absent interruption authority `409 needs-terminal`. A revoked or changed authority at dispatch does not fall back to an approval question. The Codex POST may wait up to two seconds for the live decision; that wait does not convert an unfinished decision into refusal.
 
-In Codex 0.171.0, `turn/interrupt` addresses `{ threadId, turnId }` and returns an empty object on acknowledgement. Terminal confirmation comes from `turn/completed` with the same thread and turn and status `interrupted`. The receipt also compares the Endophasia instance and session. In Pi, `abort` has no native target ID; Endophasia checks the runner and observed run immediately before writing. This proves the local check, not atomic compare-and-abort in the native process. No installed-provider claim follows from fixtures. Pending native approvals remain separate; an interruption does not approve them.
+In Codex 0.171.0, `turn/interrupt` addresses `{ threadId, turnId }` and returns an empty object on acknowledgement. Terminal confirmation comes from `turn/completed` with the same thread and turn and status `interrupted`. The receipt also compares the Endophasia instance and session. Pi's native `abort` takes no run ID; an extension can start fresh work after settlement while an abort is in transit. Pi therefore exposes no exact target, omits `interrupt` from standing authority and refuses the dedicated POST without a write. The legacy targetless intervention remains a separate terminal-approved request whose warning explicitly says it aborts whichever operation is current when Pi processes it. Studio does not invoke that route for Stop. No installed-provider claim follows from fixtures. Pending native approvals remain separate; an interruption does not approve them.
 
 ## 8. Interruption under Strict
 

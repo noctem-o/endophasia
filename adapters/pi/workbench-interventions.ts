@@ -62,6 +62,7 @@ import type { WorkbenchApproverV0, WorkbenchSessionV0 } from "./workbench.ts";
 
 /** What the broker needs of the intervention desk (PiInterventionDeskV0 satisfies it). */
 export interface WorkbenchDeskV0 {
+	readonly exactWorkbenchInterrupt: boolean;
 	propose(input: {
 		operation: EndoInterventionOperationV0;
 		message?: string;
@@ -418,8 +419,6 @@ export class WorkbenchInterventionsV0 {
 	 * position in the transcript, so a page that names it back is compared with the run that is open now.
 	 */
 	interruptTarget(): string | null {
-		// The session's own name for the run that is going, not a count of them: a page that names it back is compared with the run
-		// that is open now, so the run that replaced it can never be stopped by a request meant for the one before.
 		return this.#h.session.runStartId;
 	}
 

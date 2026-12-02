@@ -56,10 +56,11 @@ Every word below is a fact the broker reported, or the absence of one.
 | :--- | :--- |
 | `running` | `run: "active"` |
 | `waiting on you` | at least one awaiting-approval request, intervention or native approval |
-| `interrupting` | an interruption was **accepted** by the runtime and the end of the run has not been reported yet |
+| `stop requested` | a pending or acknowledged stop without a reported run end |
+| `interrupted` | the exact targeted run was observed to end interrupted |
 | `idle` | `run: "idle"` |
 | `disconnected` | `connection: "disconnected"` |
-| `uncertain` | the broker did not answer, or did not say whether a run is open |
+| `uncertain` | the broker did not answer, the run state was not reported, or a stop has no conclusive reply |
 | `recorded` | a closed event stream; its word states events, newest event time and standing |
 
 A recording is never called "stale". The operator read an earlier "Stale" label on complete, closed evidence as "outdated" and
@@ -115,7 +116,8 @@ a replacement target on click and never retries a lost stop request.
 
 Stop requires both an exact run identity and the holder's `interrupt` operation from `GET authority`. A plain Strict pairing
 doesn't cover it. Codex native approval is independent: the page can request an authorised stop without answering that native
-approval. An empty acknowledgement is never proof that the run stopped.
+approval. The consolidated review card is the only detailed native approval display, so it does not duplicate a banner below
+the conversation. An empty acknowledgement is never proof that the run stopped.
 
 ## 4. Holding a prompt, and releasing it
 

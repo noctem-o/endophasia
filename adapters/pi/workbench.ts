@@ -94,6 +94,7 @@ import type { DevelopLaunchHostV0, DevelopLaunchWorkspaceV0 } from "../../runtim
 import type { EndoExecutionProtectionV0 } from "../../runtime/contracts/execution-protection.ts";
 import type { EndoDigestKeyV0 } from "../../runtime/contracts/keyed-digest.ts";
 import {
+	ENDO_SESSION_AUTHORITY_OPERATIONS_V0,
 	type EndoInteractionModeV0,
 	type EndoProtectionProfileV0,
 	type EndoSessionAuthorityEndReasonV0,
@@ -363,6 +364,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 const reply = (status: number, body: unknown) => ({ status, body });
 const refuse = (status: number, error: string) => reply(status, { error });
+const NO_EXACT_PI_STOP = "Pi cannot interrupt an exact run from Studio. Use the attached terminal.";
 
 export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly launchId = randomBytes(8).toString("hex");
@@ -396,6 +398,8 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	/** Observations being made now, awaited (bounded) on disposal. */
 	readonly #observing = new Set<Promise<void>>();
 	readonly #interventions: WorkbenchInterventionsV0 | null;
+	readonly #exactInterrupt: boolean;
+	readonly #hasAuthorityOperations: boolean;
 	readonly #tasks: EndoWorkspaceRoutesV0 | null;
 	/** The desk's final finish began: no prompt is offered or sent from here on, and one waiting for the terminal is withdrawn. */
 	#closing = false;
@@ -431,13 +435,19 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			closed: () => this.#disposed || this.#ended,
 		});
 		const control = options.control;
+		this.#exactInterrupt = options.interventions?.exactWorkbenchInterrupt === true;
+		const mode = control?.mode ?? "strict";
+		const operations =
+			control?.operations ?? (mode === "strict" ? (["interrupt"] as const) : ENDO_SESSION_AUTHORITY_OPERATIONS_V0);
+		const supported = this.#exactInterrupt ? operations : operations.filter((op) => op !== "interrupt");
+		this.#hasAuthorityOperations = supported.length > 0;
 		this.#authority = new EndoSessionAuthorityV0({
-			mode: control?.mode ?? "strict",
+			mode,
 			...(control?.profile === undefined ? {} : { profile: control.profile }),
 			...(control?.protection === undefined ? {} : { protection: control.protection }),
 			...(control?.lifetimeMs === undefined ? {} : { lifetimeMs: control.lifetimeMs }),
 			...(control?.maxSends === undefined ? {} : { maxSends: control.maxSends }),
-			...(control?.operations === undefined ? {} : { operations: control.operations }),
+			...(this.#hasAuthorityOperations || operations.length === 0 ? { operations: supported } : {}),
 			now: this.#now,
 			// A test's clock is both clocks; otherwise a grant's end is measured on one that cannot be set back.
 			...(options.now === undefined ? {} : { monotonic: options.now }),
@@ -575,6 +585,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			this.#authority.disarm();
 			return { ...issued, authority: null, refused: null };
 		}
+		if (!this.#hasAuthorityOperations) {
+			this.#authority.disarm();
+			return { ...issued, authority: null, refused: NO_EXACT_PI_STOP };
+		}
 		const armed = this.#authority.arm(issued.expiresAtMs);
 		return armed.ok
 			? { ...issued, authority: armed.scope, refused: null }
@@ -688,7 +702,9 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				...Object.fromEntries(
 					(["steer", "queue", "stop"] as const).map((operation) => [
 						operation,
-						this.#interventions?.offer(operation, holder) ?? {
+						(operation === "stop" && this.#interventions !== null && session.runActive && !this.#exactInterrupt
+							? { offered: false, reason: NO_EXACT_PI_STOP }
+							: this.#interventions?.offer(operation, holder)) ?? {
 							offered: false,
 							reason: "Interventions are not configured for this launch.",
 						},
@@ -925,7 +941,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return reply(200, {
 				schemaVersion: ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 				target: this.#target(),
-				targetTurnId: this.#interventions?.interruptTarget() ?? null,
+				targetTurnId: this.#exactInterrupt ? (this.#interventions?.interruptTarget() ?? null) : null,
 			});
 		if (a === "interrupt" && b !== undefined && more.length === 0 && request.method === "GET" && request.query === "")
 			return this.#interruptView(request.grant as string, b);
@@ -962,14 +978,12 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	 * `POST interrupt/request {targetTurnId, nonce}`: stop the exact run the page observed, with no text and no phrase.
 	 *
 	 * Interruption only ever reduces what is happening, so it is not a send: it takes no terminal question when a session authority covers
-	 * `interrupt`, and where no authority covers it the page is told `needs-terminal` and nothing is dispatched — the operator's own STOP
-	 * on the attached terminal (`intervention/propose`) is the only other way in. The request names a RUN, never a position in the
-	 * transcript: a `targetTurnId` that is not the run open now is refused `stale-turn`, so a page that saw a finished run can never stop
-	 * its successor.
+	 * `interrupt`, and only if the desk can abort that run atomically. A mismatched observed run is refused as stale.
 	 */
 	#requestInterrupt(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
 		const input = readEndoWorkbenchInterruptRequestV0(body);
 		if (input === null) return refuse(400, "bad-request");
+		if (!this.#exactInterrupt) return refuse(409, "needs-terminal");
 		const { nonce, targetTurnId } = input;
 		const prior = this.#interrupts.get(nonce);
 		if (prior !== undefined) {

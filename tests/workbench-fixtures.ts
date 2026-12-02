@@ -158,6 +158,7 @@ export const textMessage = (role: string, text: string): RpcEventV0 => ({
  * desk is exercised against a fake Pi in the integration test.
  */
 export class FakeDesk implements WorkbenchDeskV0 {
+	readonly exactWorkbenchInterrupt: boolean;
 	proposals = new Map<string, { proposal: EndoInterventionProposalV0; message: string | null }>();
 	authorizations: EndoInterventionAuthorizationV0[] = [];
 	refusals: { proposalId: string; reason: EndoInterventionRefusalReasonV0; detail: string }[] = [];
@@ -178,8 +179,9 @@ export class FakeDesk implements WorkbenchDeskV0 {
 	/** A scripted answer for the next `apply` (the gate refusing, for example), instead of the held or accepted one. */
 	nextApply: PiInterventionApplyResultV0 | null = null;
 	readonly session: FakeSession;
-	constructor(session: FakeSession) {
+	constructor(session: FakeSession, exactWorkbenchInterrupt = true) {
 		this.session = session;
+		this.exactWorkbenchInterrupt = exactWorkbenchInterrupt;
 	}
 
 	propose(input: {

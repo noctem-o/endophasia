@@ -336,7 +336,7 @@ describe.runIf(hasScript && process.platform === "linux")(
 				async () => (await getJson(`prompt/${prompt.proposalId}`, grant)).state === "accepted",
 			);
 			await until("run active", async () => (await getJson("status")).run === "active");
-			expect((await getJson("status")).offers).toMatchObject({ steer: { offered: true }, stop: { offered: true } });
+			expect((await getJson("status")).offers).toMatchObject({ steer: { offered: true }, stop: { offered: false } });
 			const base = sent().length;
 
 			// The prompt's phrase does not approve a steer: the approval is for the exact operation and digest.
@@ -384,6 +384,7 @@ describe.runIf(hasScript && process.platform === "linux")(
 				proposalId: string;
 			};
 			const stopPhrase = (await pty.waitFor(/Type (APPROVE STOP [0-9a-f]{16}) to send it/))[1]!;
+			expect(pty.output).toContain("Pi aborts whichever operation is current when it processes the request");
 			expect(pty.output).toContain("Pi answers only once it is idle");
 			pty.type(stopPhrase);
 			await until(
@@ -504,7 +505,7 @@ describe.runIf(hasScript && process.platform === "linux")(
 				)
 			).json()) as { proposalId: string };
 			const steerPhrase = (await pty.waitFor(/Type (APPROVE STEER [0-9a-f]{16}) to send exactly this steer/))[1]!;
-			expect((await getJson("status")).offers.stop).toMatchObject({ offered: true });
+			expect((await getJson("status")).offers.stop).toMatchObject({ offered: false });
 			// A second steer is still withheld; only a STOP may take the terminal.
 			expect((await post("intervention/propose", { operation: "queue", message: "later" }, grant)).status).toBe(409);
 

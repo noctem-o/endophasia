@@ -270,7 +270,8 @@ describe.runIf(hasScript && process.platform === "linux")("endo develop under a 
 		const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
 		// The first code of an Everyday launch carries authority, and says exactly what it carries.
 		expect(term.output()).toContain("THIS CODE ALSO GRANTS SESSION AUTHORITY");
-		expect(term.output()).toContain("prompt, steer, queue, interrupt");
+		expect(term.output()).toContain("prompt, steer, queue");
+		expect(term.output()).toContain("Pi cannot interrupt an exact run from Studio");
 		expect(term.output()).toContain("no time limit and no send limit");
 
 		const { post, getJson, until } = client(address);
@@ -283,7 +284,7 @@ describe.runIf(hasScript && process.platform === "linux")("endo develop under a 
 			state: "active",
 			holder: true,
 			basis: "trusted-local-operator",
-			operations: ["prompt", "steer", "queue", "interrupt"],
+			operations: ["prompt", "steer", "queue"],
 			endsAtMs: null,
 			sendsLeft: null,
 		});
@@ -377,7 +378,7 @@ describe.runIf(hasScript && process.platform === "linux")(
 			);
 			const address = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
 			await term.waitFor(
-				/mode STRICT: every prompt, steer, queue and interrupt is approved here \(by its code or its phrase\)\./,
+				/mode STRICT: every prompt, steer and queue is approved here \(by its code or its phrase\)\./,
 			);
 			const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
 			const { post, getJson, until } = client(address);

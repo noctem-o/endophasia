@@ -41,7 +41,7 @@ function bytesUnder(dir: string): string {
 }
 
 describe("Everyday over a real attachment and store (a stand-in boundary: authority only)", () => {
-	it("sends ten prompts and a steer and a stop under one grant, asks the terminal nothing, and the store says how each was authorised", async () => {
+	it("sends prompts and steering under one grant, but refuses exact Stop without a native target", async () => {
 		const install = installFakePi("1.0.0");
 		cleanup.push(() => install.remove());
 		const root = temp("endo-ux2-live-");
@@ -112,7 +112,7 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		const issued = broker.issuePairingCode({ control: true });
 		expect(issued.authority).toMatchObject({
 			workspaceRoot: cwd,
-			operations: ["prompt", "steer", "queue", "interrupt"],
+			operations: ["prompt", "steer", "queue"],
 			basis: "trusted-local-operator",
 			lifetimeMs: null,
 			maxSends: null,
@@ -138,7 +138,7 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 			for (let n = 0; n < 1500 && runsEnded() < i + 1; n++) await sleep(10);
 			expect(runsEnded(), `run ${i}`).toBe(i + 1);
 		}
-		// An open run, then a steer and a stop under the same grant.
+		// An open run can be steered under the same grant, but not stopped via the exact route.
 		let last = await call("POST", "prompt/propose", { message: "Count to forty" }, grant);
 		for (let n = 0; n < 400 && last.status === 409; n++) {
 			await sleep(25);
@@ -152,17 +152,28 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 			{ operation: "steer", message: `${SECRET} go left` },
 			grant,
 		);
-		const { targetTurnId } = (await call("GET", "interrupt/target", null, grant)).body;
-		const stop = await call("POST", "interrupt/request", { targetTurnId, nonce: "live-stop-fixture" }, grant);
-		expect([steer.status, stop.status]).toEqual([202, 202]);
+		const liveRunId = session.runStartId;
+		expect(liveRunId).not.toBeNull();
+		expect((await call("GET", "interrupt/target", null, grant)).body).toMatchObject({ targetTurnId: null });
+		expect((await call("GET", "status", null, grant)).body.offers.stop).toEqual({
+			offered: false,
+			reason: "Pi cannot interrupt an exact run from Studio. Use the attached terminal.",
+		});
+		const stop = await call(
+			"POST",
+			"interrupt/request",
+			{ targetTurnId: liveRunId, nonce: "live-stop-fixture" },
+			grant,
+		);
+		expect(stop).toEqual({ status: 409, body: { error: "needs-terminal" } });
+		expect(steer.status).toBe(202);
 		for (let n = 0; n < 400; n++) {
-			const view = (await call("GET", `interrupt/${stop.body.requestId}`, null, grant)).body;
-			if (view.runEnded === "aborted") break;
+			const view = (await call("GET", `intervention/${steer.body.proposalId}`, null, grant)).body;
+			if (view.state === "accepted") break;
 			await sleep(25);
 		}
-		expect((await call("GET", `interrupt/${stop.body.requestId}`, null, grant)).body).toMatchObject({
-			state: "confirmed-interrupted",
-			targetTurnId,
+		expect((await call("GET", `intervention/${steer.body.proposalId}`, null, grant)).body).toMatchObject({
+			state: "accepted",
 			authorizedBy: "session-grant",
 		});
 		expect(asked).toEqual([]);
@@ -209,13 +220,11 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 				e.payload.authority.confirmation,
 				e.payload.authority.sessionAuthority,
 			]),
-		).toEqual([
-			["allow", "session-authority", grantId],
-			["allow", "session-authority", grantId],
-		]);
+		).toEqual([["allow", "session-authority", grantId]]);
+		expect(of("intervention.request").map((e) => e.payload.operation)).toEqual(["steer"]);
 		const ended = of("workbench.session-control-ended");
 		expect(ended).toHaveLength(1);
-		expect(ended[0].payload).toMatchObject({ grantId, reason: "closing", sends: 13 });
+		expect(ended[0].payload).toMatchObject({ grantId, reason: "closing", sends: 12 });
 		expect(ended[0].source).toBe("policy-conclusion");
 		// Privacy: Endophasia's own files hold no prompt text, no workspace path in a grant record, no token and no pairing code.
 		const stored = bytesUnder(root);

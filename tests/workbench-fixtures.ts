@@ -89,6 +89,7 @@ export class FakeSession implements WorkbenchSessionV0 {
 	fingerprint: EndoHarnessFingerprintRecordV0 | undefined = FAKE_PI_FINGERPRINT;
 	live = true;
 	runActive = false;
+	runId = "endo.event.fake.run-start";
 	records: Recorded[] = [];
 	promptCalls: string[] = [];
 	promptResult: () => Promise<string> = async () => "started";
@@ -100,7 +101,7 @@ export class FakeSession implements WorkbenchSessionV0 {
 			: null;
 	}
 	get runStartId(): string | null {
-		return this.runActive ? "endo.event.fake.run-start" : null;
+		return this.runActive ? this.runId : null;
 	}
 	async prompt(message: string): Promise<string> {
 		this.promptCalls.push(message);

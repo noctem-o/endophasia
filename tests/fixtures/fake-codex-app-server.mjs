@@ -714,6 +714,7 @@ function handleMessage(msg) {
 		}
 		const interruptedId = activeTurnId;
 		send({ id, result: {} });
+		if (scenarios.has("interrupt-ack-only")) return;
 		setTimeout(() => {
 			if (activeTurnId === interruptedId) {
 				activeTurnId = null;

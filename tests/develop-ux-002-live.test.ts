@@ -152,15 +152,17 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 			{ operation: "steer", message: `${SECRET} go left` },
 			grant,
 		);
-		const stop = await call("POST", "intervention/propose", { operation: "stop" }, grant);
+		const { targetTurnId } = (await call("GET", "interrupt/target", null, grant)).body;
+		const stop = await call("POST", "interrupt/request", { targetTurnId, nonce: "live-stop-fixture" }, grant);
 		expect([steer.status, stop.status]).toEqual([202, 202]);
 		for (let n = 0; n < 400; n++) {
-			const view = (await call("GET", `intervention/${stop.body.proposalId}`, null, grant)).body;
-			if (view.state === "accepted") break;
+			const view = (await call("GET", `interrupt/${stop.body.requestId}`, null, grant)).body;
+			if (view.runEnded === "aborted") break;
 			await sleep(25);
 		}
-		expect((await call("GET", `intervention/${stop.body.proposalId}`, null, grant)).body).toMatchObject({
-			state: "accepted",
+		expect((await call("GET", `interrupt/${stop.body.requestId}`, null, grant)).body).toMatchObject({
+			state: "confirmed-interrupted",
+			targetTurnId,
 			authorizedBy: "session-grant",
 		});
 		expect(asked).toEqual([]);

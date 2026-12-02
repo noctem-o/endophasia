@@ -184,6 +184,8 @@ function setup(
 			message === undefined ? { operation, ...extra } : { operation, message, ...extra },
 			grant,
 		);
+	const interrupt = (grant: string, nonce = crypto.randomUUID().toString(), targetTurnId = session.runStartId) =>
+		call("POST", "interrupt/request", { nonce, targetTurnId }, grant);
 	const kinds = () => session.records.map((r) => r.kind);
 	const ended = () =>
 		session.records.filter((r) => r.kind === "workbench.session-control-ended").map((r) => r.payload.reason);
@@ -202,6 +204,7 @@ function setup(
 		held,
 		prompt,
 		intervene,
+		interrupt,
 		kinds,
 		ended,
 	};
@@ -757,10 +760,10 @@ describe("6. Replay and duplicates", () => {
 		expect([first.status, replay.status]).toEqual([202, 200]);
 		expect(replay.body.proposalId).toBe(first.body.proposalId);
 		expect(w.desk.applyCalls).toHaveLength(1);
-		const stop = await w.intervene(grant, "stop");
-		const stopAgain = await w.intervene(grant, "stop");
-		expect([stop.status, stopAgain.status]).toEqual([202, 200]);
-		expect(stopAgain.body.proposalId).toBe(stop.body.proposalId);
+		const stop = await w.interrupt(grant);
+		const stopAgain = await w.interrupt(grant);
+		expect([stop.status, stopAgain.status]).toEqual([202, 202]);
+		expect(stopAgain.body.requestId).toBe(stop.body.requestId);
 		expect(w.desk.applyCalls).toHaveLength(2);
 		expect((await w.held(grant)).sendsLeft).toBeNull();
 	});
@@ -769,31 +772,33 @@ describe("6. Replay and duplicates", () => {
 		const w = setup();
 		const grant = await w.pair(true);
 		w.session.runActive = true;
-		const first = await w.intervene(grant, "stop");
+		const target = w.session.runStartId;
+		const first = await w.interrupt(grant);
 		const nonce = "second-click-0123456789";
-		const duplicate = await w.intervene(grant, "stop", undefined, { nonce });
-		expect(duplicate.body.proposalId).toBe(first.body.proposalId);
-		w.desk.release(first.body.proposalId);
-		await settle(5);
+		const duplicate = await w.interrupt(grant, nonce, target);
+		expect(duplicate.body.requestId).toBe(first.body.requestId);
+		w.desk.release(first.body.requestId);
+		await Promise.resolve();
 		// The run ended; another is open. The old request, sent again, is still the old request.
 		w.session.live_({ type: "agent_settled", record: {} });
+		w.session.runId = "endo.event.fake.successor";
 		w.session.live_({ type: "agent_start", record: {} });
-		const replay = await w.intervene(grant, "stop", undefined, { nonce });
-		expect([replay.status, replay.body.proposalId]).toEqual([200, first.body.proposalId]);
+		const replay = await w.interrupt(grant, nonce, target);
+		expect([replay.status, replay.body.requestId]).toEqual([200, first.body.requestId]);
+		expect((await w.interrupt(grant, nonce)).body).toEqual({ error: "stale-turn" });
 		expect(w.desk.applyCalls).toHaveLength(1);
 	});
 
-	it("a duplicate STOP from a page that paired again can be replayed by that page", async () => {
+	it("a page that paired again cannot reuse or read an earlier pairing's interruption", async () => {
 		const w = setup();
 		const first = await w.pair(true);
 		w.session.runActive = true;
-		const stop = await w.intervene(first, "stop");
-		const second = await w.pair(false);
 		const nonce = "after-repairing-0123456";
-		const duplicate = await w.intervene(second, "stop", undefined, { nonce });
-		const replay = await w.intervene(second, "stop", undefined, { nonce });
-		expect([duplicate.status, replay.status]).toEqual([200, 200]);
-		expect(replay.body.proposalId).toBe(stop.body.proposalId);
+		const stop = await w.interrupt(first, nonce);
+		const second = await w.pair(true);
+		expect((await w.interrupt(second, nonce)).status).toBe(409);
+		expect((await w.interrupt(second)).status).toBe(409);
+		expect((await w.call("GET", `interrupt/${stop.body.requestId}`, null, second)).status).toBe(404);
 		expect(w.desk.applyCalls).toHaveLength(1);
 	});
 
@@ -939,17 +944,17 @@ describe("8. Concurrency and STOP", () => {
 		w.session.runActive = true;
 		const steer = await w.intervene(grant, "steer", "left");
 		expect(steer.body.state).toBe("sent");
-		const stop = await w.intervene(grant, "stop");
+		const stop = await w.interrupt(grant);
 		expect(stop.status).toBe(202);
-		expect(stop.body).toMatchObject({ state: "sent", authorizedBy: "session-grant" });
-		expect(w.desk.applyCalls).toEqual([steer.body.proposalId, stop.body.proposalId]);
+		expect(stop.body).toMatchObject({ state: "pending", authorizedBy: "session-grant" });
+		expect(w.desk.applyCalls).toEqual([steer.body.proposalId, stop.body.requestId]);
 		expect(w.terminal.asked).toEqual([]);
 		// Steer and queue are withheld while the stop is pending, as before.
 		expect((await w.intervene(grant, "queue", "later")).status).toBe(409);
-		w.desk.release(stop.body.proposalId);
+		w.desk.release(stop.body.requestId);
 		w.desk.release(steer.body.proposalId);
-		await settle(5);
-		expect((await w.call("GET", `intervention/${stop.body.proposalId}`, null, grant)).body.state).toBe("accepted");
+		await Promise.resolve();
+		expect((await w.call("GET", `interrupt/${stop.body.requestId}`, null, grant)).body.state).toBe("accepted");
 	});
 
 	it("a STOP under the grant does not wait behind a steer that is waiting for the terminal: it supersedes it and is sent", async () => {
@@ -958,12 +963,12 @@ describe("8. Concurrency and STOP", () => {
 		w.session.runActive = true;
 		const steer = await w.intervene(grant, "steer", "left");
 		const question = await w.terminal.waitFor(1);
-		const stop = await w.intervene(grant, "stop");
+		const stop = await w.interrupt(grant);
 		expect(stop.status).toBe(202);
 		// The steer's phrase, typed in the same instant, is discarded: a superseded request is never sent.
 		w.terminal.type(question.phrase);
 		await settle(20);
-		expect(w.desk.applyCalls).toEqual([stop.body.proposalId]);
+		expect(w.desk.applyCalls).toEqual([stop.body.requestId]);
 		expect(w.terminal.asked).toHaveLength(1);
 		expect((await w.call("GET", `intervention/${steer.body.proposalId}`, null, grant)).body).toMatchObject({
 			state: "refused",
@@ -986,9 +991,9 @@ describe("8. Concurrency and STOP", () => {
 		expect(offers.stop.offered).toBe(true);
 		// A page WITHOUT the grant's standing is still told to wait, as on main.
 		expect((await w.status()).offers.stop.offered).toBe(false);
-		const stop = await w.intervene(grant, "stop");
+		const stop = await w.interrupt(grant);
 		expect(stop.status).toBe(202);
-		expect(w.desk.applyCalls).toEqual([stop.body.proposalId]);
+		expect(w.desk.applyCalls).toEqual([stop.body.requestId]);
 		expect(w.terminal.asked).toHaveLength(1);
 	});
 
@@ -1001,13 +1006,13 @@ describe("8. Concurrency and STOP", () => {
 			w.intervene(grant, "steer", "one"),
 			w.intervene(grant, "queue", "two"),
 			w.intervene(grant, "steer", "three"),
-			w.intervene(grant, "stop"),
+			w.interrupt(grant),
 			w.intervene(grant, "steer", "four"),
 		]);
 		await settle(10);
 		// The stop is pending when the last steer arrives, so that one is refused before anything is recorded.
 		expect(replies.map((r) => r.status)).toEqual([202, 202, 202, 202, 409]);
-		expect(w.desk.applyCalls).toEqual(replies.slice(0, 4).map((r) => r.body.proposalId));
+		expect(w.desk.applyCalls).toEqual(replies.slice(0, 4).map((r) => r.body.proposalId ?? r.body.requestId));
 		expect(w.terminal.asked).toEqual([]);
 	});
 
@@ -1254,8 +1259,9 @@ describe("10. Protection is reported, never implied; a required profile fails cl
 			await w.intervene(grant, "steer", "ok");
 			expect(w.desk.applyCalls).toHaveLength(1);
 			lose(w.boundary!);
-			const stop = await w.intervene(grant, "stop");
-			expect(stop.body.state).toBe("awaiting-approval");
+			const stop = await w.interrupt(grant);
+			expect(stop).toMatchObject({ status: 409, body: { error: "needs-terminal" } });
+			expect(w.terminal.asked).toHaveLength(0);
 			expect(w.desk.applyCalls).toHaveLength(1);
 			expect(w.ended()).toEqual(["protection-lost"]);
 			expect((await w.status(grant)).mode.effective).toBe("strict");
@@ -1397,7 +1403,7 @@ describe("12. Evidence and privacy", () => {
 		w.session.runActive = true;
 		w.desk.hold = false;
 		await w.intervene(grant, "steer", `steer ${SECRET}`);
-		await w.intervene(grant, "stop");
+		await w.interrupt(grant);
 		await settle(5);
 		w.broker.revokeSessionControl();
 		const everything = JSON.stringify([w.session.records, w.desk.authorizations, w.desk.refusals]);

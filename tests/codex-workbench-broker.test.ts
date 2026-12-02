@@ -409,7 +409,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			grant,
 			body: {},
 		});
-		expect(idle.status).toBe(200);
+		expect(idle).toMatchObject({ status: 400, body: { error: "bad-request" } });
 		const first = await broker.handle({
 			method: "POST",
 			route: ["interrupt", "request"],
@@ -431,7 +431,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			route: ["interrupt", "request"],
 			query: "",
 			grant,
-			body: { targetTurnId: "019a0000-0000-7000-8000-0000000000ff" },
+			body: { targetTurnId: "019a0000-0000-7000-8000-0000000000ff", nonce: "nonce_interrupt_stale" },
 		});
 		expect(stale.status).toBe(409);
 		// Acceptance is not confirmation; the page reads the same act, live, until the runtime reports that turn's end.
@@ -465,7 +465,15 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		).grant;
 		// Nothing is running: the honest answer, before any authority is consulted.
 		expect(
-			(await broker.handle({ method: "POST", route: ["interrupt", "request"], query: "", grant, body: {} })).body,
+			(
+				await broker.handle({
+					method: "POST",
+					route: ["interrupt", "request"],
+					query: "",
+					grant,
+					body: { targetTurnId: "ended-turn", nonce: "nonce_interrupt_idle" },
+				})
+			).body,
 		).toMatchObject({ state: "unknown", reason: "no-run" });
 
 		const prompt = await broker.handle({
@@ -482,17 +490,123 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined });
 			return readWorkbenchStatus(st.body)?.run === "active";
 		});
+		const targetTurnId = broker.controller.status().activeTurnId;
 		const stop = await broker.handle({
 			method: "POST",
 			route: ["interrupt", "request"],
 			query: "",
 			grant,
-			body: {},
+			body: { targetTurnId, nonce: "nonce_interrupt_strict" },
 		});
 		expect(stop.status, JSON.stringify(stop.body)).toBe(200);
 		expect(stop.body).toMatchObject({ state: "accepted", authorizedBy: "session-grant" });
 		// The interruption asked nobody; the prompt had, and the count says so.
 		expect(asked).toBe(1);
+	});
+
+	it("shares one Codex interrupt receipt through concurrent requests, acknowledgement and normal native completion", async () => {
+		const nativeSeen = Promise.withResolvers<void>();
+		const nativeAnswer = Promise.withResolvers<null>();
+		const { broker, adapter } = await createCodexBroker({
+			scenario: "native-approval-cmd,interrupt-ack-only",
+			control: { mode: "everyday" },
+			onNativeApprovalRequest: () => {
+				nativeSeen.resolve();
+				return nativeAnswer.promise;
+			},
+		});
+		const call = (method: "GET" | "POST", path: string, grant: string | null, body: unknown = null) =>
+			broker.handle({ method, route: path.split("/"), query: "", grant, body });
+		const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
+		const { grant } = paired.body as { grant: string };
+		await call("POST", "prompt/propose", grant, { message: "Wait for native approval." });
+		await nativeSeen.promise;
+		const turn = (await call("GET", "interrupt/target", grant)).body as { targetTurnId: string };
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const dispatch = adapter.dispatch.bind(adapter);
+		const dispatched = vi.spyOn(adapter, "dispatch").mockImplementation(async (...args) => {
+			if (args[0].kind === "stop") {
+				entered.resolve();
+				await release.promise;
+			}
+			return dispatch(...args);
+		});
+		const stop = (nonce: string) =>
+			call("POST", "interrupt/request", grant, { targetTurnId: turn.targetTurnId, nonce });
+		const first = stop("codex-stop-click-1");
+		await entered.promise;
+		try {
+			const duplicate = await stop("codex-stop-click-1");
+			const concurrent = await stop("codex-stop-click-2");
+			expect(duplicate).toMatchObject({ status: 202, body: { state: "pending", targetTurnId: turn.targetTurnId } });
+			expect(concurrent.body).toEqual(duplicate.body);
+			expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toHaveLength(1);
+		} finally {
+			release.resolve();
+		}
+		const ack = await first;
+		expect(ack.body).toMatchObject({ state: "accepted", runEnded: null });
+		expect(adapter.snapshot().pendingNativeApprovalCount).toBe(1);
+		const ended = Promise.withResolvers<void>();
+		const unsubscribe = adapter.subscribeObservations((obs) => {
+			if (
+				obs.nativeIds.turnId === turn.targetTurnId &&
+				obs.body.kind === "lifecycle" &&
+				obs.body.event === "turn-completed"
+			)
+				ended.resolve();
+		});
+		try {
+			nativeAnswer.resolve(null);
+			await ended.promise;
+			expect((await stop("codex-stop-click-1")).body).toMatchObject({ state: "accepted", runEnded: "completed" });
+			const id = (ack.body as { requestId: string }).requestId;
+			expect((await call("GET", `interrupt/${id}`, grant)).body).toMatchObject({
+				state: "accepted",
+				runEnded: "completed",
+			});
+		} finally {
+			unsubscribe();
+		}
+	});
+
+	it("revalidates Codex authority after approval but before dispatch, without falling back to the terminal", async () => {
+		const opened = Promise.withResolvers<string>();
+		const { broker, adapter } = await createCodexBroker({ scenario: "slow-turn", control: { mode: "everyday" } });
+		const unsubscribe = adapter.subscribeObservations((obs) => {
+			if (obs.body.kind === "lifecycle" && obs.body.event === "turn-started" && obs.nativeIds.turnId !== null) {
+				opened.resolve(obs.nativeIds.turnId);
+			}
+		});
+		try {
+			const call = (method: "GET" | "POST", route: string[], grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route, query: "", grant, body });
+			const { grant } = (
+				await call("POST", ["pair"], null, { code: broker.issuePairingCode({ control: true }).code })
+			).body as { grant: string };
+			await call("POST", ["prompt", "propose"], grant, { message: "Open an active turn." });
+			const targetTurnId = await opened.promise;
+			const check = adapter.admitOperation.bind(adapter);
+			vi.spyOn(adapter, "admitOperation").mockImplementationOnce((...args) => {
+				const result = check(...args);
+				queueMicrotask(() => broker.revokeSessionControl());
+				return result;
+			});
+			const dispatched = vi.spyOn(adapter, "dispatch");
+			const answer = await call("POST", ["interrupt", "request"], grant, {
+				targetTurnId,
+				nonce: "codex-revoked-click",
+			});
+			expect(answer.body).toMatchObject({
+				state: "refused",
+				reason: "not-authorized",
+				authorizedBy: "session-grant",
+			});
+			expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toEqual([]);
+		} finally {
+			unsubscribe();
+		}
 	});
 
 	it("enforces terminal approval, nonce idempotency, streaming partial->completed transcript without duplication, and zero private text in canonical store", async () => {

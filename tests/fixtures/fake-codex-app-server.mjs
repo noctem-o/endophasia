@@ -771,7 +771,11 @@ function runApprovalTurn(turnId) {
 			method: "turn/completed",
 			params: {
 				threadId,
-				turn: { id: turnId, items: [], itemsView: "complete", status: "completed", error: null },
+			turn: {
+				id: turnId, items: [], itemsView: "complete",
+				status: scenarios.has("interrupt-before-dispatch") ? "interrupted" : "completed",
+				error: null,
+			},
 			},
 		});
 		if (scenarios.has("replace-turn-after-approval")) {

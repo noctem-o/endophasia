@@ -245,14 +245,16 @@ const RETENTION_VALUE = /^[A-Za-z0-9_-]{43}$/;
 function retentionOf(request: IncomingMessage): string | null {
 	const raw = request.headers.cookie;
 	if (typeof raw !== "string" || raw.length > 4096) return null;
+	let retained: string | null = null;
 	for (const part of raw.split(";")) {
 		const at = part.indexOf("=");
 		if (at === -1) continue;
 		if (part.slice(0, at).trim() !== RETENTION_COOKIE) continue;
 		const value = part.slice(at + 1).trim();
-		return RETENTION_VALUE.test(value) ? value : null;
+		if (retained !== null || !RETENTION_VALUE.test(value)) return null;
+		retained = value;
 	}
-	return null;
+	return retained;
 }
 
 function rawHeaderCount(request: IncomingMessage, name: string): number {

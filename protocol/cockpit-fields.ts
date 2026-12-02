@@ -74,6 +74,7 @@ export const ENDO_COCKPIT_FIELD_SPECS_V0: Readonly<Record<string, readonly EndoC
 	"lifecycle.stop-requested": [["runOpen", "runOpen", "derived", "boolean"]],
 	"lifecycle.stop-accepted": [["runOpen", "runOpen", "derived", "boolean"]],
 	"lifecycle.stop-refused": [["runOpen", "runOpen", "derived", "boolean"]],
+	"lifecycle.stop-unknown": [["runOpen", "runOpen", "derived", "boolean"]],
 	"lifecycle.interrupted": [
 		["cause", "cause", "derived", "string"],
 		instance,
@@ -104,7 +105,7 @@ export const ENDO_COCKPIT_FIELD_SPECS_V0: Readonly<Record<string, readonly EndoC
 	],
 	"agent.run-started": [runtimeEvent],
 	"agent.run-ended": [runtimeEvent, ["willRetry", "willRetry", "reported", "boolean"]],
-	"agent.settled": [runtimeEvent],
+	"agent.settled": [runtimeEvent, ["aborted", "aborted", "reported", "boolean"]],
 	"agent.turn-started": [runtimeEvent],
 	"agent.turn-finished": [runtimeEvent, stopReason, ["toolResultCount", "toolResultCount", "reported", "number"]],
 	"message.completed": [runtimeEvent, ["role", "role", "reported", "string"], stopReason],

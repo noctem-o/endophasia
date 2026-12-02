@@ -68,6 +68,8 @@ const VALUE_FLAGS = new Set([
 	"--mode",
 	"--protection",
 	"--confirm",
+	"--authority-lifetime",
+	"--authority-max-sends",
 ]);
 const SWITCHES = new Set(["--force", "--authorize-live-study", "--control", "--workbench"]);
 
@@ -334,12 +336,18 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	const modeFlag = parsed.flags.get("--mode");
 	const profileFlag = parsed.flags.get("--protection");
 	const confirmFlag = parsed.flags.get("--confirm");
+	const workbenchCli = await import("./workbench.ts");
+	const budget = workbenchCli.workbenchAuthorityBudgetV0(parsed.flags);
 	if (
-		(modeFlag !== undefined || profileFlag !== undefined || confirmFlag !== undefined) &&
+		(modeFlag !== undefined ||
+			profileFlag !== undefined ||
+			confirmFlag !== undefined ||
+			budget.lifetimeMs !== undefined ||
+			budget.maxSends !== undefined) &&
 		!parsed.switches.has("--workbench")
 	)
 		throw new TypeError(
-			"--mode, --protection and --confirm belong to the workbench: use them with --control --workbench",
+			"--mode, --protection, --confirm and authority budgets belong to the workbench: use them with --control --workbench",
 		);
 	if (
 		modeFlag !== undefined &&
@@ -360,24 +368,21 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	) as EndoInteractionModeV0;
 	const profile = (modeFlag === "protected" ? "restricted" : (profileFlag ?? "none")) as EndoProtectionProfileV0;
 	let protection = hostExecutionProtectionV0();
-	if (parsed.switches.has("--workbench")) (await import("./workbench.ts")).requireWorkbenchTerminalV0();
-	// A profile is a promise about the AGENT. Where it cannot be kept, nothing is started: running with a weaker profile would hand an
-	// unrestricted agent to an operator who asked for a restricted one. Authority is a different matter (Everyday needs no boundary).
-	if (profile !== "none") {
-		const seen = endoObserveProtectionV0(protection);
-		const need = profile === "restricted" ? "restricted" : "workspace";
-		if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need))
-			throw new TypeError(
-				`--protection ${profile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
-			);
-	}
+	if (parsed.switches.has("--workbench")) workbenchCli.requireWorkbenchTerminalV0();
 	// LIVE-PROCESS-CONTAINMENT-001: Pi, and whatever it starts, runs in a scope of its own where the host can give one.
 	const selected = options(parsed);
 	const isolated =
-		mode === "everyday" && project === undefined && !parsed.flags.has("--prompt")
+		profile !== "restricted" && mode === "everyday" && project === undefined && !parsed.flags.has("--prompt")
 			? prepareEverydayPiV0(selected)
 			: null;
 	try {
+		if (profile !== "none" && isolated === null) {
+			const seen = endoObserveProtectionV0(protection);
+			if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, profile))
+				throw new TypeError(
+					`--protection ${profile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
+				);
+		}
 		const live = isolated === null ? await liveContainmentV0() : null;
 		for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
 		const pi = new PiAttachmentV0({
@@ -403,21 +408,28 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 			if (failed !== null) await reportCleanup({ processCleanup: () => failed });
 			throw error;
 		}
-		if (isolated !== null) protection = isolated.protection(() => session.piSessionId);
-		// An isolated launch establishes its own boundary: the profile it was asked for is observed there, after the fact, and reported.
-		if (isolated !== null && profile !== "none") {
-			const seen = endoObserveProtectionV0(protection);
-			const need = profile === "restricted" ? "restricted" : "workspace";
-			if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need))
-				throw new TypeError(
-					`--protection ${profile} was not observed as enforced in this launch, so it was closed. ${seen.limitations.join(" ")}`,
-				);
+		if (isolated !== null) {
+			try {
+				protection = isolated.protection(() => session.piSessionId);
+				if (profile === "workspace") {
+					const seen = endoObserveProtectionV0(protection);
+					if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, "workspace"))
+						throw new TypeError(
+							`--protection workspace was not observed as enforced in this launch, so it was closed. ${seen.limitations.join(" ")}`,
+						);
+				}
+			} catch (error) {
+				await session.close();
+				await reportCleanup(session);
+				throw error;
+			}
 		}
 		if (parsed.switches.has("--control"))
 			return await attachWithControl(parsed, identified.change, checked.state, session, {
 				mode,
 				profile,
 				protection,
+				...budget,
 				...(isolated === null ? {} : { isolatedWorkspace: isolated.root }),
 				...(confirmFlag === undefined ? {} : { confirm: confirmFlag as "phrase" | "short" }),
 			});
@@ -462,6 +474,8 @@ async function attachWithControl(
 		protection: ReturnType<typeof hostExecutionProtectionV0>;
 		isolatedWorkspace?: string;
 		confirm?: "phrase" | "short";
+		lifetimeMs?: number;
+		maxSends?: number;
 	},
 ): Promise<void> {
 	const key = session.owner.digestKey();
@@ -480,6 +494,8 @@ async function attachWithControl(
 				mode: control.mode,
 				...(control.profile === "none" ? {} : { profile: control.profile }),
 				protection: control.protection,
+				...(control.lifetimeMs === undefined ? {} : { lifetimeMs: control.lifetimeMs }),
+				...(control.maxSends === undefined ? {} : { maxSends: control.maxSends }),
 				...(control.confirm === undefined ? {} : { confirm: control.confirm }),
 			});
 		process.stderr.write(`serving control at ${server.path} (endo steer … ${parsed.root})\n`);

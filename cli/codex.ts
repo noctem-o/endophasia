@@ -35,7 +35,7 @@ import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../st
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
-import { budgetWords, protectionWords, requireWorkbenchTerminalV0 } from "./workbench.ts";
+import { budgetWords, protectionWords, requireWorkbenchTerminalV0, workbenchAuthorityBudgetV0 } from "./workbench.ts";
 
 const VALUE_FLAGS = new Set([
 	"--attachment",
@@ -47,6 +47,9 @@ const VALUE_FLAGS = new Set([
 	"--project",
 	"--confirm",
 	"--mode",
+	"--protection",
+	"--authority-lifetime",
+	"--authority-max-sends",
 ]);
 const BOOL_FLAGS = new Set(["--ephemeral", "--workbench"]);
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
@@ -157,11 +160,17 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const confirmFlag = flags.get("--confirm");
 	const modeFlag = flags.get("--mode");
 	const profileFlag = flags.get("--protection");
+	const budget = workbenchAuthorityBudgetV0(flags);
 	if (
 		!workbench &&
-		(projectId !== undefined || confirmFlag !== undefined || modeFlag !== undefined || profileFlag !== undefined)
+		(projectId !== undefined ||
+			confirmFlag !== undefined ||
+			modeFlag !== undefined ||
+			profileFlag !== undefined ||
+			budget.lifetimeMs !== undefined ||
+			budget.maxSends !== undefined)
 	) {
-		throw new TypeError("--project, --confirm, --mode and --protection require --workbench");
+		throw new TypeError("--project, --confirm, --mode, --protection and authority budgets require --workbench");
 	}
 	// The interaction mode decides who authorises a send; the protection profile decides what bounds the agent. They are independent
 	// (docs/designs/develop-everyday-first-001.md §4.1), and `protected` remains a name for everyday-under-restricted.
@@ -181,16 +190,6 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const protectionProfile = modeFlag === "protected" ? "restricted" : (profileFlag ?? "none");
 	if (confirmFlag !== undefined && confirmFlag !== "phrase" && confirmFlag !== "short") {
 		throw new TypeError("--confirm is phrase or short");
-	}
-	const lifetimeFlag = flags.get("--authority-lifetime");
-	const maxSendsFlag = flags.get("--authority-max-sends");
-	const lifetimeMs = lifetimeFlag === undefined ? undefined : Number(lifetimeFlag) * 60_000;
-	if (lifetimeMs !== undefined && (!Number.isSafeInteger(lifetimeMs) || lifetimeMs < 60_000)) {
-		throw new TypeError("--authority-lifetime is a whole number of minutes");
-	}
-	const maxSends = maxSendsFlag === undefined ? undefined : Number(maxSendsFlag);
-	if (maxSends !== undefined && (!Number.isSafeInteger(maxSends) || maxSends < 1)) {
-		throw new TypeError("--authority-max-sends is a positive whole number");
 	}
 	// A protection profile is a promise about the agent: where it is not observed as enforced, nothing starts at all.
 	if (protectionProfile !== "none") {
@@ -238,8 +237,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 			confirm: (confirmFlag as "phrase" | "short" | undefined) ?? "phrase",
 			mode: interactionMode as "everyday" | "strict",
 			profile: protectionProfile as "none" | "workspace" | "restricted",
-			...(lifetimeMs === undefined ? {} : { lifetimeMs }),
-			...(maxSends === undefined ? {} : { maxSends }),
+			...budget,
 		});
 	}
 	return withCodexWriter(args, (writer) => runCodexTerminalSession(args, writer));
@@ -570,6 +568,14 @@ async function runCodexWorkbenchWithWriter(
 	let broker: InstanceType<typeof CodexWorkbenchBrokerV0> | null = null;
 	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>> | null = null;
 	let stopSub: (() => void) | null = null;
+	const revokeControl = () => {
+		if (broker === null) return;
+		const had = broker.revokeSessionControl();
+		broker.revokePairing();
+		write(
+			`workbench: ${had ? "session authority ended" : "no session authority was in effect"}; the page is no longer paired. Type \x60pair\x60 for a new code.\n`,
+		);
+	};
 
 	try {
 		const enqueuePrompt = <T>(fn: () => Promise<T>, preemptRepl: boolean, preemptNative = false): Promise<T> => {
@@ -615,6 +621,7 @@ async function runCodexWorkbenchWithWriter(
 								signal: AbortSignal.any([combinedSignal, localAbort.signal]),
 							})
 						).trim();
+						if (answer === "revoke") revokeControl();
 						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
 						return {
 							kind: "decided" as const,
@@ -712,6 +719,10 @@ async function runCodexWorkbenchWithWriter(
 						);
 						try {
 							const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
+							if (answer === "revoke") {
+								revokeControl();
+								return { approved: false, reason: "not-authorized" };
+							}
 							if (answer === ctx.prompt.requiredPhrase) {
 								return { approved: true, mechanism: "terminal-phrase" };
 							}
@@ -834,12 +845,7 @@ async function runCodexWorkbenchWithWriter(
 				continue;
 			}
 			if (line === "revoke") {
-				// `revoke` ends the session authority AND unpairs the page: the page is told, and a new code is needed.
-				const had = broker.revokeSessionControl();
-				broker.revokePairing();
-				write(
-					`workbench: ${had ? "session authority ended" : "no session authority was in effect"}; the page is no longer paired. Type \`pair\` for a new code.\n`,
-				);
+				revokeControl();
 				continue;
 			}
 			if (line === "status") {

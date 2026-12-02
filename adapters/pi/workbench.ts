@@ -104,6 +104,8 @@ import {
 	type EndoSessionAuthorityViewV0,
 	endoLegacySessionControlV0,
 	endoSameSecretV0,
+	endoSessionAuthorityEndedPayloadV0,
+	endoSessionAuthorityGrantedPayloadV0,
 } from "../../runtime/contracts/session-authority.ts";
 import { EndoPairingV0 } from "../../runtime/contracts/workbench-pairing.ts";
 import {
@@ -398,8 +400,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	/** Observations being made now, awaited (bounded) on disposal. */
 	readonly #observing = new Set<Promise<void>>();
 	readonly #interventions: WorkbenchInterventionsV0 | null;
-	readonly #exactInterrupt: boolean;
-	readonly #hasAuthorityOperations: boolean;
 	readonly #tasks: EndoWorkspaceRoutesV0 | null;
 	/** The desk's final finish began: no prompt is offered or sent from here on, and one waiting for the terminal is withdrawn. */
 	#closing = false;
@@ -435,19 +435,17 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			closed: () => this.#disposed || this.#ended,
 		});
 		const control = options.control;
-		this.#exactInterrupt = options.interventions?.exactWorkbenchInterrupt === true;
 		const mode = control?.mode ?? "strict";
 		const operations =
 			control?.operations ?? (mode === "strict" ? (["interrupt"] as const) : ENDO_SESSION_AUTHORITY_OPERATIONS_V0);
-		const supported = this.#exactInterrupt ? operations : operations.filter((op) => op !== "interrupt");
-		this.#hasAuthorityOperations = supported.length > 0;
 		this.#authority = new EndoSessionAuthorityV0({
 			mode,
 			...(control?.profile === undefined ? {} : { profile: control.profile }),
 			...(control?.protection === undefined ? {} : { protection: control.protection }),
 			...(control?.lifetimeMs === undefined ? {} : { lifetimeMs: control.lifetimeMs }),
 			...(control?.maxSends === undefined ? {} : { maxSends: control.maxSends }),
-			...(this.#hasAuthorityOperations || operations.length === 0 ? { operations: supported } : {}),
+			operations,
+			operationAvailable: (op) => op !== "interrupt" || this.#exactInterrupt,
 			now: this.#now,
 			// A test's clock is both clocks; otherwise a grant's end is measured on one that cannot be set back.
 			...(options.now === undefined ? {} : { monotonic: options.now }),
@@ -463,7 +461,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				};
 			},
 			onGranted: (authority) => {
-				if (!this.#recordAuthority(authority)) return false;
+				options.session.recordWorkbench(
+					"workbench.session-control-granted",
+					endoSessionAuthorityGrantedPayloadV0(authority, this.#o.key),
+				);
 				// The terminal is told after the record exists; what it does with the news cannot undo the authority.
 				queueMicrotask(() => {
 					try {
@@ -476,17 +477,15 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			},
 			onEnded: (authority, reason, sends) => {
 				try {
-					options.onSessionControl?.({ type: "ended", authority, reason, sends });
-				} catch {
-					// as above
+					options.session.recordWorkbench(
+						"workbench.session-control-ended",
+						endoSessionAuthorityEndedPayloadV0(authority, reason, sends, this.#now()),
+					);
+				} finally {
+					try {
+						options.onSessionControl?.({ type: "ended", authority, reason, sends });
+					} catch {}
 				}
-				options.session.recordWorkbench("workbench.session-control-ended", {
-					schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
-					grantId: authority.authorityId,
-					reason,
-					sends,
-					endedAt: new Date(this.#now()).toISOString(),
-				});
 			},
 		});
 		this.#interventions =
@@ -585,10 +584,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			this.#authority.disarm();
 			return { ...issued, authority: null, refused: null };
 		}
-		if (!this.#hasAuthorityOperations) {
-			this.#authority.disarm();
-			return { ...issued, authority: null, refused: NO_EXACT_PI_STOP };
-		}
 		const armed = this.#authority.arm(issued.expiresAtMs);
 		return armed.ok
 			? { ...issued, authority: armed.scope, refused: null }
@@ -600,43 +595,16 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		return this.#authority.revoke("revoked-on-terminal");
 	}
 
+	get #exactInterrupt(): boolean {
+		return this.#o.interventions?.exactWorkbenchInterrupt === true;
+	}
+
 	/** For the terminal: the mode in effect, the execution boundary as observed now, and the authority (no token). */
 	sessionControl(): EndoSessionAuthorityViewV0 & {
 		current: (EndoSessionAuthorityGrantV0 & { sendsLeft: number | null }) | null;
 	} {
 		if (!this.#o.session.live) this.endSession();
 		return { ...this.#authority.view(null, { terminal: true }), current: this.#authority.current() };
-	}
-
-	/** Record an authority before it exists: one that cannot be recorded is not issued. */
-	#recordAuthority(authority: EndoSessionAuthorityGrantV0): boolean {
-		try {
-			this.#o.session.recordWorkbench("workbench.session-control-granted", {
-				schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
-				grantId: authority.authorityId,
-				session: authority.session,
-				attachment: authority.attachment,
-				launchId: authority.launchId,
-				runner: authority.runner,
-				mode: authority.mode,
-				basis: authority.basis,
-				operations: [...authority.operations],
-				// A path is the operator's own; the record carries its keyed digest, as it does for every text.
-				workspace: this.#o.key.digest({
-					purpose: "endo.workbench.workspace-root.v0",
-					root: authority.workspaceRoot,
-				}),
-				protection: { level: authority.protection.level, mechanism: authority.protection.mechanism },
-				confirmation: "terminal-pairing-code",
-				issuedAt: new Date(authority.grantedAtMs).toISOString(),
-				// No configured budget is recorded as none: the record must not imply a ceiling the authority does not have.
-				expiresAt: authority.endsAtMs === null ? null : new Date(authority.endsAtMs).toISOString(),
-				maxSends: authority.maxSends,
-			} as unknown as Record<string, JsonValueV0>);
-			return true;
-		} catch {
-			return false;
-		}
 	}
 
 	/**

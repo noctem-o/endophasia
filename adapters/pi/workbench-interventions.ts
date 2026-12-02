@@ -58,6 +58,7 @@ import {
 import type { EndoSessionAuthorityOperationV0 } from "../../runtime/contracts/session-authority.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import type { PiConsumptionStepV0, PiInterventionApplyResultV0 } from "./intervention.ts";
+import { piRunEndingV0 } from "./lifecycle.ts";
 import type { WorkbenchApproverV0, WorkbenchSessionV0 } from "./workbench.ts";
 
 /** What the broker needs of the intervention desk (PiInterventionDeskV0 satisfies it). */
@@ -315,16 +316,11 @@ export class WorkbenchInterventionsV0 {
 			return;
 		}
 		if (event.type !== "agent_settled" || !this.#runOpen) return;
-		// The same precedence as the recorded lifecycle (adapters/pi/lifecycle.ts): retry exhausted or an error is a failure, then an abort,
-		// then no stop reason at all is unclassified, and only a reported other stop reason is a completion.
-		const ending: WorkbenchRunEndingV0 =
-			this.#retryExhausted || this.#lastStopReason === "error"
-				? "failed"
-				: event.record.aborted === true || this.#lastStopReason === "aborted"
-					? "aborted"
-					: this.#lastStopReason === null
-						? "unclassified"
-						: "completed";
+		const ending: WorkbenchRunEndingV0 = piRunEndingV0(
+			event.record.aborted,
+			this.#retryExhausted,
+			this.#lastStopReason,
+		);
 		for (const c of this.#commands.values())
 			if (c.run === this.#runCount && c.view.runEnded === null && c.view.approved && c.view.state !== "refused")
 				c.view = { ...c.view, runEnded: ending };

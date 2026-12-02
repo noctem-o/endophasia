@@ -43,8 +43,14 @@ import {
 	type EndoDevelopSessionSnapshotV0,
 	endoAdapterSessionKeyV0,
 } from "../../protocol/develop-adapter.ts";
+import type { EndoEventSourceV0 } from "../../protocol/event.ts";
 import type { EndoCapabilityStateV0, EndoHarnessFingerprintRecordV0 } from "../../protocol/harness.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
+import {
+	ENDO_WORKBENCH_KINDS_V0,
+	type EndoWorkbenchKindV0,
+	endoWorkbenchPayloadProblemV0,
+} from "../../protocol/workbench.ts";
 import {
 	type EndoDevelopAdmissionOptionsV0,
 	type EndoDevelopCloseOutcomeV0,
@@ -55,6 +61,7 @@ import {
 	endoEvaluateDevelopAdmissionV0,
 	endoEvaluateNativeApprovalV0,
 } from "../../runtime/contracts/develop-adapter.ts";
+import { endoDigestKeyFromEnvironmentV0 } from "../../storage/digest-key.ts";
 import type { EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
 import { readEndoAttachmentResumeV0 } from "../../storage/event-store-read.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../../storage/store-format-write.ts";
@@ -2379,10 +2386,21 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		}
 	}
 
+	recordWorkbench(kind: EndoWorkbenchKindV0, payload: Record<string, JsonValueV0>): void {
+		if (this.#store === null) throw new TypeError("the session attachment is not recording");
+		const problem = endoWorkbenchPayloadProblemV0(kind, payload);
+		if (problem !== null) throw new TypeError(`the ${kind} record is malformed: ${problem}`);
+		this.#recordCanonical(kind, payload, ENDO_WORKBENCH_KINDS_V0[kind]);
+	}
+
+	authorityDigestKey() {
+		return endoDigestKeyFromEnvironmentV0(this.#o.env);
+	}
+
 	#recordCanonical(
 		kind: string,
 		payload: Record<string, JsonValueV0>,
-		source: "runtime-fact" | "authority-decision" = "runtime-fact",
+		source: EndoEventSourceV0 = "runtime-fact",
 		turnId: string | null = null,
 	): void {
 		if (this.#store === null) return;

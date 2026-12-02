@@ -186,6 +186,7 @@ Commands that run a prompted agent session or an experiment:
                                      "protected" is everyday with the restricted protection profile)
                                      [--protection none|workspace|restricted] what must bound the agent. A profile that is not observed as
                                      enforced starts nothing at all, rather than running with a weaker one
+                                     [--authority-lifetime 30m] [--authority-max-sends 5] optional ceilings on paired session authority
                                      [--confirm phrase|short] short: a request may be approved by the four-character code this terminal
                                      shows for it (never for an attempt). See research/develop-ux/DEVELOP-UX-002.md
   harness attach <root> ...          start a Pi session

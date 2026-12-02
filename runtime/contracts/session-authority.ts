@@ -24,7 +24,9 @@
 //   `onEnded`) carry the authority's public id and scope, never a token.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { JsonValueV0 } from "../../protocol/primitives.ts";
 import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
+import { ENDO_WORKBENCH_SCHEMA_V0 } from "../../protocol/workbench.ts";
 import {
 	type EndoExecutionProtectionStatusV0,
 	type EndoExecutionProtectionV0,
@@ -32,6 +34,7 @@ import {
 	endoObserveProtectionV0,
 	endoProtectionHoldsV0,
 } from "./execution-protection.ts";
+import type { EndoDigestKeyV0 } from "./keyed-digest.ts";
 
 export const ENDO_INTERACTION_MODES_V0 = ["everyday", "strict"] as const;
 export type EndoInteractionModeV0 = (typeof ENDO_INTERACTION_MODES_V0)[number];
@@ -112,6 +115,44 @@ export interface EndoSessionAuthorityGrantV0 {
 	protection: { profile: EndoProtectionProfileV0; level: EndoProtectionLevelV0; mechanism: string | null };
 }
 
+export function endoSessionAuthorityGrantedPayloadV0(
+	authority: EndoSessionAuthorityGrantV0,
+	key: EndoDigestKeyV0,
+): Record<string, JsonValueV0> {
+	return {
+		schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
+		grantId: authority.authorityId,
+		session: authority.session,
+		attachment: authority.attachment,
+		launchId: authority.launchId,
+		runner: { ...authority.runner },
+		mode: authority.mode,
+		basis: authority.basis,
+		operations: [...authority.operations],
+		workspace: { ...key.digest({ purpose: "endo.workbench.workspace-root.v0", root: authority.workspaceRoot }) },
+		protection: { level: authority.protection.level, mechanism: authority.protection.mechanism },
+		confirmation: "terminal-pairing-code",
+		issuedAt: new Date(authority.grantedAtMs).toISOString(),
+		expiresAt: authority.endsAtMs === null ? null : new Date(authority.endsAtMs).toISOString(),
+		maxSends: authority.maxSends,
+	};
+}
+
+export function endoSessionAuthorityEndedPayloadV0(
+	authority: EndoSessionAuthorityGrantV0,
+	reason: EndoSessionAuthorityEndReasonV0,
+	sends: number,
+	now: number,
+): Record<string, JsonValueV0> {
+	return {
+		schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
+		grantId: authority.authorityId,
+		reason,
+		sends,
+		endedAt: new Date(now).toISOString(),
+	};
+}
+
 export interface EndoSessionAuthorityOptionsV0 {
 	/** The interaction mode the operator chose on the command line of the attached process. */
 	mode: EndoInteractionModeV0;
@@ -129,6 +170,7 @@ export interface EndoSessionAuthorityOptionsV0 {
 	/** A host-configured ceiling. Absent (the default): no send count at all. */
 	maxSends?: number;
 	operations?: readonly EndoSessionAuthorityOperationV0[];
+	operationAvailable?: (operation: EndoSessionAuthorityOperationV0) => boolean;
 	subject: () => EndoSessionAuthoritySubjectV0;
 	/** The host is ending or stopping. */
 	closed: () => boolean;
@@ -212,7 +254,11 @@ export class EndoSessionAuthorityV0 {
 	readonly #maxSends: number | null;
 	readonly #operations: readonly EndoSessionAuthorityOperationV0[];
 	/** The authority an unredeemed code carries, with what was connected when the terminal described it. */
-	#armed: { expiresAtMs: number; subject: EndoSessionAuthoritySubjectV0 } | null = null;
+	#armed: {
+		expiresAtMs: number;
+		subject: EndoSessionAuthoritySubjectV0;
+		operations: readonly EndoSessionAuthorityOperationV0[];
+	} | null = null;
 	/** The latest wall time seen: a clock that is set back does not un-expire an armed code. */
 	#latest = 0;
 	readonly #monotonic: () => number;
@@ -345,12 +391,15 @@ export class EndoSessionAuthorityV0 {
 		this.#armed = null;
 		const available = this.availability();
 		if (!available.available) return { ok: false, reason: available.reason as string };
+		const operations = this.#availableOperations();
+		if (operations.length === 0)
+			return { ok: false, reason: "No operations support session authority on this runner." };
 		const subject = { ...this.#o.subject() };
-		this.#armed = { expiresAtMs, subject };
+		this.#armed = { expiresAtMs, subject, operations };
 		return {
 			ok: true,
 			scope: {
-				operations: this.#operations,
+				operations,
 				workspaceRoot: subject.workspaceRoot,
 				basis: "trusted-local-operator",
 				lifetimeMs: this.#lifetimeMs,
@@ -376,6 +425,9 @@ export class EndoSessionAuthorityV0 {
 		if (armed === null || this.#now() >= armed.expiresAtMs) return null;
 		const available = this.availability();
 		if (!available.available) return null;
+		const operations = this.#availableOperations();
+		if (operations.length !== armed.operations.length || operations.some((op, i) => op !== armed.operations[i]))
+			return null;
 		const subject = this.#o.subject();
 		// What the terminal described when it armed the code is what is granted, or nothing: a session, attachment or workspace that
 		// changed between the terminal act and the redemption is not the one the operator was told about.
@@ -397,7 +449,7 @@ export class EndoSessionAuthorityV0 {
 			attachment: subject.attachment,
 			runner: { ...subject.runner! },
 			workspaceRoot: subject.workspaceRoot,
-			operations: this.#operations,
+			operations,
 			grantedAtMs,
 			endsAtMs: this.#lifetimeMs === null ? null : grantedAtMs + this.#lifetimeMs,
 			maxSends: this.#maxSends,
@@ -432,6 +484,12 @@ export class EndoSessionAuthorityV0 {
 		return describe(created);
 	}
 
+	#availableOperations(): readonly EndoSessionAuthorityOperationV0[] {
+		return this.#o.operationAvailable === undefined
+			? this.#operations
+			: this.#operations.filter(this.#o.operationAvailable);
+	}
+
 	/** End the authority if anything it depends on no longer holds. Returns it when it still stands. */
 	#standing(checkBudget = true): Held | null {
 		const grant = this.#grant;
@@ -458,6 +516,8 @@ export class EndoSessionAuthorityV0 {
 			})
 		)
 			return this.#end("protection-lost");
+		if (this.#o.operationAvailable !== undefined && !grant.operations.every(this.#o.operationAvailable))
+			return this.#end("policy-changed");
 		if (checkBudget && grant.maxSends !== null && grant.sends >= grant.maxSends) return this.#end("budget-spent");
 		return grant;
 	}
@@ -559,13 +619,23 @@ export class EndoSessionAuthorityV0 {
 		const available = this.availability();
 		const grant = this.#standing();
 		const holder = grant !== null && this.#holds(grant, token);
+		const sendsWithoutTerminal =
+			available.available &&
+			(options.terminal === true ? this.#availableOperations() : holder ? grant.operations : []).some(
+				(operation) => operation !== "interrupt",
+			);
 		return {
 			mode: {
 				requested: this.#o.mode,
-				// Everyday is in effect when an authority can be established for this launch, whether or not this client holds one yet.
-				// A launch whose Everyday cannot be established says `strict`, and says why: it never claims a mode it cannot serve.
-				effective: available.available ? this.#o.mode : "strict",
-				reason: effectiveReason(this.#o.mode, available.available, available.reason),
+				effective: sendsWithoutTerminal ? this.#o.mode : "strict",
+				reason: effectiveReason(
+					this.#o.mode,
+					sendsWithoutTerminal,
+					available.reason ??
+						(options.terminal === true
+							? "No send operation supports session authority on this runner."
+							: "Sends from this page require terminal approval without a session authority covering them."),
+				),
 			},
 			protection: {
 				profile: this.#profile,

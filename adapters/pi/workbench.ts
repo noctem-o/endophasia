@@ -700,15 +700,18 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				prompt,
 				attempt: this.#attemptOffer(prompt),
 				...Object.fromEntries(
-					(["steer", "queue", "stop"] as const).map((operation) => [
-						operation,
-						(operation === "stop" && this.#interventions !== null && session.runActive && !this.#exactInterrupt
-							? { offered: false, reason: NO_EXACT_PI_STOP }
-							: this.#interventions?.offer(operation, holder)) ?? {
+					(["steer", "queue", "stop"] as const).map((operation) => {
+						const offer = this.#interventions?.offer(operation, holder) ?? {
 							offered: false,
 							reason: "Interventions are not configured for this launch.",
-						},
-					]),
+						};
+						return [
+							operation,
+							operation === "stop" && offer.offered && !this.#exactInterrupt
+								? { offered: false, reason: NO_EXACT_PI_STOP }
+								: offer,
+						];
+					}),
 				),
 			},
 			paired: this.#pairing.paired() && this.#pairedTarget === this.#target(),

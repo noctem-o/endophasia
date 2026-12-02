@@ -310,16 +310,17 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		await fillInput(page, "[data-testid=composer]", "Run tests via command execution.");
 		await page.click("[data-testid=send]");
 
-		// Wait for unmistakable read-only native approval banner in browser.
-		await page.waitFor('document.querySelector("[data-testid=codex-native-approvals]")');
-		const banner = await page.text("[data-testid=codex-native-approvals]");
-		expect(banner).toContain("native Codex approval waiting on the attached terminal");
-		expect(banner).toContain("one-time only");
-		expect(banner).toContain("cannot approve native Codex requests");
-		// Assert ZERO buttons exist inside the read-only native approval banner!
-		expect(
-			await page.eval<number>('document.querySelectorAll("[data-testid=codex-native-approvals] button").length'),
-		).toBe(0);
+		const native = "[data-testid=review-item][data-kind=native]";
+		const query = `document.querySelector(${JSON.stringify(native)})`;
+		await page.waitFor(query);
+		expect(await page.text(native)).toContain("one-time only");
+		expect(await page.text(native)).toContain("Codex decides in the attached terminal");
+		await page.click(`${native} [data-testid=review-boundary-summary]`);
+		expect(await page.text(`${native} [data-testid=review-boundary]`)).toContain("cannot approve native requests");
+		expect(await page.eval<number>(`${query}.querySelectorAll("button").length`)).toBe(0);
+		expect(await page.eval<number>(`document.querySelectorAll(${JSON.stringify(native)}).length`)).toBe(1);
+		expect(await page.eval('document.querySelector("[data-testid=codex-native-approvals]")')).toBeNull();
+		await page.click(`${native} [data-testid=review-boundary-summary]`);
 		await maybeShot(page, "06-pending-native-approval-4k");
 
 		// The exact stop may be acknowledged while native approval remains independently pending.
@@ -336,10 +337,10 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		);
 		expect(await page.text("[data-testid=stop-status]")).toContain("not yet confirmed interrupted");
 		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
-		expect(await page.eval('Boolean(document.querySelector("[data-testid=codex-native-approvals]"))')).toBe(true);
+		expect(await page.eval(`Boolean(${query})`)).toBe(true);
 		await maybeShot(page, "07-interruption-acknowledged");
 		resolveNative!(null);
-		await page.waitFor('!document.querySelector("[data-testid=codex-native-approvals]")');
+		await page.waitFor(`!${query}`);
 		await page.waitFor(
 			'document.querySelector("[data-testid=stop-status]")?.textContent.includes("completed normally")',
 		);

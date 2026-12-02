@@ -167,8 +167,37 @@ describe("what the window holds", () => {
 		);
 		expect(a).toBeNull(); // no status, no attachment: the page knows nothing
 		const b = liveAttachment(live({ run: "active", interventions: [intervention({ state: "accepted" })] }));
-		expect(b?.state).toBe("interrupted");
+		expect(b?.state).toBe("interrupting");
 		expect(b?.words).toContain("the end of the run has not been reported");
+	});
+
+	it.each([
+		["pending", null, "interrupting"],
+		["unknown", null, "uncertain"],
+		["accepted", "completed", "idle"],
+		["confirmed-interrupted", "aborted", "interrupted"],
+	] as const)("projects the %s receipt without overstating its outcome", (state, runEnded, expected) => {
+		const a = liveAttachment(
+			live(
+				{},
+				{
+					interrupt: {
+						at: new Date(0),
+						pending: false,
+						view: {
+							schemaVersion: "endo.workbench-authority.v0",
+							requestId: "receipt",
+							targetTurnId: "turn",
+							state,
+							reason: null,
+							authorizedBy: "session-grant",
+							runEnded,
+						},
+					},
+				},
+			),
+		);
+		expect(a?.state).toBe(expected);
 	});
 
 	it("counts a native Codex approval as waiting on a person", () => {

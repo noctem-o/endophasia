@@ -1277,6 +1277,8 @@ function interruptWords(interrupt: { view: WorkbenchInterrupt | null; pending: b
 	if (view.state === "accepted") return "Stop requested · the runtime accepted it · not yet confirmed interrupted";
 	if (view.state === "confirmed-interrupted")
 		return `Interrupted · the run was observed to end as ${view.runEnded ?? "aborted"}`;
+	if (view.state === "unknown" && view.reason === "target-unavailable")
+		return "Stop not sent · the exact run could not be established";
 	if (view.state === "unknown")
 		return view.reason === "no-run"
 			? "Nothing to interrupt · no run was open when the request was read"

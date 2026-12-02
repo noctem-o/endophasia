@@ -309,7 +309,13 @@ const command: Check = (v) =>
 		),
 	});
 
-const INTERVENTION_REASONS = [...REASONS, "approval-timed-out", "withdrawn", "superseded-by-stop"];
+const INTERVENTION_REASONS = [
+	...REASONS,
+	"approval-timed-out",
+	"withdrawn",
+	"superseded-by-stop",
+	"target-unavailable",
+];
 const progress: Check = (v) => shape(v, { requests: count, bytes: count });
 const intervention: Check = (v) =>
 	shape(v, {
@@ -761,7 +767,11 @@ const interruptRecord: Check = (v) =>
 export const readWorkbenchInterrupt = (v: unknown): WorkbenchInterrupt | null => {
 	if (!interruptRecord(v)) return null;
 	const r = v as Record<string, unknown>;
-	if (r.requestId === null && (r.targetTurnId !== null || r.state !== "unknown" || r.reason !== "no-run")) return null;
+	if (
+		r.requestId === null &&
+		(r.targetTurnId !== null || r.state !== "unknown" || (r.reason !== "no-run" && r.reason !== "target-unavailable"))
+	)
+		return null;
 	if (r.requestId !== null && r.targetTurnId === null) return null;
 	if (r.state === "confirmed-interrupted" && (r.runEnded !== "aborted" || r.authorizedBy == null)) return null;
 	return {

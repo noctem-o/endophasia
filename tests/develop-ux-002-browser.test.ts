@@ -5,10 +5,12 @@
 //
 // The enforced boundary here is a STAND-IN the test constructs: it makes the broker's authority path reachable. It confines nothing,
 // and nothing in this file is evidence of containment.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import { WorkbenchBrokerV0, type WorkbenchControlOptionsV0 } from "../adapters/pi/workbench.ts";
 import { hostExecutionProtectionV0 } from "../cli/execution-protection.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
@@ -17,6 +19,7 @@ import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { event, ingestAll, removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
+import { startFakeOpenAiServer } from "./fixtures/fake-openai-server.ts";
 import { Approval, FakeDesk, FakeSession, settle } from "./workbench-fixtures.ts";
 
 const executable = findBrowser();
@@ -115,6 +118,88 @@ const sendPrompt = async (page: Page, text: string) => {
 };
 
 suite("Everyday in the page (a stand-in boundary: authority only, not containment)", () => {
+	it.runIf(Boolean(process.env.ENDO_PI_EXECUTABLE))(
+		"stops an installed Pi run with one Studio click and only a loopback fake endpoint",
+		async ({ skip }) => {
+			const home = tempRoot("endo-pi-guard-browser-");
+			const root = join(home, "store");
+			const provider = await startFakeOpenAiServer({ slowChunkMs: 100 });
+			try {
+				writeFileSync(
+					join(home, "models.json"),
+					JSON.stringify({
+						providers: {
+							endofake: {
+								baseUrl: provider.baseUrl,
+								api: "openai-completions",
+								apiKey: "local",
+								models: [{ id: "fake-1" }],
+							},
+						},
+					}),
+				);
+				const pi = new PiAttachmentV0({
+					root,
+					cwd: home,
+					executable: process.env.ENDO_PI_EXECUTABLE,
+					env: {
+						PATH: process.env.PATH ?? "",
+						HOME: home,
+						PI_CODING_AGENT_DIR: home,
+						PI_OFFLINE: "1",
+						PI_SKIP_VERSION_CHECK: "1",
+						PI_TELEMETRY: "0",
+					},
+					provider: "endofake",
+					model: "fake-1",
+					tools: "none",
+					governedToolFree: true,
+					workbenchRunGuard: true,
+				});
+				if ((await pi.identify()).fingerprint?.reported.version !== "1.7.0") return skip();
+				const session = await pi.openSession();
+				const approval = new Approval();
+				const key = session.owner.digestKey();
+				const broker = new WorkbenchBrokerV0({
+					session,
+					key,
+					attachment: session.owner.attachment,
+					approver: approval.approver,
+					interventions: new PiInterventionDeskV0(session, key),
+					control: { mode: "everyday", workspaceRoot: home },
+				});
+				try {
+					const server = await serve(root, { ui, workbench: broker, readBudget: { duty: 1, burstMs: 1e6 } });
+					const page = await browser.open();
+					tabs.push(page);
+					await page.goto(`${server.baseUrl}/`);
+					await page.settled();
+					await page.click("button[data-workspace=develop]");
+					await page.waitFor("document.querySelector('[data-testid=pair-code]')");
+					await pairWith(page, broker.issuePairingCode({ control: true }).code);
+					await page.waitFor("document.querySelector('[data-testid=authority]')?.dataset.control === 'held'");
+					await sendPrompt(page, "Count to forty using the disposable synthetic endpoint.");
+					await expect.poll(() => provider.completionRequests().length).toBe(1);
+					await page.waitFor("document.querySelector('[data-testid=stop]:enabled')");
+					await page.click("[data-testid=stop]");
+					await page.waitFor(
+						"document.querySelector('[data-testid=stop-status]')?.dataset.state === 'confirmed-interrupted'",
+					);
+					expect(await page.text("[data-testid=stop-status]")).toContain("run was observed to end as aborted");
+					expect(page.seen.requests.filter((url) => url.endsWith("/interrupt/request"))).toHaveLength(1);
+					expect(approval.requests).toEqual([]);
+					expect(page.seen.problems).toEqual([]);
+				} finally {
+					await broker.dispose();
+					await session.close();
+				}
+			} finally {
+				await provider.close();
+			}
+		},
+		30_000,
+	);
+
 	it("pairs once, then sends prompt after prompt with no terminal approval, worded as authorised by the session authority", async () => {
 		const { page, session, approval, broker, server } = await open(everyday());
 		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");

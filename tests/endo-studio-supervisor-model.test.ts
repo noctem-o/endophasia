@@ -18,8 +18,21 @@ import type {
 	WorkbenchIntervention,
 	WorkbenchStatus,
 } from "../studio-ui/src/model/workbench-wire.ts";
+import { readWorkbenchInterrupt } from "../studio-ui/src/model/workbench-wire.ts";
 
 const protection: ExecutionProtection = { state: "unknown", level: "none", mechanism: null, limitations: [] };
+
+it("accepts a missing native guard target only as an unknown undelivered act", () => {
+	const outcome = {
+		schemaVersion: "endo.workbench-authority.v0",
+		requestId: null,
+		targetTurnId: null,
+		state: "unknown",
+		reason: "target-unavailable",
+	};
+	expect(readWorkbenchInterrupt(outcome)).toMatchObject(outcome);
+	expect(readWorkbenchInterrupt({ ...outcome, state: "accepted" })).toBeNull();
+});
 const noControl: SessionControl = {
 	state: "none",
 	holder: false,

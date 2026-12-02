@@ -774,6 +774,14 @@ function runApprovalTurn(turnId) {
 				turn: { id: turnId, items: [], itemsView: "complete", status: "completed", error: null },
 			},
 		});
+		if (scenarios.has("replace-turn-after-approval")) {
+			turnSeq += 1;
+			activeTurnId = `019a0000-0000-7000-8000-${String(turnSeq).padStart(12, "0")}`;
+			send({
+				method: "turn/started",
+				params: { threadId, turn: { id: activeTurnId, items: [], status: "inProgress", error: null } },
+			});
+		}
 	};
 
 	if (

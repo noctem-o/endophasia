@@ -288,6 +288,7 @@ describe("the broker on the real desk (fake Pi)", () => {
 			derivedFrom: [chain[2]!.id],
 			payload: { requestId: (chain[2]!.payload as { requestId: string }).requestId },
 		});
+		expect(chain[0]!.payload).toMatchObject({ proposalId });
 		expect(
 			t
 				.commands()

@@ -504,72 +504,108 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		expect(asked).toBe(1);
 	});
 
-	it("shares one Codex interrupt receipt through concurrent requests, acknowledgement and normal native completion", async () => {
-		const nativeSeen = Promise.withResolvers<void>();
-		const nativeAnswer = Promise.withResolvers<null>();
-		const { broker, adapter } = await createCodexBroker({
-			scenario: "native-approval-cmd,interrupt-ack-only",
-			control: { mode: "everyday" },
-			onNativeApprovalRequest: () => {
-				nativeSeen.resolve();
-				return nativeAnswer.promise;
-			},
-		});
-		const call = (method: "GET" | "POST", path: string, grant: string | null, body: unknown = null) =>
-			broker.handle({ method, route: path.split("/"), query: "", grant, body });
-		const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
-		const { grant } = paired.body as { grant: string };
-		await call("POST", "prompt/propose", grant, { message: "Wait for native approval." });
-		await nativeSeen.promise;
-		const turn = (await call("GET", "interrupt/target", grant)).body as { targetTurnId: string };
-		const entered = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const dispatch = adapter.dispatch.bind(adapter);
-		const dispatched = vi.spyOn(adapter, "dispatch").mockImplementation(async (...args) => {
-			if (args[0].kind === "stop") {
-				entered.resolve();
-				await release.promise;
-			}
-			return dispatch(...args);
-		});
-		const stop = (nonce: string) =>
-			call("POST", "interrupt/request", grant, { targetTurnId: turn.targetTurnId, nonce });
-		const first = stop("codex-stop-click-1");
-		await entered.promise;
-		try {
-			const duplicate = await stop("codex-stop-click-1");
-			const concurrent = await stop("codex-stop-click-2");
-			expect(duplicate).toMatchObject({ status: 202, body: { state: "pending", targetTurnId: turn.targetTurnId } });
-			expect(concurrent.body).toEqual(duplicate.body);
-			expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toHaveLength(1);
-		} finally {
-			release.resolve();
-		}
-		const ack = await first;
-		expect(ack.body).toMatchObject({ state: "accepted", runEnded: null });
-		expect(adapter.snapshot().pendingNativeApprovalCount).toBe(1);
-		const ended = Promise.withResolvers<void>();
-		const unsubscribe = adapter.subscribeObservations((obs) => {
-			if (
-				obs.nativeIds.turnId === turn.targetTurnId &&
-				obs.body.kind === "lifecycle" &&
-				obs.body.event === "turn-completed"
-			)
-				ended.resolve();
-		});
-		try {
-			nativeAnswer.resolve(null);
-			await ended.promise;
-			expect((await stop("codex-stop-click-1")).body).toMatchObject({ state: "accepted", runEnded: "completed" });
-			const id = (ack.body as { requestId: string }).requestId;
-			expect((await call("GET", `interrupt/${id}`, grant)).body).toMatchObject({
-				state: "accepted",
-				runEnded: "completed",
+	it.each(["normal completion", "replacement before dispatch"] as const)(
+		"shares one Codex interrupt receipt for concurrent requests: %s",
+		async (testCase) => {
+			const nativeSeen = Promise.withResolvers<void>();
+			const nativeAnswer = Promise.withResolvers<null>();
+			const { broker, adapter, root } = await createCodexBroker({
+				scenario:
+					testCase === "normal completion"
+						? "native-approval-cmd,interrupt-ack-only"
+						: "native-approval-cmd,replace-turn-after-approval",
+				control: { mode: "everyday" },
+				onNativeApprovalRequest: () => {
+					nativeSeen.resolve();
+					return nativeAnswer.promise;
+				},
 			});
-		} finally {
-			unsubscribe();
-		}
-	});
+			const call = (method: "GET" | "POST", path: string, grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route: path.split("/"), query: "", grant, body });
+			const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
+			const { grant } = paired.body as { grant: string };
+			await call("POST", "prompt/propose", grant, { message: "Wait for native approval." });
+			await nativeSeen.promise;
+			const turn = (await call("GET", "interrupt/target", grant)).body as { targetTurnId: string };
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const dispatch = adapter.dispatch.bind(adapter);
+			const dispatched = vi.spyOn(adapter, "dispatch").mockImplementation(async (...args) => {
+				if (args[0].kind === "stop") {
+					entered.resolve();
+					await release.promise;
+				}
+				return dispatch(...args);
+			});
+			const stop = (nonce: string) =>
+				call("POST", "interrupt/request", grant, { targetTurnId: turn.targetTurnId, nonce });
+			const first = stop("codex-stop-click-1");
+			await entered.promise;
+			try {
+				const duplicate = await stop("codex-stop-click-1");
+				const concurrent = await stop("codex-stop-click-2");
+				expect(duplicate).toMatchObject({
+					status: 202,
+					body: { state: "pending", targetTurnId: turn.targetTurnId },
+				});
+				expect(concurrent.body).toEqual(duplicate.body);
+				expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toHaveLength(1);
+				if (testCase === "replacement before dispatch") {
+					const replacement = Promise.withResolvers<string>();
+					const unsubscribe = adapter.subscribeObservations((obs) => {
+						if (
+							obs.body.kind === "lifecycle" &&
+							obs.body.event === "turn-started" &&
+							obs.nativeIds.turnId !== null
+						)
+							replacement.resolve(obs.nativeIds.turnId);
+					});
+					try {
+						nativeAnswer.resolve(null);
+						const successor = await replacement.promise;
+						expect(successor).not.toBe(turn.targetTurnId);
+						release.resolve();
+						expect((await first).body).toMatchObject({
+							state: "refused",
+							reason: "run-changed",
+							targetTurnId: turn.targetTurnId,
+						});
+						expect(broker.controller.status().activeTurnId).toBe(successor);
+						expect(readEventLogBytesV0(root).toString()).not.toContain("codex.stop-requested");
+					} finally {
+						unsubscribe();
+					}
+					return;
+				}
+			} finally {
+				release.resolve();
+			}
+			const ack = await first;
+			expect(ack.body).toMatchObject({ state: "accepted", runEnded: null });
+			expect(adapter.snapshot().pendingNativeApprovalCount).toBe(1);
+			const ended = Promise.withResolvers<void>();
+			const unsubscribe = adapter.subscribeObservations((obs) => {
+				if (
+					obs.nativeIds.turnId === turn.targetTurnId &&
+					obs.body.kind === "lifecycle" &&
+					obs.body.event === "turn-completed"
+				)
+					ended.resolve();
+			});
+			try {
+				nativeAnswer.resolve(null);
+				await ended.promise;
+				expect((await stop("codex-stop-click-1")).body).toMatchObject({ state: "accepted", runEnded: "completed" });
+				const id = (ack.body as { requestId: string }).requestId;
+				expect((await call("GET", `interrupt/${id}`, grant)).body).toMatchObject({
+					state: "accepted",
+					runEnded: "completed",
+				});
+			} finally {
+				unsubscribe();
+			}
+		},
+	);
 
 	it("revalidates Codex authority after approval but before dispatch, without falling back to the terminal", async () => {
 		const opened = Promise.withResolvers<string>();

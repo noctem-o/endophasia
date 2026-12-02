@@ -101,6 +101,13 @@ export class EndoPairingV0 {
 		return true;
 	}
 
+	resume(token: string): { schemaVersion: typeof ENDO_GRANT_SCHEMA_V0; grant: string; expiresAtMs: number } | null {
+		const held = this.#grant;
+		return held !== null && this.granted(token)
+			? { schemaVersion: ENDO_GRANT_SCHEMA_V0, grant: held.token, expiresAtMs: held.expiresAtMs }
+			: null;
+	}
+
 	/** Drop the grant now: the page that held it can no longer read or ask anything. The code (if any) stays. */
 	revoke(): void {
 		this.#grant = null;

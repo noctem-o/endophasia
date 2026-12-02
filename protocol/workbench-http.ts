@@ -40,3 +40,19 @@ export interface EndoCockpitWorkbenchReplyV0 {
 export interface EndoCockpitWorkbenchV0 {
 	handle(request: EndoCockpitWorkbenchRequestV0): Promise<EndoCockpitWorkbenchReplyV0>;
 }
+export const ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0 = "endo.workbench-interrupt-target.v0";
+
+export function readEndoWorkbenchInterruptRequestV0(body: Record<string, unknown> | null): {
+	targetTurnId: string;
+	nonce: string;
+} | null {
+	if (body === null || Object.keys(body).length !== 2) return null;
+	const { targetTurnId, nonce } = body;
+	return typeof targetTurnId === "string" &&
+		targetTurnId.length > 0 &&
+		targetTurnId.length <= 256 &&
+		typeof nonce === "string" &&
+		/^[A-Za-z0-9_-]{16,64}$/.test(nonce)
+		? { targetTurnId, nonce }
+		: null;
+}

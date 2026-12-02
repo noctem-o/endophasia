@@ -87,7 +87,7 @@ async function open(control: WorkbenchControlOptionsV0 | null, width = 1440, hei
 			await tab.waitFor("document.querySelector('[data-testid=live-row]')");
 			await tab.click("[data-testid=live-row]");
 		}
-		await tab.waitFor("document.querySelector('[data-testid=authority]')");
+		await tab.waitFor("document.querySelector('[data-testid=authority][data-protection]')");
 	};
 	await enter();
 	return { page, session, desk, approval, broker, server, enter };

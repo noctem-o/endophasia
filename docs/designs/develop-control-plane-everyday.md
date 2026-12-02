@@ -204,7 +204,7 @@ A request the authority does not cover (an attempt's brief; a message whose text
 
 ## 7. Targeted interruption
 
-`GET interrupt/target` returns exactly `{ schemaVersion: "endo.workbench-interrupt-target.v0", target, targetTurnId }`. `target` is the current workbench identity digest and must agree with the status this page is controlling. `targetTurnId` is the native Codex turn ID, or null when no native target is available. Studio disables Stop without an exact observed ID. It never substitutes a target fetched at click time.
+`GET interrupt/target` returns exactly `{ schemaVersion: "endo.workbench-interrupt-target.v0", target, targetTurnId }`. `target` is the current workbench identity digest and must agree with the status this page is controlling. `targetTurnId` is the native Codex turn ID or the Pi guard's own opaque run epoch, or null without an exact target. Studio disables Stop without an exact observed ID. It never substitutes a target fetched at click time.
 
 `POST interrupt/request { targetTurnId, nonce }` requires a non-empty ID of at most 256 characters and a 16–64 character nonce drawn from `[A-Za-z0-9_-]`. It carries the `X-Endo-Target` digest like other browser commands. The broker compares the named run at admission; the runner adapter checks before dispatch. A mismatch cannot select a successor. The same nonce within the bounded receipt window returns the same act under the same pairing. Pending, acknowledged and uncertain stops coalesce while their exact run is still active. No UI code retries a stop POST. `GET interrupt/<requestId>` reads the live receipt under the initiating pairing without dispatching anything.
 
@@ -216,11 +216,15 @@ The interruption receipt uses `endo.workbench-authority.v0` and names `requestId
 | `accepted` | The harness acknowledged the request. A later normal end stays normal. |
 | `confirmed-interrupted` | The exact authorized run was observed to end interrupted. This is an observation, not a causal attribution. |
 | `refused` | A gate or the native runtime refused the request. |
-| `unknown` | No conclusive reply was received; do not retry automatically. With `reason: "no-run"` no run was open when read and no request was made. |
+| `unknown` | No conclusive reply was received; do not retry automatically. `no-run` means no run was open; `target-unavailable` means Pi reported work but no stable guard target could be read. Both forms have no request ID and send nothing. |
 
 An invalid shape returns `400 bad-request`, an unauthenticated request `401 grant-required`, a different broker target `409 stale-target`, another active run `409 stale-turn`, and absent interruption authority `409 needs-terminal`. A revoked or changed authority at dispatch does not fall back to an approval question. The Codex POST may wait up to two seconds for the live decision; that wait does not convert an unfinished decision into refusal.
 
-In Codex 0.171.0, `turn/interrupt` addresses `{ threadId, turnId }` and returns an empty object on acknowledgement. Terminal confirmation comes from `turn/completed` with the same thread and turn and status `interrupted`. The receipt also compares the Endophasia instance and session. Pi's native `abort` takes no run ID; an extension can start fresh work after settlement while an abort is in transit. Pi therefore exposes no exact target, omits `interrupt` from standing authority and refuses the dedicated POST without a write. The legacy targetless intervention remains a separate terminal-approved request whose warning explicitly says it aborts whichever operation is current when Pi processes it. Studio does not invoke that route for Stop. No installed-provider claim follows from fixtures. Pending native approvals remain separate; an interruption does not approve them.
+In Codex 0.171.0, `turn/interrupt` addresses `{ threadId, turnId }` and returns an empty object on acknowledgement. Terminal confirmation comes from `turn/completed` with the same thread and turn and status `interrupted`. The receipt also compares the Endophasia instance and session.
+
+Pi 1.7.0's native RPC `abort` is unscoped. A local workbench instead loads a pinned, Endophasia-owned extension with no command or tool registration. It opens one private, numbered RPC dialog before publishing an active run. The Endophasia child connection consumes these markers, not the transcript or Studio. When the named dialog is answered, the extension compares its captured epoch and active run synchronously, then calls `ctx.abort()` without yielding. Settlement, a new run, and session switch/shutdown invalidate the old dialog; an old reply cannot abort a successor. The abort acknowledgement from the extension is not termination evidence; Pi's own settlement is still required. Missing bridge support, lack of an exact epoch, and ambiguous delivery never fall back to the unscoped RPC. The explicitly untargeted legacy terminal-approved route remains separate; Studio never invokes it for Stop. The attested isolated lane does not load extensions and this change does not widen that policy.
+
+No installed-provider claim follows from a loopback fixture. Native approvals remain separate; an interruption does not approve them.
 
 ## 8. Interruption under Strict
 

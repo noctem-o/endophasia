@@ -319,6 +319,7 @@ export class PiInterventionDeskV0 {
 		proposalId: string,
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null = null,
+		guardTarget: string | null = null,
 	): Promise<PiInterventionApplyResultV0> {
 		const pending = this.#inFlight.get(proposalId);
 		if (pending !== undefined)
@@ -327,7 +328,9 @@ export class PiInterventionDeskV0 {
 				requestId: result.status === "refused" ? (result.requestId ?? "") : result.requestId,
 				outcome: result.status === "duplicate" ? result.outcome : result.status,
 			}));
-		const run = this.#apply(proposalId, authorizationId, at).finally(() => this.#inFlight.delete(proposalId));
+		const run = this.#apply(proposalId, authorizationId, at, guardTarget).finally(() =>
+			this.#inFlight.delete(proposalId),
+		);
 		this.#inFlight.set(proposalId, run);
 		return run;
 	}
@@ -336,6 +339,7 @@ export class PiInterventionDeskV0 {
 		proposalId: string,
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null,
+		guardTarget: string | null,
 	): Promise<PiInterventionApplyResultV0> {
 		const sent = this.#requests.get(proposalId);
 		if (sent !== undefined)
@@ -345,7 +349,10 @@ export class PiInterventionDeskV0 {
 		const { proposal } = found;
 		const authorization = this.#authorizations.get(authorizationId) ?? null;
 		const message = this.#messageText(proposal);
-		const capability = PI_INTERVENTION_CAPABILITIES_V0[proposal.operation];
+		const exactStop = guardTarget !== null && proposal.operation === "stop";
+		const capability = exactStop
+			? PI_GUARDED_STOP_CAPABILITY_V0
+			: PI_INTERVENTION_CAPABILITIES_V0[proposal.operation];
 		let currentSession: string;
 		try {
 			currentSession = this.currentSession;
@@ -399,7 +406,7 @@ export class PiInterventionDeskV0 {
 		try {
 			const target = { runner: proposal.runner!, runStartId: proposal.runStartId! };
 			if (proposal.operation === "stop") {
-				await this.session.stop(target);
+				await (guardTarget === null ? this.session.stop(target) : this.session.stopGuarded(target, guardTarget));
 				disposition = null;
 			} else {
 				disposition = await (proposal.operation === "steer"
@@ -443,11 +450,26 @@ export class PiInterventionDeskV0 {
 	}
 
 	/** Whether current evidence admits the runtime capability an operation needs, and if not, why. */
-	admissionFor(operation: EndoInterventionOperationV0): { admitted: true } | { admitted: false; reason: string } {
-		return this.session.admission(PI_INTERVENTION_CAPABILITIES_V0[operation]);
+	admissionFor(
+		operation: EndoInterventionOperationV0,
+		exactStop = false,
+	): { admitted: true } | { admitted: false; reason: string } {
+		return this.session.admission(
+			exactStop && operation === "stop" ? PI_GUARDED_STOP_CAPABILITY_V0 : PI_INTERVENTION_CAPABILITIES_V0[operation],
+		);
 	}
 
-	readonly exactWorkbenchInterrupt = false;
+	get exactWorkbenchInterrupt(): boolean {
+		return this.session.exactWorkbenchInterrupt;
+	}
+
+	interruptTarget(): string | null {
+		return this.session.guardedRunTarget;
+	}
+
+	applyGuardedStop(proposalId: string, authorizationId: string, target: string): Promise<PiInterventionApplyResultV0> {
+		return this.apply(proposalId, authorizationId, null, target);
+	}
 
 	/**
 	 * Record that a proposal will not be sent, for a reason the gate does not see (the host's own approval window, a withdrawn or
@@ -781,3 +803,5 @@ export class PiInterventionDeskV0 {
 		});
 	}
 }
+
+import { PI_GUARDED_STOP_CAPABILITY_V0 } from "./run-guard.ts";

@@ -230,6 +230,12 @@ export class FakeDesk implements WorkbenchDeskV0 {
 		if (!this.hold) return Promise.resolve(finish({ status: "accepted", requestId, disposition: "queued" }));
 		return new Promise((resolve) => this.held.set(proposalId, (result) => resolve(finish(result))));
 	}
+	applyGuardedStop(proposalId: string, authorizationId: string): Promise<PiInterventionApplyResultV0> {
+		return this.apply(proposalId, authorizationId);
+	}
+	interruptTarget(): string | null {
+		return this.exactWorkbenchInterrupt ? this.session.runStartId : null;
+	}
 	release(proposalId: string, result?: PiInterventionApplyResultV0): void {
 		const requestId = this.requests.get(proposalId)!.requestId;
 		this.held.get(proposalId)!(result ?? { status: "accepted", requestId, disposition: "queued" });

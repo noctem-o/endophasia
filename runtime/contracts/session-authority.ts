@@ -433,7 +433,7 @@ export class EndoSessionAuthorityV0 {
 	}
 
 	/** End the authority if anything it depends on no longer holds. Returns it when it still stands. */
-	#standing(): Held | null {
+	#standing(checkBudget = true): Held | null {
 		const grant = this.#grant;
 		if (grant === null) return null;
 		if (this.#o.closed()) return this.#end("closing");
@@ -458,7 +458,7 @@ export class EndoSessionAuthorityV0 {
 			})
 		)
 			return this.#end("protection-lost");
-		if (grant.maxSends !== null && grant.sends >= grant.maxSends) return this.#end("budget-spent");
+		if (checkBudget && grant.maxSends !== null && grant.sends >= grant.maxSends) return this.#end("budget-spent");
 		return grant;
 	}
 
@@ -497,6 +497,11 @@ export class EndoSessionAuthorityV0 {
 			return null;
 		grant.sends += 1;
 		return { authorityId: grant.authorityId };
+	}
+
+	permitsAuthorizedDispatch(token: string, authorityId: string): boolean {
+		const grant = this.#standing(false);
+		return grant !== null && grant.authorityId === authorityId && this.#holds(grant, token);
 	}
 
 	/** End the authority now, from the terminal or because the host is closing. Also withdraws an armed code's authority. */

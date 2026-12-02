@@ -76,7 +76,12 @@ import {
 	type EndoWorkbenchRefusalReasonV0,
 	endoWorkbenchTerminalCommandInV0,
 } from "../../protocol/workbench.ts";
-import type { EndoCockpitWorkbenchRequestV0, EndoCockpitWorkbenchV0 } from "../../protocol/workbench-http.ts";
+import {
+	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+	type EndoCockpitWorkbenchRequestV0,
+	type EndoCockpitWorkbenchV0,
+	readEndoWorkbenchInterruptRequestV0,
+} from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0 } from "../../runtime/contracts/canonical-json.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
 import type {
@@ -374,7 +379,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	#pairedTarget: string | null = null;
 	readonly #interventionReceipts = new Map<string, string>();
 	/** One entry per interrupt nonce seen in this launch: the act it already made, so a replay makes no second one. */
-	readonly #interrupts = new Map<string, { grant: string; body: unknown }>();
+	readonly #interrupts = new Map<string, { grant: string; requestId: string; targetTurnId: string }>();
 	/** Session authority: the mode, the observed execution boundary and the one standing authority (runtime/contracts/session-authority.ts). */
 	readonly #authority: EndoSessionAuthorityV0;
 	/**
@@ -489,6 +494,8 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 							covers: (grant, operation) => this.#granted(grant) && this.#authority.covers(grant, operation),
 							authorize: (grant, operation) =>
 								this.#granted(grant) ? this.#authority.authorize(grant, operation) : null,
+							permitsAuthorizedDispatch: (grant, authorityId) =>
+								this.#authority.permitsAuthorizedDispatch(grant, authorityId),
 						},
 						closed: () => this.#disposed || this.#ended,
 						unsafe: (message) => UNSAFE_PROMPT_CHARS.test(message),
@@ -623,10 +630,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	 * page sends — the token the session-retention cookie the same browser holds was issued for. Anything else is unpaired.
 	 */
 	#holder(request: { grant: string | null; retention?: string | null }): string | null {
-		if (request.grant !== null) return request.grant;
 		const retention = request.retention ?? null;
 		if (retention === null || this.#retention === null || !endoSameSecretV0(retention, this.#retention.value))
-			return null;
+			return request.grant;
+		if (request.grant !== null && !endoSameSecretV0(request.grant, this.#retention.token)) return request.grant;
 		// The browser is still this one, so its grant keeps living: an expired token alone never sends the operator back to the terminal.
 		this.#pairing.renew(this.#retention.token, this.#o.grantMs);
 		return this.#retention.token;
@@ -785,6 +792,15 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		// A runtime that is no longer running ends the session before anything is answered: no private text outlives it.
 		if (!this.#o.session.live) this.endSession();
 		const [a, b, ...more] = request.route;
+		const explicitGrant = request.grant;
+		request = { ...request, grant: this.#holder(request) };
+		if (a === "pair" && b === "resume" && more.length === 0 && request.method === "POST" && request.query === "") {
+			if (!isRecord(request.body) || Object.keys(request.body).length !== 0) return refuse(400, "bad-request");
+			const holder = request.grant;
+			const resumed =
+				explicitGrant === null && holder !== null && this.#granted(holder) ? this.#pairing.resume(holder) : null;
+			return resumed === null ? refuse(401, "grant-required") : reply(200, resumed);
+		}
 		if (this.#o.session.piSessionId !== this.#transcriptSession) this.transcript.clear();
 		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")
 			return reply(200, this.#status(this.#granted(request.grant), request.grant));
@@ -826,7 +842,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (
 			this.#pairing.granted(request.grant) &&
 			request.method === "POST" &&
-			(a === "prompt" || a === "attempt" || a === "intervention") &&
+			(a === "prompt" || a === "attempt" || a === "intervention" || a === "interrupt") &&
 			"target" in request &&
 			request.target !== this.#target()
 		)
@@ -902,8 +918,14 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			request.query === ""
 		)
 			return this.#requestInterrupt(request.grant as string, isRecord(request.body) ? request.body : null);
+		if (a === "interrupt" && b === "target" && more.length === 0 && request.method === "GET" && request.query === "")
+			return reply(200, {
+				schemaVersion: ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+				target: this.#target(),
+				targetTurnId: this.#interventions?.interruptTarget() ?? null,
+			});
 		if (a === "interrupt" && b !== undefined && more.length === 0 && request.method === "GET" && request.query === "")
-			return this.#interruptView(b);
+			return this.#interruptView(request.grant as string, b);
 		if (this.#interventions !== null && a === "intervention" && b !== undefined) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (request.query === "" && more.length === 0) {
@@ -934,7 +956,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	// --- interruption, as its own request class -------------------------------------------------------------------------------
 
 	/**
-	 * `POST interrupt/request {targetTurnId?, nonce?}`: stop the run that is open now, as one operator act with no text and no phrase.
+	 * `POST interrupt/request {targetTurnId, nonce}`: stop the exact run the page observed, with no text and no phrase.
 	 *
 	 * Interruption only ever reduces what is happening, so it is not a send: it takes no terminal question when a session authority covers
 	 * `interrupt`, and where no authority covers it the page is told `needs-terminal` and nothing is dispatched — the operator's own STOP
@@ -943,20 +965,14 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	 * its successor.
 	 */
 	#requestInterrupt(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
-		const members = body === null ? [] : Object.keys(body).sort();
-		const nonce = body === null ? null : (body.nonce ?? null);
-		const target = body === null ? null : (body.targetTurnId ?? null);
-		if (
-			body === null ||
-			members.some((name) => name !== "nonce" && name !== "targetTurnId") ||
-			(nonce !== null && (typeof nonce !== "string" || !NONCE.test(nonce))) ||
-			(target !== null && (typeof target !== "string" || target.length === 0 || target.length > 200))
-		)
-			return refuse(400, "bad-request");
-		// One act of the page, once: a replayed nonce returns the interrupt it already made, and makes no second one.
-		if (typeof nonce === "string") {
-			const made = this.#interrupts.get(nonce);
-			if (made !== undefined) return made.grant === grant ? reply(200, made.body) : refuse(409, "not-offered");
+		const input = readEndoWorkbenchInterruptRequestV0(body);
+		if (input === null) return refuse(400, "bad-request");
+		const { nonce, targetTurnId } = input;
+		const prior = this.#interrupts.get(nonce);
+		if (prior !== undefined) {
+			if (prior.grant !== grant) return refuse(409, "not-offered");
+			if (prior.targetTurnId !== targetTurnId) return refuse(409, "stale-turn");
+			return this.#interruptView(grant, prior.requestId);
 		}
 		const desk = this.#interventions;
 		if (desk === null) return refuse(409, "needs-terminal");
@@ -970,51 +986,37 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				state: "unknown",
 				reason: "no-run",
 			});
-		if (typeof target === "string" && target !== open) return refuse(409, "stale-turn");
+		if (targetTurnId !== open) return refuse(409, "stale-turn");
 		if (!this.#granted(grant) || !this.#authority.covers(grant, "interrupt")) return refuse(409, "needs-terminal");
 		// The desk dispatches a STOP without asking when the authority covers it; this route is one more door to that single path.
-		const answered = desk.propose(grant, { operation: "stop", ...(typeof nonce === "string" ? { nonce } : {}) });
+		const answered = desk.propose(grant, { operation: "stop" }, targetTurnId);
 		if (answered.status !== 200 && answered.status !== 202) return answered;
-		const view = this.#interruptViewOf(answered.body, open);
-		if (typeof nonce === "string") this.#interrupts.set(nonce, { grant, body: view });
-		return reply(answered.status, view);
+		const requestId = isRecord(answered.body) ? answered.body.proposalId : null;
+		if (typeof requestId !== "string") return refuse(404, "not-found");
+		this.#interrupts.set(nonce, { grant, requestId, targetTurnId });
+		if (this.#interrupts.size > NONCES_KEPT) this.#interrupts.delete(this.#interrupts.keys().next().value!);
+		return this.#interruptView(grant, requestId);
 	}
 
-	#interruptView(id: unknown): { status: number; body: unknown } {
-		const view = this.#interventions === null ? null : this.#interventions.viewOf(id);
-		return view === null
-			? refuse(404, "not-found")
-			: reply(200, this.#interruptViewOf(view, this.#interruptsTarget(id)));
-	}
-
-	#interruptsTarget(id: unknown): string | null {
-		for (const made of this.#interrupts.values()) {
-			const body: Record<string, unknown> = isRecord(made.body) ? made.body : {};
-			if (body.requestId === id && typeof body.targetTurnId === "string") return body.targetTurnId;
-		}
-		return null;
-	}
-
-	/**
-	 * The view of one interruption: the same record as the STOP it is, said in interruption's own vocabulary. `accepted` means the runtime
-	 * took the request; `confirmed-interrupted` is only ever said after the run itself was observed to end as aborted. A request the desk
-	 * refused is `refused`, with its closed reason.
-	 */
-	#interruptViewOf(answered: unknown, open: string | null): Record<string, unknown> {
-		const view = isRecord(answered) ? answered : {};
-		const state = view.state;
-		const ended = view.runEnded;
-		const refused = state === "refused" || state === "awaiting-approval";
-		return {
+	#interruptView(grant: string, id: string): { status: number; body: unknown } {
+		const entry = [...this.#interrupts.values()].find((v) => v.grant === grant && v.requestId === id);
+		const view = this.#interventions?.viewOf(id);
+		if (entry === undefined || view == null) return refuse(404, "not-found");
+		const state =
+			view.state !== "refused" && view.approved && view.runEnded === "aborted"
+				? "confirmed-interrupted"
+				: view.state === "awaiting-approval" || view.state === "dispatching" || view.state === "sent"
+					? "pending"
+					: view.state;
+		return reply(state === "pending" ? 202 : 200, {
 			schemaVersion: ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0,
-			requestId: typeof view.proposalId === "string" ? view.proposalId : null,
-			targetTurnId: open,
-			state: ended === "aborted" ? "confirmed-interrupted" : refused ? "refused" : "accepted",
-			reason:
-				typeof view.reason === "string" ? view.reason : state === "awaiting-approval" ? "needs-terminal" : null,
-			authorizedBy: view.authorizedBy ?? null,
-			runEnded: typeof ended === "string" ? ended : null,
-		};
+			requestId: id,
+			targetTurnId: entry.targetTurnId,
+			state,
+			reason: view.reason,
+			authorizedBy: view.authorizedBy,
+			runEnded: view.runEnded,
+		});
 	}
 
 	#propose(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {

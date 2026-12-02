@@ -166,6 +166,7 @@ interface Command {
 	proposal: EndoInterventionProposalV0;
 	message: string | null;
 	grant: string;
+	interrupt: boolean;
 	session: string;
 	/** The run (by the broker's own count) the request was made in. */
 	run: number;
@@ -201,6 +202,7 @@ export interface InterventionHostV0 {
 	sessionControl?: {
 		covers(grant: string | null, operation: EndoSessionAuthorityOperationV0): boolean;
 		authorize(grant: string | null, operation: EndoSessionAuthorityOperationV0): { authorityId: string } | null;
+		permitsAuthorizedDispatch(grant: string, authorityId: string): boolean;
 	};
 	/** The broker has ended, been disposed or is closing: nothing more is taken or sent. */
 	closed(): boolean;
@@ -432,7 +434,11 @@ export class WorkbenchInterventionsV0 {
 
 	// --- requests -------------------------------------------------------------------------------------------------------------
 
-	propose(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	propose(
+		grant: string,
+		body: Record<string, unknown> | null,
+		interruptTarget?: string,
+	): { status: number; body: unknown } {
 		const members = body === null ? [] : Object.keys(body).sort();
 		// A replay nonce names one act of the page. Seen before in this launch: the request already made is the answer and nothing else
 		// happens (under a session grant a repeated request would otherwise be a second send). It carries no authority.
@@ -452,6 +458,7 @@ export class WorkbenchInterventionsV0 {
 				return made.grant === grant ? reply(200, this.#view(made.command)) : refuse(409, "not-offered");
 		}
 		const operation = body.operation as EndoInterventionOperationV0;
+		if (interruptTarget !== undefined && this.interruptTarget() !== interruptTarget) return refuse(409, "stale-turn");
 		let message: string | null = null;
 		if (operation === "stop") {
 			if (keys !== "operation") return refuse(400, "bad-request");
@@ -466,8 +473,20 @@ export class WorkbenchInterventionsV0 {
 				return refuse(400, "bad-request");
 		}
 		// A duplicate STOP is the one already in flight, not another: the operator's second click changes nothing.
-		const stop = operation === "stop" ? this.#stopInFlight() : null;
+		const stop =
+			operation !== "stop"
+				? null
+				: interruptTarget === undefined
+					? this.#stopInFlight()
+					: ([...this.#commands.values()].find(
+							(c) =>
+								c.view.operation === "stop" &&
+								c.proposal.runStartId === interruptTarget &&
+								c.view.state !== "refused",
+						) ?? null);
 		if (stop !== null) {
+			if (interruptTarget !== undefined && (!stop.interrupt || stop.grant !== grant))
+				return refuse(409, "not-offered");
 			// Its nonce now names that STOP too: replayed after the STOP has settled, it must not become a new one in a later run.
 			if (typeof nonce === "string") this.#remember(nonce, stop, grant);
 			return reply(200, this.#view(stop));
@@ -476,7 +495,11 @@ export class WorkbenchInterventionsV0 {
 		// A steer or queue whose text is one of the terminal's own commands is never covered by a grant (see `#drive`), so it is offered on
 		// the terminal's terms: it waits its turn behind a question already open there.
 		const asCommand = message !== null && endoWorkbenchTerminalCommandInV0(message) !== null;
-		if (!this.offer(operation, asCommand ? null : grant).offered) return refuse(409, "not-offered");
+		if (
+			!this.offer(operation, asCommand || (operation === "stop" && interruptTarget === undefined) ? null : grant)
+				.offered
+		)
+			return refuse(409, "not-offered");
 		let proposal: EndoInterventionProposalV0;
 		try {
 			this.#counter += 1;
@@ -489,6 +512,10 @@ export class WorkbenchInterventionsV0 {
 			});
 		} catch {
 			return refuse(503, "not-recording");
+		}
+		if (interruptTarget !== undefined && proposal.runStartId !== interruptTarget) {
+			this.#h.desk.refuse(proposal.proposalId, "run-changed", "the observed Pi run changed before the proposal");
+			return refuse(409, "stale-turn");
 		}
 		if (!this.#runOpen) {
 			// The run began before this broker saw its start: count it, so its end is seen.
@@ -517,6 +544,7 @@ export class WorkbenchInterventionsV0 {
 			proposal,
 			message,
 			grant,
+			interrupt: interruptTarget !== undefined,
 			session: proposal.session,
 			run: this.#runCount,
 			abort,
@@ -700,7 +728,11 @@ export class WorkbenchInterventionsV0 {
 		// is asked and says so.
 		const asCommand = c.message !== null && endoWorkbenchTerminalCommandInV0(c.message) !== null;
 		const covered =
-			askable && !asCommand ? (this.#h.sessionControl?.authorize(c.grant, asAuthorityOperation(op)) ?? null) : null;
+			askable && !asCommand && (op !== "stop" || c.interrupt)
+				? (this.#h.sessionControl?.authorize(c.grant, asAuthorityOperation(op)) ?? null)
+				: null;
+		if (c.interrupt && covered === null)
+			return settle("not-authorized", "the session authority no longer covers interruption", "not-authorized");
 		if (covered !== null) answer = "allow";
 		try {
 			if (askable && covered === null)
@@ -770,6 +802,12 @@ export class WorkbenchInterventionsV0 {
 				"authorization-expired",
 			);
 		if (!this.#h.granted(c.grant)) return settle("not-authorized", "the page was no longer paired", "not-authorized");
+		if (
+			c.interrupt &&
+			covered !== null &&
+			!this.#h.sessionControl?.permitsAuthorizedDispatch(c.grant, covered.authorityId)
+		)
+			return settle("not-authorized", "the session authority ended before dispatch", "not-authorized");
 		c.view = { ...c.view, state: "dispatching" };
 		let result: PiInterventionApplyResultV0 | null = null;
 		try {

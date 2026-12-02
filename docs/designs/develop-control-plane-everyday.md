@@ -240,7 +240,22 @@ Refusal answers, as status codes:
   was dispatched; the operator's own STOP on the attached terminal (`intervention/propose { operation: "stop" }`) is the only other way in.
 * `400 bad-request` — an unknown member, or a nonce or target outside its shape. Nothing is read out of a request that carries more than it may.
 
-One interrupt per act is in flight; the same nonce returns the one already made, and an everyday interruption asks the terminal nothing.
+One interrupt per act is in flight; the same nonce returns the one already made, and an interruption covered by the session authority asks
+the terminal nothing.
+
+Both brokers honour this route, and the page can rely on the same facts from either:
+
+* **Pi** takes the broker's observed run as the target (`session.runStartId`) and dispatches the STOP through the same desk the terminal's own
+  stop goes through; confirmation is that run ending `aborted`.
+* **Codex** takes the session's own `activeTurnId` and dispatches `turn/interrupt` for exactly that turn; confirmation is `turn/interrupted`
+  or `turn/completed` reported for that same turn. The decision is taken on the controller's approval queue, so the POST waits a bounded
+  moment for it (up to 2 s) rather than replying with the state before a decision was taken: a page that gets `accepted` gets it because the
+  authority authorised the dispatch, not because time had not passed yet.
+* `GET interrupt/<id>` is read **live** from the same ledger, so a page can ask again after the turn ends and see `confirmed-interrupted`
+  without re-requesting anything.
+
+A request that is still waiting on the terminal is reported `refused` with `reason: "needs-terminal"`: from the page's side nothing was
+dispatched and the operator must act at the terminal, which is the honest answer even while the question is open there.
 
 ## 8. Interruption under Strict
 

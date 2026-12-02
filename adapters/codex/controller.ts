@@ -44,7 +44,12 @@ export interface CodexApprovalPromptV0 {
  */
 export type CodexOperationAuthorizationV0 =
 	| { readonly approved: true; readonly mechanism: "terminal-phrase" | "terminal-code" }
-	| { readonly approved: true; readonly mechanism: "session-authority"; readonly authorityId: string }
+	| {
+			readonly approved: true;
+			readonly mechanism: "session-authority";
+			readonly authorityId: string;
+			readonly permitsDispatch?: () => boolean;
+	  }
 	| { readonly approved: false; readonly reason: string };
 
 export type CodexOperationApproverV0 = (
@@ -339,6 +344,15 @@ export class CodexLiveControllerV0 {
 				authorizedAtMs,
 				expiresAtMs: authorizedAtMs + this.#ttlMs,
 			};
+			if (decision.mechanism === "session-authority" && decision.permitsDispatch?.() === false) {
+				return {
+					status: "refused",
+					operation: request.kind,
+					stage: "admission",
+					code: "missing-authority",
+					reason: "Session authority ended before dispatch.",
+				};
+			}
 			// TOCTOU re-verification happens inside adapter.dispatch() against live descriptor & snapshot.
 			return await this.adapter.dispatch(request, proof, { mode: "production", nowMs: authorizedAtMs });
 		} finally {

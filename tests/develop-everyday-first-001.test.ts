@@ -6,7 +6,7 @@
 //
 // What they do NOT prove: containment. The boundary below is a stand-in told what to report (as in the session-authority suite); no agent
 // is confined by it. The clock is injected: these are deterministic facts about the broker's own arithmetic, not observations of a model.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import type {
 	EndoExecutionProtectionStatusV0,
@@ -81,8 +81,8 @@ function setup(
 	};
 	const authority = async (grant: string | null = null, retention: string | null = null) =>
 		(await call("GET", "authority", null, grant, retention)).body;
-	const interrupt = (grant: string, extra: Record<string, unknown> = {}) =>
-		call("POST", "interrupt/request", { ...extra }, grant);
+	const interrupt = (grant: string | null, extra: Record<string, unknown> = {}) =>
+		call("POST", "interrupt/request", { targetTurnId: session.runId, nonce: "a".repeat(24), ...extra }, grant);
 	return { session, desk, clock, asked, broker, call, pair, pairWithCookie, authority, interrupt };
 }
 
@@ -186,7 +186,7 @@ describe("2. Interruption is its own request class", () => {
 		const accepted = await w.interrupt(grant, { targetTurnId: target, nonce: "a".repeat(24) });
 		expect(accepted.status).toBe(202);
 		expect(accepted.body).toMatchObject({
-			state: "accepted",
+			state: "pending",
 			targetTurnId: target,
 			authorizedBy: "session-grant",
 			runEnded: null,
@@ -232,11 +232,90 @@ describe("2. Interruption is its own request class", () => {
 		w.session.runActive = true;
 		w.desk.hold = false;
 		const stopped = await w.interrupt(grant);
-		expect(stopped.body).toMatchObject({ state: "accepted", authorizedBy: "session-grant" });
+		expect((await w.call("GET", `interrupt/${stopped.body.requestId}`, null, grant)).body).toMatchObject({
+			state: "accepted",
+			authorizedBy: "session-grant",
+		});
 		// The same authority cannot send: the send path asks the terminal, which is Strict's whole point.
 		w.session.runActive = false;
 		const prompt = await w.call("POST", "prompt/propose", { message: "hello" }, grant);
 		expect(prompt.body).toMatchObject({ state: "awaiting-approval", approved: false, authorizedBy: null });
 		expect(w.asked).toHaveLength(1);
+	});
+
+	it.each([
+		["runtime-refused", "refused"],
+		["runtime-failed", "unknown"],
+	] as const)(
+		"coalesces concurrent Pi stops and preserves %s instead of guessing acknowledgement",
+		async (reason, state) => {
+			const w = setup();
+			const sibling = setup();
+			const grant = await w.pair(true);
+			const siblingGrant = await sibling.pair(true);
+			w.session.runActive = true;
+			sibling.session.runActive = true;
+			expect((await w.interrupt(null)).status).toBe(401);
+			expect((await sibling.interrupt(grant)).status).toBe(401);
+			const [first, duplicate, concurrent] = await Promise.all([
+				w.interrupt(grant),
+				w.interrupt(grant),
+				w.interrupt(grant, { nonce: "b".repeat(24) }),
+			]);
+			const id = first.body.requestId;
+			expect([first, duplicate, concurrent].map((r) => r.body)).toEqual(
+				Array.from({ length: 3 }, () => expect.objectContaining({ requestId: id, state: "pending" })),
+			);
+			expect(w.desk.applyCalls).toEqual([id]);
+			expect(sibling.desk.applyCalls).toEqual([]);
+			expect((await sibling.call("GET", `interrupt/${id}`, null, siblingGrant)).status).toBe(404);
+			w.desk.release(id, { status: "refused", requestId: w.desk.requestOf(id)!.requestId, reason, detail: reason });
+			await Promise.resolve();
+			expect((await w.interrupt(grant)).body).toMatchObject({ requestId: id, state, runEnded: null });
+			expect(w.desk.applyCalls).toEqual([id]);
+		},
+	);
+
+	it("refuses a stale Pi observation and a run replaced during admission", async () => {
+		const w = setup();
+		const grant = await w.pair(true);
+		w.session.runActive = true;
+		const target = (await w.call("GET", "interrupt/target", null, grant)).body.targetTurnId;
+		expect(target).toBe(w.session.runId);
+		w.session.runId = "endo.event.fake.successor";
+		expect(await w.interrupt(grant, { targetTurnId: target })).toMatchObject({
+			status: 409,
+			body: { error: "stale-turn" },
+		});
+		const propose = w.desk.propose.bind(w.desk);
+		vi.spyOn(w.desk, "propose").mockImplementationOnce((input) => {
+			w.session.runId = "endo.event.fake.successor-again";
+			return propose(input);
+		});
+		expect(await w.interrupt(grant)).toMatchObject({ status: 409, body: { error: "stale-turn" } });
+		expect(w.desk.applyCalls).toEqual([]);
+		expect(w.asked).toEqual([]);
+	});
+
+	it("does not dispatch or fall back to the terminal when Pi authority is revoked during authorization", async () => {
+		const w = setup();
+		const { grant, retention } = await w.pairWithCookie(true);
+		w.session.runActive = true;
+		const authorize = w.desk.authorize.bind(w.desk);
+		vi.spyOn(w.desk, "authorize").mockImplementationOnce((...args) => {
+			const recorded = authorize(...args);
+			expect(w.broker.revokeSessionControl()).toBe(true);
+			return recorded;
+		});
+		expect((await w.interrupt(grant)).body).toMatchObject({ state: "refused", reason: "not-authorized" });
+		expect(w.desk.applyCalls).toEqual([]);
+		expect(w.asked).toEqual([]);
+		expect((await w.call("POST", "pair/resume", {}, null, retention)).body).toMatchObject({ grant });
+		expect((await w.authority(null, retention)).authority).toMatchObject({
+			state: "none",
+			ended: "revoked-on-terminal",
+		});
+		await w.pair(true);
+		expect((await w.call("POST", "pair/resume", {}, null, retention)).status).toBe(401);
 	});
 });

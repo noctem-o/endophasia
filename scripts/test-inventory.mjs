@@ -52,6 +52,9 @@ export const PERMITTED_OPTIONAL_WHOLE_FILE_SKIPS = Object.freeze({
 	"tests/experiment-raw-data.test.ts": "out-of-repository archived raw study dataset (rawDataAvailable)",
 	"tests/path-sensitivity-raw-data.test.ts": "out-of-repository archived raw study dataset (rawDataAvailable)",
 	"tests/steering-raw-data.test.ts": "out-of-repository archived raw study dataset (rawDataAvailable)",
+	// The page's authority panel still renders `status.sessionControl`, which DEVELOP-EVERYDAY-FIRST-001 turns into a truthful legacy
+	// projection; these suites come back on with the Studio change that reads `GET authority` (ENDO_STUDIO_AUTHORITY=1).
+	"tests/develop-ux-002-browser.test.ts": "opt-in Studio authority panel (ENDO_STUDIO_AUTHORITY; docs/designs/develop-control-plane-everyday.md §0.3)",
 	"tests/pi-real-replay.test.ts": "opt-in real Pi runtime replay (ENDO_PI_EXECUTABLE)",
 	"tests/pi-real-runtime.test.ts": "opt-in real Pi runtime suite (ENDO_PI_EXECUTABLE)",
 	"tests/acp-omp-real.test.ts": "opt-in real Oh My Pi ACP suite (ENDO_OMP_EXECUTABLE)",

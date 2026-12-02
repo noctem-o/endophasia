@@ -1,0 +1,32 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "C",
+  "standing": "INCONCLUSIVE",
+  "cause": "Operator could not switch tmux panes with Ctrl-B in Ghostty and closed the session",
+  "duplicateLaunch": {
+    "reportedError": "FileExistsError: [Errno 17] File exists: '<run>/logs/c.started.json'",
+    "reachedPhaseSetup": false,
+    "standing": "Correct exclusive start-marker refusal; missing documented abandon procedure"
+  },
+  "recordedTurns": {"pi": 0, "codex": 0},
+  "exits": {"piPane": 0, "codexPane": -2, "launcher": 1, "model": 0, "studio": 1, "observer": -15},
+  "studioDiagnostic": "the cockpit key file is the installation key: Studio keeps a key of its own so the two comparison domains stay apart",
+  "store": {
+    "format": "e4-sentinel-only",
+    "commitmentInventory": "verified",
+    "aggregate": "incomplete-uncertain",
+    "streams": [
+      {"attachment": "pi.concurrent", "committedFrames": 9, "standing": "complete"},
+      {"attachment": "codex.concurrent", "committedFrames": 2, "standing": "incomplete-uncertain", "finding": "uncommitted-suffix"}
+    ]
+  },
+  "cleanup": {"ownedModelExited": true, "survivingExperimentProcessesObserved": 0, "preservedOriginalStore": true},
+  "privateEvidenceSha256": {
+    "startMarker": "f06fb724e32cd5509980e62c5b0e13d582ec9106f793c7e15a0237b6c26edee3",
+    "launcherReceipt": "f311f371fd442f7e87aa15ccdf5c0f1cf4e18ab7df95e0659151cfab6fea7b3b",
+    "studioLog": "9bf8e2cf8309d53fc856ccf78560ff5c907a7dc0524f296d5c132afb4d21ff43",
+    "witnessLog": "7d4703023ab82bb6e723d95144116db922dac8573c0ca12f5e9ab525a8eb423e",
+    "piLog": "9521735d8e67e770c32f75d57f5145f7c2fbb64b6b6e72fed0bbadfd6ff0ebe4",
+    "codexLog": "331bd429ed12c998761dc15fc733879c1f09823569a4a625a7b09cb166eeb5e3"
+  }
+}

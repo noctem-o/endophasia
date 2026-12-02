@@ -1,0 +1,34 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "trial": 3,
+  "synthetic": true,
+  "operatorTerminal": "Ghostty",
+  "complete": true,
+  "fakeProviderCompletions": 1,
+  "realInferenceTurns": 0,
+  "recordedDecision": {"decision": "allow", "confirmation": "terminal"},
+  "operatorClose": true,
+  "watchdogExpired": false,
+  "endoExit": 0,
+  "monotonicSeconds": {
+    "launchToPairCodeWrite": 1.497708,
+    "codeWriteToPairPost": 15.860937,
+    "pairResponseToPromptPost": 36.154882,
+    "promptPostToApprovalQuestionWrite": 0.009632,
+    "fakeReplyResponseToOperatorClose": 5.515592,
+    "operatorCloseToEndoExit": 0.209700,
+    "launchToEndoExit": 73.688259,
+    "launchToFakeProviderClosed": 73.704251
+  },
+  "sameHostEventClockSeconds": {
+    "approvalQuestionWriteToRecordedTerminalAllow": 14.391,
+    "recordedTerminalAllowToTurnStart": 0.018,
+    "turnEndToRecordedDetach": 5.683
+  },
+  "store": {"format": "legacy-only", "standing": "complete", "frames": 32, "bytes": 20526},
+  "privateEvidenceSha256": {
+    "timeline": "cefaf8a0e4eb9a126aaab08ea381443773bca6b6fbcbe804883803ff73776834",
+    "result": "6421f9441a74a0f3c8b77b288969fe083e9502d0c6df998443b8c19c4beb4686",
+    "eventLog": "12e069f200be68e8196d13debe7333292f3b583a9e10d3761985eb59e8e0ebab"
+  }
+}

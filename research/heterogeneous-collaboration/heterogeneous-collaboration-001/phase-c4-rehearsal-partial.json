@@ -1,0 +1,27 @@
+{
+  "phase": "C4-rehearsal",
+  "synthetic": true,
+  "standing": "partial-no-shared-witness",
+  "pin": "fee1e86aa680a98694eaf29ab1a8df5071e00dd9",
+  "timingsMs": {
+    "codexPromptQuestionToApproval": 16852,
+    "codexStopQuestionToApproval": 5948,
+    "piProposalToAllowEventClockOnly": 14460,
+    "piPairCodeToBrowserReceived": 14067.826353,
+    "piPairedToPromptReceived": 33242.285763,
+    "piPromptReceivedToApprovalQuestion": 15.626877,
+    "siblingActiveToCommittedStopUpper": null,
+    "laterSiblingReadWitnessMargin": null
+  },
+  "committed": {
+    "aggregate": "complete", "inventory": "verified",
+    "piFrames": 55, "syntheticPiReads": 6, "codexFrames": 16,
+    "exactTargetStopAccepted": true, "codexNativeOutcome": "interrupted"
+  },
+  "cleanup": { "codexPaneExit": 0, "piPaneExit": 124, "remainingOwnedProcesses": 0 },
+  "witness": { "bytes": 0, "reason": "fake HOME made the valid private lab path fail the observer allowlist" },
+  "privateEvidenceSha256": {
+    "piLog": "570d5cfe7d0ac4b894b077f8015e14db75a57743fe10b3a9792e3a351b357ead",
+    "codexLog": "1d6cbb8beaa2dd0d0a9f13d6b753d9390fba4ed47a290cd3cb6c109d0908560f"
+  }
+}

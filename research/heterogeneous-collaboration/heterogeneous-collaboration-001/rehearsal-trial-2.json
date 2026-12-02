@@ -1,0 +1,35 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "trial": 2,
+  "synthetic": true,
+  "operatorTerminal": "Ghostty",
+  "firstEntry": {"utc": "2026-11-30T07:40:23Z", "error": "ENOENT … lstat '<prepared-root>'", "standing": "unexplained transient; next identical operator invocation started"},
+  "complete": false,
+  "reason": "Real terminal approval and one synthetic turn completed, but no operator close marker; watchdog detached the session",
+  "fakeProviderCompletions": 1,
+  "realInferenceTurns": 0,
+  "monotonicSeconds": {
+    "launchToPairCodeWrite": 1.551068,
+    "codeWriteToPairPost": 18.126909,
+    "pairPostToPairResponse": 0.001184,
+    "pairResponseToPromptPost": 19.316501,
+    "promptPostToApprovalQuestionWrite": 0.009788,
+    "approvalQuestionWriteToPromptResponse202": 0.001634,
+    "fakeProviderPostToResponse200": 0.008657,
+    "launchToFakeProviderResponse": 47.144837,
+    "watchdogToFakeProviderClosed": 0.048346
+  },
+  "sameHostEventClockSeconds": {
+    "approvalQuestionWriteToRecordedTerminalAllow": 8.084,
+    "recordedTerminalAllowToTurnStart": 0.026,
+    "turnStartToTurnEnd": 0.037,
+    "turnEndToOperatorClose": null,
+    "turnEndToWatchdogDetach": 664.859
+  },
+  "store": {"format": "legacy-only", "standing": "complete", "frames": 32, "bytes": 20526},
+  "privateEvidenceSha256": {
+    "timeline": "e921494a5b013e16217cd45dcf3b5e5ecbf61fca3bbac26e518531c212164434",
+    "result": "b3c5e1b165f5780deff72541c1e214506886efbb32666151517a15f3b9587e81",
+    "eventLog": "debb610bfb479be6a725726615cff490e338c57be8b8c3e6e5b3690a23776842"
+  }
+}

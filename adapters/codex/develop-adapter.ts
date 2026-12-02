@@ -989,6 +989,10 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		const dispatchedInstance = this.#instanceId;
 		const threadId = this.#threadId;
 
+		if (request.kind === "stop") {
+			return this.#interrupt(this.#client, threadId, request.targetTurnId!, authority);
+		}
+
 		try {
 			switch (request.kind) {
 				case "prompt": {
@@ -1078,43 +1082,6 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						consequenceObserved: false,
 					};
 				}
-				case "stop": {
-					const targetTurnId = request.targetTurnId!;
-					this.#recordCanonical(
-						"codex.stop-requested",
-						{
-							instanceId: dispatchedInstance,
-							threadId,
-							turnId: targetTurnId,
-							authorizationId: authority.authorizationId,
-						},
-						"authority-decision",
-						targetTurnId,
-					);
-					await this.#client.turnInterrupt({ threadId, turnId: targetTurnId });
-					if (this.#instanceId !== dispatchedInstance || !this.#connected) {
-						return this.#unknownOutcome(
-							"stop",
-							dispatchedInstance,
-							"Codex connection instance changed or disconnected before turn/interrupt reply settled.",
-						);
-					}
-					this.#recordCanonical(
-						"codex.stop-accepted",
-						{ instanceId: dispatchedInstance, threadId, turnId: targetTurnId },
-						"runtime-fact",
-						targetTurnId,
-					);
-					return {
-						status: "accepted",
-						operation: "stop",
-						instanceId: dispatchedInstance,
-						disposition: "interrupt-accepted",
-						turnId: targetTurnId,
-						receiptId: null,
-						consequenceObserved: false,
-					};
-				}
 				default:
 					return {
 						status: "refused",
@@ -1126,19 +1093,6 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 		} catch (error) {
 			if (error instanceof CodexRpcErrorV0) {
-				if (request.kind === "stop") {
-					this.#recordCanonical(
-						"codex.stop-refused",
-						{
-							instanceId: dispatchedInstance,
-							threadId,
-							turnId: request.targetTurnId ?? null,
-							rpcCode: error.code,
-						},
-						"runtime-fact",
-						request.targetTurnId ?? null,
-					);
-				}
 				return {
 					status: "refused",
 					operation: request.kind,
@@ -1162,6 +1116,64 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				error instanceof Error ? error.message : "Codex transport failed mid-dispatch.",
 			);
 		}
+	}
+
+	async #interrupt(
+		client: CodexAppServerClientV0,
+		threadId: string,
+		turnId: string,
+		authority: EndoDevelopAuthorityProofV0,
+	): Promise<EndoDevelopDispatchOutcomeV0> {
+		const instanceId = this.#instanceId;
+		const target = { instanceId, threadId, turnId, authorizationId: authority.authorizationId };
+		this.#recordCanonical(
+			"codex.stop-requested",
+			{ ...target, mechanism: authority.mechanism },
+			"authority-decision",
+			turnId,
+		);
+
+		try {
+			await client.turnInterrupt({ threadId, turnId });
+		} catch (error) {
+			if (error instanceof CodexRpcErrorV0 || (error instanceof CodexTransportErrorV0 && !error.dispatched)) {
+				this.#recordCanonical(
+					"codex.stop-refused",
+					{
+						...target,
+						...(error instanceof CodexRpcErrorV0
+							? { rpcCode: error.code }
+							: { reason: "transport-not-dispatched" }),
+					},
+					"runtime-fact",
+					turnId,
+				);
+				return {
+					status: "refused",
+					operation: "stop",
+					stage: "runtime",
+					code: "runtime-refused",
+					reason: sanitizeText(error.message, 256),
+				};
+			}
+			this.#recordCanonical("codex.stop-unknown", target, "runtime-fact", turnId);
+			return this.#unknownOutcome("stop", instanceId, "No conclusive reply to turn/interrupt.");
+		}
+
+		if (this.#instanceId !== instanceId || !this.#connected) {
+			this.#recordCanonical("codex.stop-unknown", target, "runtime-fact", turnId);
+			return this.#unknownOutcome("stop", instanceId, "Codex connection changed before turn/interrupt settled.");
+		}
+		this.#recordCanonical("codex.stop-accepted", target, "runtime-fact", turnId);
+		return {
+			status: "accepted",
+			operation: "stop",
+			instanceId,
+			disposition: "interrupt-accepted",
+			turnId,
+			receiptId: null,
+			consequenceObserved: false,
+		};
 	}
 
 	/**

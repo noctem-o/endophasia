@@ -338,9 +338,9 @@ socket's `finish` message) does not: the workbench keeps working. A request cann
 | `dispatching` / `sent` | Approved in the terminal. Being sent / Sent to Pi. Waiting for its reply | the request record exists |
 | `accepted` | Pi accepted it. That is a reply, not proof the message was used (STOP: Pi acknowledged the stop request) | `intervention.accepted` |
 | `refused` | Not sent (with the reason), or Pi refused it | the gate's or Pi's refusal |
-| `unknown` | Outcome unknown: it was sent, and Pi's reply was not seen. It may have taken effect | a request with no usable reply |
+| `unknown` | Outcome unknown: the request may have reached Pi, but no conclusive reply was seen | `intervention.unknown` for STOP if recording is still available; otherwise the request without a usable reply |
 
-A timeout or lost connection after the request was written is **unknown**, not refused, whatever the desk's `runtime-failed` record says.
+A timeout or lost connection after the request was written is **unknown**, not refused. Older records, and the steer/queue path, may carry `runtime-failed` instead; that reason is not a native refusal.
 
 **Consumption** is the established rule (`endoFindConsumptionV0`): a later captured model request carries the message **one more time**.
 It reads the capture, so it is checked only when the operator presses *Check evidence* (or when the session closes), never per poll. Since

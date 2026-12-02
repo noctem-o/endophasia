@@ -1,0 +1,39 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "B Pi",
+  "liveTrial": 4,
+  "standing": "PASS",
+  "synthetic": false,
+  "approval": {"decision": "allow", "confirmation": "terminal"},
+  "operatorApprovedPrompts": 1,
+  "harnessRunsCompleted": 1,
+  "providerRequests": 2,
+  "tool": {"name": "read", "completed": true},
+  "fixtureCheck": {"actual": 5, "expected": 0, "correctDefectAndTest": true},
+  "reportedUsageByRequest": [
+    {"input": 7261, "output": 70, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0, "totalTokens": 7331},
+    {"input": 29, "output": 293, "cacheRead": 7330, "cacheWrite": 0, "reasoning": 0, "totalTokens": 7652}
+  ],
+  "engine": {
+    "contextTokens": 32768,
+    "generatedTokenLimit": 768,
+    "reasoningTarget": 192,
+    "contextMiB": 657,
+    "computeMiB": 209,
+    "modelMiB": 15279,
+    "selfMiB": 16146,
+    "engineFreeMiBAtFinalFit": 3434,
+    "finalSlotTokens": 7651,
+    "finalSlotTruncated": false
+  },
+  "cleanup": {"operatorClose": true, "paneExit": 0, "launcherExit": 0, "modelExit": 0, "workerReceipt": true, "legacyWriterReleased": true},
+  "store": {
+    "format": "legacy-only", "standing": "complete", "frames": 44, "bytes": 27646,
+    "verifiedPrefixSha256": "080b3b66eb396d1436f033af212f4681bf21db9b34fb7e941412f7c6c2c816cb"
+  },
+  "privateEvidenceSha256": {
+    "serverLog": "bc26262c6c5786890b772e08afff87216e344db5be01165fe57e2d1754a38cd8",
+    "eventLogBeforeCodex": "3a05152724f6e6c5cf894635069487d7acce0c9f129e65fb74d3095b352318bf",
+    "modelExit": "23f6eeae52acbf261214d89a3f9d5a042d1e8147df98d2c80fa2d489d84c38cb"
+  }
+}

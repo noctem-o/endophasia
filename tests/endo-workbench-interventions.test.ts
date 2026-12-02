@@ -386,10 +386,8 @@ describe("a stop", () => {
 		t.approval.answer("allow");
 		await settle();
 		t.desk.release(view.proposalId, {
-			status: "refused",
+			status: "unknown",
 			requestId: "r",
-			reason: "runtime-failed",
-			detail: "Pi did not answer within 10000ms",
 		});
 		await settle();
 		expect((await t.status()).interventions[0]).toMatchObject({ state: "unknown", reason: null });

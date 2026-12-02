@@ -1,0 +1,63 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "phase": "C",
+  "standing": "FAIL-required-gate",
+  "criteria": {"C1": "PASS", "C2": "PASS", "C3": "FAIL", "C4": "FAIL", "C5": "INCONCLUSIVE"},
+  "timingsSeconds": {
+    "paneCoexistence": 137.415624,
+    "modelReady": 7.017696,
+    "stageEnd": 219.743846,
+    "stageCeiling": 450,
+    "activeOverlapLower": 2.029857,
+    "activeOverlapUpper": 2.546215
+  },
+  "activeTiming": {"matchingWatermarkSamples": 1570, "basis": "local sampled prefixes matched to the globally verified final histories", "exactProviderOverlap": null},
+  "interruption": {
+    "verifiedAuthorizedStopRequests": 0,
+    "verifiedAcceptedStops": 0,
+    "verifiedTarget": null,
+    "piTerminal": "stop (normal completion following tool continuation)",
+    "codexTerminal": "completed",
+    "siblingProgressAfterTargetedStop": null,
+    "codexContinuedAfterNaturalPiCompletion": true
+  },
+  "store": {
+    "format": "e4-sentinel-only",
+    "standing": "complete",
+    "inventory": "verified",
+    "sharedLegacyEventLogPresent": false,
+    "findings": [],
+    "streams": [
+      {"attachment": "pi.concurrent", "frames": 44, "bytes": 27974, "prefixSha256": "7a4330f58e5947236bc29b3a00598a705a21c9fa0df85b176e97a8fd63914085"},
+      {"attachment": "codex.concurrent", "frames": 21, "bytes": 15763, "prefixSha256": "97dfe8ab0372b86e41d8b52efd584de17808055b4fd28eb81f34077b57e3da3f"}
+    ]
+  },
+  "copyOnlyMissingSiblingObservation": {
+    "untouchedStudioPositions": {"pi.concurrent": [1, 44], "codex.concurrent": [1, 21]},
+    "copiedMissingAttachment": "codex.concurrent",
+    "globalFinding": "committed-log-loss",
+    "piLocalStanding": "complete",
+    "piLocalPositions": 44,
+    "piStudioPositionsWithMissingSibling": 0,
+    "piStudioWitness": "Verified timeline unavailable.",
+    "coordinatorCount": "unavailable"
+  },
+  "cleanup": {
+    "piPaneExit": 0, "codexPaneExit": 0, "launcherExit": 0, "modelExit": 0, "studioExit": 0, "witnessExit": -15,
+    "ownedWorkerReceipt": true, "codexScopeCleanup": "confirmed", "remainingExperimentProcessesObserved": 0,
+    "nativePiContinuationReopen": "NOT RUN"
+  },
+  "usage": {
+    "piFirst": {"input": 7310, "output": 65, "cacheRead": 0, "reasoning": 0},
+    "piContinuation": {"input": 29, "output": 196, "cacheRead": 7374, "reasoning": 0},
+    "codexFinalCumulative": {"input": 23030, "cachedInput": 22656, "output": 456, "reasoning": 0, "total": 23486, "costUsd": null}
+  },
+  "privateEvidenceSha256": {
+    "witnessLog": "c9896d69950588e79e84d89fdf4594df64332a2935b611a6158efa077f27cf0d",
+    "piLog": "005464bc555da2240ece9377d27ea5f7ad66fda23abc3133a67fcfd9a709fbd8",
+    "codexLog": "bb0c0b42041c0d620bd21661c1df0fcee538fd75b109a118936622b39e3916e1",
+    "serverLog": "9203096c4873cef48507c447c781638b047fc3fc5eedae7d7e7f9f2c85b8b50a",
+    "launcherExit": "6e2238b416fdd9317cb1d5b0662b832cf27c985ae8d147d531c7d503172fa359",
+    "modelExit": "3b2288011241b75a279f93bfe68ce4cf0d54da3d42229b66e21cc7755f261fbf"
+  }
+}

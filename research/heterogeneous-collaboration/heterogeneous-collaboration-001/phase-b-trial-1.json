@@ -1,0 +1,39 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "trial": 1,
+  "phase": "B Pi",
+  "standing": "INCONCLUSIVE",
+  "stopReason": "Stage watchdog expired before an approved prompt or inference was recorded",
+  "terminalExit": 1,
+  "launcherExit": 1,
+  "paneWatchdogExit": 124,
+  "ownedModelExit": 0,
+  "modelReadySeconds": 7.068159,
+  "modelReadyToPaneExitSeconds": 166.175017,
+  "controllerToOwnedModelExitSeconds": 173.63532,
+  "ownedModelExitAfterPaneSeconds": 0.392144,
+  "stageCeilingSeconds": 195,
+  "originalWallWindowSeconds": 1800,
+  "modelFitMiB": {"device": "CUDA0", "self": 15497, "model": 15279, "context": 181, "compute": 36},
+  "effectiveServer": {"host": "127.0.0.1", "port": 18091, "slots": 1, "contextPerSlot": 4096},
+  "modelCleanup": {"receiptPresent": true, "ownedModelPidAbsent": true, "experimentListenersAbsent": true},
+  "turns": {"pi": 0, "codex": 0},
+  "observedCompletionRequests": 0,
+  "legacy": {
+    "classification": "legacy-only",
+    "frames": 9,
+    "bytes": 6856,
+    "standing": "complete",
+    "commitmentInventory": "not-required",
+    "verifiedPrefixSha256": "4857e161eaafd847c92e4ceb539b7ed7992928ef815ab044c139a1701f4f3e20",
+    "eventLogSha256": "141f3cc88c452b7567549d1693ba1f5b8664a38fc3bde3057c8b2dc643987cd9",
+    "registryLogSha256": "53f7ae0ae5b422b01a246ba43345e124e7caeb6d907b20faab512f91bccdba0e",
+    "registryRecords": 14,
+    "sessionState": "detached"
+  },
+  "privateEvidenceSha256": {
+    "serverLog": "dc3381a4127a8fbbccf233d60ee67f2108da6a5536c4aa48b84d164dd7cf6149",
+    "launcherExit": "d8d3c5470a45de7ca801dd22f7ea4958392d910e7691e52d83387ca084be9b57",
+    "modelExit": "9d0f250052ac7917cd2dcf671a92f735856a2915a1b3db0519445987edcdddf9"
+  }
+}

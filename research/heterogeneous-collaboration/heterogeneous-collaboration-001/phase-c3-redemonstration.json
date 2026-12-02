@@ -1,0 +1,23 @@
+{
+  "phase": "C3",
+  "standing": "pass",
+  "pin": "fee1e86aa680a98694eaf29ab1a8df5071e00dd9",
+  "controlledLoss": {
+    "intactPiPositions": 54, "intactCodexPositions": 24,
+    "degradedPiPositions": 54, "degradedPiExplicitLocalStanding": "complete",
+    "missingCodexPositions": 0, "missingFinding": "committed-log-loss",
+    "coordinatorGlobalCount": "unavailable", "unchangedSourceFiles": 14,
+    "browserProbeSeconds": 1.289
+  },
+  "pairedIsolation": {
+    "firstAttempt": { "childCapSeconds": 98, "exit": 0, "pairedSamples": 5, "standing": "same-attachment-only" },
+    "distinctAttempt": {
+      "childCapSeconds": 98, "exit": 0, "pairedSamples": 4, "boundAttachment": "codex.c3-pair",
+      "observedSelection": "attachment:codex.concurrent", "operatorReportedSelection": "attachment:pi.concurrent",
+      "selectionVerification": "global", "targetUnchanged": true, "strict": true,
+      "sessionControl": "none", "beforeToAfterWitnessMs": 4286.382498,
+      "turns": 0, "stops": 0, "targetFrames": 4, "unchangedSourceFiles": 14,
+      "privateWitnessSha256": "24666d5a2518de3af93a2f3c0966c2fb6f871f3deb2ce32304a458d114a00ab0"
+    }
+  }
+}

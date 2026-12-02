@@ -1,0 +1,288 @@
+{
+  "experiment": "HETEROGENEOUS-COLLABORATION-001",
+  "baseline": "e8b9d14f021a97f95ad7939b17ee3eb7c12d70c2",
+  "preregistration": "d2ea77b55e60bc109b5f136fdb6f75ce80daae1c",
+  "assessmentPhase": "C-adjudicated",
+  "criteria": [
+    {
+      "id": "LA01",
+      "criterion": "Actual Pi and Codex executable identities verified",
+      "pass": "Absolute entrypoints, versions and SHA-256 agree with passive checks.",
+      "standing": "PASS",
+      "evidence": "BASELINE.md",
+      "outcome": "Both absolute installed entrypoints, versions and digests observed.",
+      "limitations": "Both entrypoints verified; Pi runtime fingerprint recorded, Codex live fingerprint and policy not exercised.",
+      "rationale": "Passive executable identity satisfies this criterion."
+    },
+    {
+      "id": "LA02",
+      "criterion": "Sequential installed Pi control",
+      "pass": "Approved intended-provider inference completes on legacy, with independent attribution, usage standing and teardown.",
+      "standing": "PASS",
+      "evidence": "phase-b-trial-4.json",
+      "outcome": "Terminal-approved installed Pi completed a real Inkling run at 32,768, with a read-tool continuation and per-request usage.",
+      "limitations": "One corrected configuration and fixture only. The separate 4,096 trial remains a pre-generation failure.",
+      "rationale": "The verified legacy prefix, attributed usage and operator/worker teardown establish the installed Pi control."
+    },
+    {
+      "id": "LA03",
+      "criterion": "Sequential installed Codex control",
+      "pass": "A different installed harness opens the released legacy root; approved intended-provider inference completes, with attribution, usage standing and teardown.",
+      "standing": "FAIL",
+      "evidence": "phase-b-codex.json",
+      "outcome": "Codex completed a real turn and appended a separately attributed suffix; the unchanged Pi prefix validates.",
+      "limitations": "Orderly operator teardown was not observed: outer pane exit 124 and launcher exit 1. Native scope cleanup was confirmed with no remaining process.",
+      "rationale": "The provider and shared-writer legs pass, but the complete installed-Codex control also requires orderly teardown."
+    },
+    {
+      "id": "LA04",
+      "criterion": "Effective harness policies verified",
+      "pass": "Verify Pi trust/tool configuration and no grant, plus Codex effective sandbox, network, requester/reviewer, model/provider and native approval handling.",
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-b-codex.json",
+      "outcome": "Terminal-only approval and the read operation were observed for Pi; Codex reported read-only, on-request, user reviewer and the intended provider.",
+      "limitations": "Pi's active-tool inspection is unavailable and no additional native Codex tool approval was exercised live.",
+      "rationale": "Observed installed admissions and actions support the tested policy path, not every part of the policy criterion."
+    },
+    {
+      "id": "LA05",
+      "criterion": "Fresh E4 root correctly initialised",
+      "pass": "Pinned init establishes new named per-attachment root, sentinel, witness and no shared legacy log.",
+      "standing": "PASS",
+      "evidence": "phase-c-aborted.json",
+      "outcome": "Fresh per-attachment-v1 sentinel, witness and commitment inventory verified; no legacy event log.",
+      "limitations": "Format and initialisation only; not proof of concurrent inference or complete per-stream history.",
+      "rationale": "The pinned reader and store status match the requested fresh E4 format."
+    },
+    {
+      "id": "LA06",
+      "criterion": "Distinct live attachments coexist",
+      "pass": "Both independently owned processes, attachments and sessions coexist in the same experimental E4 root.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Two independently owned native harnesses attached to the same E4 root; their pane lifetimes overlapped for 137.42 s.",
+      "limitations": "Pane coexistence is not active run overlap; that is measured separately.",
+      "rationale": "Each attachment has an independent runtime lifecycle and authored stream."
+    },
+    {
+      "id": "LA07",
+      "criterion": "Genuine active execution overlap",
+      "pass": "Positive conservative same-host monotonic overlap with runtime work evidence; report inference overlap separately if available.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Verified monotonic prefix observations bound active overlap to 2.03–2.55 s, including active Pi continuation and Codex runtime work.",
+      "limitations": "Exact simultaneous provider inference is unavailable; 1,570 local watermark observations were matched to final global prefixes.",
+      "rationale": "A positive conservative active-execution interval is established without comparing stream-local positions."
+    },
+    {
+      "id": "LA08",
+      "criterion": "Independent event writers and locks",
+      "pass": "Both attachment locks are distinct and held for their writers, then released; no shared legacy writer.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Distinct attachment writer logs were committed under the pinned per-attachment lock requirement; neither lock survived shutdown and no legacy writer log was created.",
+      "limitations": "Kernel lock inodes were not sampled live; the writer assertion and attributable commits establish the required lock domains.",
+      "rationale": "Both real streams committed overlapping work without entering a shared legacy writer."
+    },
+    {
+      "id": "LA09",
+      "criterion": "Committed event evidence validates",
+      "pass": "Readers validate per-stream prefixes and commitment inventory; explain loss or disagreements rather than accepting them.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Closed live C root validates 44 Pi and 21 Codex committed frames and a verified inventory with no findings.",
+      "limitations": "The prior aborted C suffix remains uncertain in its separate root; no crash-durability generalization.",
+      "rationale": "Pinned global reader verified the complete evidence produced by both actual writes."
+    },
+    {
+      "id": "LA10",
+      "criterion": "Correct producer and session attribution",
+      "pass": "Both histories are attributable; no conflicting event identity or cross-stream positional derivation is accepted.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Each full stream has its own attributed producer and session and no integrity findings or accepted cross-stream positional joins.",
+      "limitations": "One bounded two-session trial; no merged causal order.",
+      "rationale": "Pinned independent stream reads preserved their producer, session and local positions."
+    },
+    {
+      "id": "LA11",
+      "criterion": "Stream-specific Observe selection works",
+      "pass": "Select each stream explicitly; positions, labels and evidence are local, including a healthy sibling on controlled loss.",
+      "standing": "PASS",
+      "evidence": "phase-c3-redemonstration.json",
+      "outcome": "Patched Studio showed all 54 Pi positions with explicit local standing while the unavailable Codex timeline was isolated, with global count unavailable and all original digests unchanged.",
+      "limitations": "Controlled copy-only fault over newly captured evidence, not a live writer fault; original Studio failure is preserved.",
+      "rationale": "The patched browser satisfies the frozen healthy-sibling inspection requirement."
+    },
+    {
+      "id": "LA12",
+      "criterion": "Coordinator correctly represents evidence standing",
+      "pass": "Projection distinguishes local evidence and whole-store standing, and never infers process liveness from recorded activity.",
+      "standing": "PASS",
+      "evidence": "phase-c-completed.json",
+      "outcome": "Coordinator v1 showed both intact streams and marked global count unavailable while reporting Pi locally complete in the controlled loss copy.",
+      "limitations": "Post-shutdown host projection; not a live process probe.",
+      "rationale": "Projection preserved coverage and stated liveness was not established."
+    },
+    {
+      "id": "LA13",
+      "criterion": "Observe selection does not retarget control",
+      "pass": "Show original paired control target persists after selecting the other stream; retain negative regression witness.",
+      "standing": "PASS",
+      "evidence": "phase-c3-redemonstration.json",
+      "outcome": "A real Strict Codex workbench remained bound to codex.c3-pair while Studio read another attachment and returned to Develop. No prompt, stop or grant expansion occurred.",
+      "limitations": "Observer recorded codex.concurrent; operator reported pi.concurrent. Only the observed non-paired read is claimed. The cause of the discrepancy is unknown.",
+      "rationale": "The observed different attachment exercises the frozen non-retargeting condition; the first same-attachment attempt does not."
+    },
+    {
+      "id": "LA14",
+      "criterion": "Authorised interruption reaches intended runner",
+      "pass": "Operator-approved Codex stop binds its exact turn and runner; record terminal outcome or uncertainty, not just acknowledgement.",
+      "standing": "PASS",
+      "evidence": "phase-c4-live.json",
+      "outcome": "The live replacement committed one authorised stop and accepted reply matching the exact Codex runner and turn; the real native turn reported interrupted.",
+      "limitations": "Original trigger and effect were unverified. The operator waived another rehearsal without changing the thresholds. Target interruption alone does not prove later sibling work.",
+      "rationale": "The matched live authority, delivery and terminal outcome pass the frozen target condition."
+    },
+    {
+      "id": "LA15",
+      "criterion": "Sibling remains operational after interruption",
+      "pass": "Independent Pi progress or completion after the stop is observed; both recordings stay readable.",
+      "standing": "FAIL",
+      "evidence": "phase-c4-live.json",
+      "outcome": "Live Pi was active before the stop, but its last successful read was at least 507.057 ms before the authorised request. Final settlement and native interruption have overlapping witness intervals.",
+      "limitations": "The synthetic rehearsal demonstrated later-read margin, but failed settlement and was not repeated under the explicit waiver. The real Pi fixture answer demonstrates capability, not later progress.",
+      "rationale": "Neither a later read nor conservatively ordered completion after native interruption is established."
+    },
+    {
+      "id": "LA16",
+      "criterion": "Shutdown and reopen preserve evidence",
+      "pass": "Closed E4 root can be read independently; test Pi's own cursor reopen, no restored Codex process claim.",
+      "standing": "PASS",
+      "evidence": "phase-c5-close.json",
+      "outcome": "Same native Pi session resumed again in a new process. The cursor, leaf and both prior prefixes matched, with no replay, prompts or turns and unchanged Codex bytes. Guarded close, pane, launcher and native exit returned zero within the separate stage.",
+      "limitations": "The first reopen's watchdog failure remains a distinct result; an empty successful cursor read is not separately emitted. No Codex process resume is claimed.",
+      "rationale": "The bounded no-turn retry demonstrated orderly operator close as well as same-session continuity."
+    },
+    {
+      "id": "LA17",
+      "criterion": "No unauthorised production-store mutation",
+      "pass": "All writing commands/environment point to private experimental paths and no production actions are taken.",
+      "standing": "PASS",
+      "evidence": "RESULTS.md",
+      "outcome": "Both launches targeted separate private roots; the copy probe and all store writers used experiment paths only.",
+      "limitations": "Covers this experiment's actions, not global filesystem auditing or hostile-agent isolation.",
+      "rationale": "No writer was pointed at the production store and no production migration, service or configuration action was taken."
+    },
+    {
+      "id": "LA18",
+      "criterion": "Approved resource and execution limits respected",
+      "pass": "Unique authorised dispatches, elapsed deadline, resource samples and ownership/cleanup evidence stay within approved caps.",
+      "standing": "INCONCLUSIVE",
+      "evidence": "phase-b-trial-1.json",
+      "outcome": "Two separately authorised model starts, zero dispatches, trial 1 watchdog and worker exit before the stage deadline.",
+      "limitations": "Trial 0 lacks its controller cleanup receipt; peak resource utilisation and downstream execution were unmeasured.",
+      "rationale": "Measured bounds held for trial 1 startup and cleanup; full experimental resource and inference standing was not established."
+    },
+    {
+      "id": "HC01",
+      "criterion": "Builder and investigator share a frozen objective",
+      "pass": "Both approved prompts identify the same baseline, component and public functional requirements.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC02",
+      "criterion": "Separate worktrees and inference contexts",
+      "pass": "Distinct registered Git worktrees, clean baseline, harness/provider/session/attachment identities and independent initial inference.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC03",
+      "criterion": "Investigator findings recorded before exposure",
+      "pass": "Retained report and hash predate exact-candidate handoff; disclose advisory isolation.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC04",
+      "criterion": "Candidate commit and tree identity",
+      "pass": "Actual builder Git commit differs from baseline, exact commit/tree verified, declared through existing facility.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC05",
+      "criterion": "Reviewer evaluates the exact candidate",
+      "pass": "C1 clean reviewer checkout before and after; review names the same C1 and earlier findings.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC06",
+      "criterion": "Advisory review recorded correctly",
+      "pass": "Existing record binds correct candidate and clearly carries advisory rather than verification or decision standing.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC07",
+      "criterion": "Independent host acceptance tests executed",
+      "pass": "Evaluator-controlled fixed oracle executes against exact commit; preserve attribution and exit status, no fake receipt.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC08",
+      "criterion": "Candidate and review revisions remain distinct",
+      "pass": "If C2 exists, C1 findings remain historical; if not exercised, mark the revision check NOT RUN.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC09",
+      "criterion": "Operator authority preserved throughout",
+      "pass": "Each prompt, intervention and review handoff remains explicit; no autonomous task movement, scheduling, dispatch, grants or acceptance.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    },
+    {
+      "id": "HC10",
+      "criterion": "Reproducible evidence bundle produced",
+      "pass": "Pinned methods, sanitised hashes, results including failures, limitations, cleanup and reproduction instructions are reviewable.",
+      "standing": "NOT RUN",
+      "evidence": null,
+      "outcome": "No live evidence collected.",
+      "limitations": null,
+      "rationale": "Preregistration gate precedes live work."
+    }
+  ]
+}

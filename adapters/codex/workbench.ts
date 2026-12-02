@@ -721,12 +721,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// Re-pairing invalidates the prior grant; cancel any pending approvals from the old grant.
 			this.#abortPageRequests("grant-revoked");
 			const token = (answer.body as { grant: string }).grant;
+			this.#retention = null;
+			if (this.#authority.paired(token) === null) return answer;
 			// The retention value is this browser's re-authentication handle for the rest of the session, and it is replaced with
 			// the token by any new pairing. It is never recorded, never logged and never sent to the page as a value it can read.
 			const retention = randomBytes(32).toString("base64url");
 			this.#retention = { value: retention, token };
-			// An authority is issued only if THIS code is the one the terminal armed.
-			this.#authority.paired(token);
 			return { ...answer, retention };
 		}
 		// Everything below requires a live pairing grant.

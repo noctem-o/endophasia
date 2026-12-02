@@ -1,7 +1,7 @@
 # DEVELOP-CONTROL-PLANE-EVERYDAY: the workbench surface Studio consumes
 
-* **Status:** published by DEVELOP-EVERYDAY-FIRST-001 (`feat/develop-everyday-first-001`) for the Studio supervisory thread. This document is the contract; where it and the code disagree, the code is the bug.
-* **Audience:** `studio-ui/` and the Studio supervisory experience. §0 says exactly what the runtime serves today; §1–§9 describe the surface as designed, and where the two differ §0 wins. Studio does need one change to render an Everyday launch truthfully (§0.3).
+* **Status:** published by DEVELOP-EVERYDAY-FIRST-001 (`feat/develop-everyday-first-001`) for the Studio supervisory thread. The served contract is recorded in §0 and §7. The other sections describe the proposed projection where marked.
+* **Audience:** `studio-ui/` and the Studio supervisory experience. §0 says exactly what the runtime serves today; §1–§9 describe the surface as designed, and where the two differ §0 wins. Studio reads the separate authority and interruption routes (§0.3 and §7).
 * **Unchanged:** the transport guards (Host exact, Origin exact and required on POST, Fetch Metadata, `application/json`, bounded body), the URL capability, the pairing code, the origin-scoped cookie rules, the record privacy rules, and the existing read routes.
 
 Every field below is either **existing** (present before this change), **changed** (same name, wider or corrected meaning) or **new**. `status` is not additive (§0.3): its shape is gated exactly by `studio-ui/src/model/workbench-wire.ts`, so new information is served on its own route rather than added to it.
@@ -12,13 +12,13 @@ Every field below is either **existing** (present before this change), **changed
 
 Served: `GET status`, `POST pair`, `GET transcript`, `POST prompt/propose`, `POST prompt/discard`, `GET prompt/<id>`, `POST intervention/propose`, `GET intervention/<id>`, `POST intervention/discard`, `POST intervention/check`, `POST attempt/propose`, `POST session-control/revoke`, `GET workspace/…`, `GET project/…`, and **`GET authority`** on both brokers.
 
-`POST interrupt/request` is served by both brokers (§7). `POST interrupt/<id>` (read) is `GET interrupt/<id>`.
+Both live brokers serve `POST pair/resume`, `GET interrupt/target`, `POST interrupt/request` and `GET interrupt/<id>`. The read-only Studio server does not serve these routes. A plain pairing is not retained across reload; an authority-bearing pairing sets the path-scoped HttpOnly browser-session cookie. `POST pair/resume {}` with that cookie and no grant header returns the **existing** pairing token to memory. It neither arms a code nor issues or extends session authority. An expired, exhausted or revoked authority stays ended; re-pairing replaces the prior pairing and invalidates its cookie.
 
 Not yet served, and described below only as design: `status.live`, `status.approvals`, `status.offers.interrupt`, and the separate `POST session-control/grant`-style routes (no route issues, widens or extends an authority).
 
 ### 0.2 `GET authority` — the new information's own route
 
-Schema `endo.workbench-authority.v0`. Body: `{ schemaVersion, launchId, harness, …view }`, where `view` is exactly §2's `mode` and `protection` plus §4's `authority`. It answers an unpaired, revoked or expired page too, and then reports what that page holds (`state: "none"`, `holder: false`) rather than `401`: a page asks what it holds, not only when it holds it. `armed` is `true` only for the controlling terminal itself and for the holder — a caller that holds nothing is never told a code is waiting.
+Schema `endo.workbench-authority.v0`. Body: `{ schemaVersion, launchId, harness, …view }`, where `view` is exactly §2's `mode` and `protection` plus §4's `authority`. It answers an unpaired, revoked or expired page too. `holder: false` with no ID or operations can mean the launch's authority is active for a different browser; an ended authority reports `state: "none"`. It does not answer `401`: a page asks what it holds, not only when it holds it. `armed` is `true` only for the controlling terminal itself and for the holder — a caller that holds nothing is never told a code is waiting.
 
 ### 0.3 What that means for Studio
 
@@ -36,29 +36,31 @@ refuses a body that carries one member more. Two consequences:
 Everyday authority is not bounded, so that member says `state: "none"`, `grantId: null`, `expiresAtMs: null` while the page may hold a full
 authority — its gate requires an active control to have an end and a send count (`sessionControlConsistent`), which an unbudgeted authority
 does not have. Studio must therefore read `GET authority` for the mode, the protection profile and the authority state; a page that renders
-`status.sessionControl` as the live authority will say "no control" while the page is sending without a phrase. That is the one Studio change
-this runtime asks for, and only the authority panel needs it: the rest of the page keeps working unchanged.
+`status.sessionControl` as the live authority will say "no control" while the page is sending without a phrase. The authority panel, attachment rail and review surface use it; the status wire shape is unchanged.
 
 ## 1. Routes
 
-All routes are under `<origin>/<capability>/workbench/v0/…`, `GET` for reads and `POST` for commands. `x-endo-grant` carries the pairing token when the page holds one. A request with no grant gets `401 grant-required` for everything below except `status`, which answers for an unpaired page with the grant-scoped members withheld.
+All routes are under `<origin>/<capability>/api/v0/workbench/…`, `GET` for reads and `POST` for commands. `x-endo-grant` carries the pairing token when the page holds one. A request with no grant gets `401 grant-required` on grant-gated routes. `status`, `authority` and initial `pair` accept an unpaired caller without disclosing private control scope; `pair/resume` authenticates with the cookie instead.
 
 | Route | Kind | Purpose |
 | :-- | :-- | :-- |
 | `GET status` | read | everything in §2 to §6 |
 | `POST pair { code }` | command | redeem a code shown on the terminal |
+| `POST pair/resume {}` | authentication | resume an existing pairing with the corresponding HttpOnly cookie |
 | `GET transcript?after=<seq>` | read | the live transcript, by watermark |
 | `POST prompt/propose { message, nonce? }` | command | propose and release one prompt |
 | `POST prompt/discard { proposalId }` | command | withdraw a prompt still awaiting approval |
 | `GET prompt/<proposalId>` | read | that prompt's view |
 | `POST intervention/propose { operation, message?, nonce? }` | command | propose a steer or queue |
-| `POST interrupt/request { targetTurnId?, nonce? }` | command | **new**: request a targeted interruption (§7) |
+| `GET interrupt/target` | read | exact active run and workbench target digest (§7) |
+| `POST interrupt/request { targetTurnId, nonce }` | command | request a targeted interruption (§7) |
+| `GET interrupt/<requestId>` | read | current receipt for that request, for the initiating pairing |
 | `POST intervention/discard { proposalId }` | command | withdraw a steer or queue |
 | `GET intervention/<proposalId>` | read | that intervention's view |
 | `POST session-control/revoke {}` | command | **reduce only**: the holder gives its session authority up |
 | `GET workspace/…`, `GET project/…` | read | tasks and project context (unchanged) |
 
-An `intervention/propose` with `operation: "stop"` is still accepted as a **deprecated alias** for `interrupt/request`; it routes to the same machinery and returns the interrupt view. New work should use `interrupt/request`.
+The legacy `intervention/propose` with `operation: "stop"` still returns an intervention view and requires terminal approval; it cannot use standing authority to stop an unspecified run. Studio uses only the target-bound interruption route.
 
 ## 2. Effective interaction mode and protection status
 
@@ -186,7 +188,7 @@ Two shapes, one for what may be proposed and one for what is pending.
 **Staged, then released.** There is no runtime state between "the operator is drafting" and "the runtime may dispatch", and this document does not pretend otherwise:
 
 1. **Staging is page-local.** Studio holds the draft (text, target, mode) in its own state. The runtime never sees a draft, so it can never dispatch one.
-2. **Release is `prompt/propose`** (or `intervention/propose`, or `interrupt/request`). That single call is the release: it records the proposal, binds it to the session, attachment, runner and turn as they are *now*, and either authorises it from the session authority or asks the terminal.
+2. **Release is `prompt/propose`** (or `intervention/propose`, or `interrupt/request`). That single call is the release: it records the proposal, checks the pinned session/attachment/runner and the supplied exact run for interruption, and either authorises it from the session authority or asks the terminal.
 3. **Withdrawal is `prompt/discard`** while the state is `pending`. A request the operator already approved on the terminal cannot be withdrawn (`409 not-withdrawable`) — the broker does not undo a decision it has already acted on.
 
 So a Studio build that shows a staged prompt in a review pane and only calls `prompt/propose` when the operator submits it is exactly right: the staged intent is the page's, the release is the one command, and there is no path by which a staged intent becomes an automatic dispatch.
@@ -202,60 +204,23 @@ A request the authority does not cover (an attempt's brief; a message whose text
 
 ## 7. Targeted interruption
 
-`POST interrupt/request`
+`GET interrupt/target` returns exactly `{ schemaVersion: "endo.workbench-interrupt-target.v0", target, targetTurnId }`. `target` is the current workbench identity digest and must agree with the status this page is controlling. `targetTurnId` is the native Codex turn ID or Pi's observed `runStartId`, or null when none is known. Studio disables Stop without an exact observed ID. It never substitutes a target fetched at click time.
 
-```jsonc
-// request
-{ "targetTurnId": "endo.event.…", "nonce": "act-7f3c1a…" }
-// targetTurnId is the run the caller means to stop, as §0.2's status served it: for Codex the session's own active turn id, for Pi the
-// broker's observed run id (`session.runStartId`). Omit it to interrupt the run that is open when the request is read. nonce is 16–64
-// [A-Za-z0-9_-]: replayed, it returns the interrupt it already made and makes no second one.
+`POST interrupt/request { targetTurnId, nonce }` requires a non-empty ID of at most 256 characters and a 16–64 character nonce drawn from `[A-Za-z0-9_-]`. It carries the `X-Endo-Target` digest like other browser commands. The broker compares the named run at admission; the runner adapter checks before dispatch. A mismatch cannot select a successor. The same nonce within the bounded receipt window returns the same act under the same pairing. Pending, acknowledged and uncertain stops coalesce while their exact run is still active. No UI code retries a stop POST. `GET interrupt/<requestId>` reads the live receipt under the initiating pairing without dispatching anything.
 
-// 202 response — the interrupt's own view; `GET interrupt/<requestId>` returns the same, current
-{
-  "schemaVersion": "endo.workbench-authority.v0",
-  "requestId": "endo.evidence.intervention.proposal.…",  // null when there was nothing to interrupt
-  "targetTurnId": "endo.event.…",                       // the run this request names; null when none was open
-  "state": "accepted",              // "accepted" | "refused" | "unknown" | "confirmed-interrupted"
-  "reason": null,                   // the closed reason, when there is one
-  "authorizedBy": "session-authority", // "session-authority" when the standing authority covered it; null otherwise
-  "runEnded": null                  // how that run ended, once it has: "aborted" is what confirms the interruption
-}
-```
+The interruption receipt uses `endo.workbench-authority.v0` and names `requestId`, `targetTurnId`, `state`, `reason`, `authorizedBy` (the historical wire value `session-grant`), and `runEnded`. The idle answer has no IDs and omits the last two fields. The status and authority schemas did not change.
 
-Outcomes, and how they are established:
+| State | What was observed |
+| :-- | :-- |
+| `pending` (202) | The request has an identity but no conclusive reply yet. |
+| `accepted` | The harness acknowledged the request. A later normal end stays normal. |
+| `confirmed-interrupted` | The exact authorized run was observed to end interrupted. This is an observation, not a causal attribution. |
+| `refused` | A gate or the native runtime refused the request. |
+| `unknown` | No conclusive reply was received; do not retry automatically. With `reason: "no-run"` no run was open when read and no request was made. |
 
-| `state` | Established by | Studio should show |
-| :-- | :-- | :-- |
-| `accepted` | the runtime took the request (the STOP's own accepted disposition) | "stop requested" — not "stopped" |
-| `confirmed-interrupted` | the run itself was observed to end as `aborted` afterwards — the same run, by id | "interrupted" |
-| `unknown` | `reason: "no-run"`: nothing was open to interrupt, and nothing was recorded | "nothing to interrupt" — never retried automatically |
-| `refused` | `reason` is one of `supersedes-pending`, `superseded-by-stop`, `run-gone`, `not-authorized`, … (the intervention chain's own closed reasons) | "not interrupted" + the reason |
+An invalid shape returns `400 bad-request`, an unauthenticated request `401 grant-required`, a different broker target `409 stale-target`, another active run `409 stale-turn`, and absent interruption authority `409 needs-terminal`. A revoked or changed authority at dispatch does not fall back to an approval question. The Codex POST may wait up to two seconds for the live decision; that wait does not convert an unfinished decision into refusal.
 
-Refusal answers, as status codes:
-
-* `409 stale-turn` — the `targetTurnId` named is not the run open now. The interrupt cannot touch its successor: re-read the target before
-  retrying.
-* `409 needs-terminal` — no session authority covers `interrupt` for this page (a Strict launch with a plain code, or no code at all). Nothing
-  was dispatched; the operator's own STOP on the attached terminal (`intervention/propose { operation: "stop" }`) is the only other way in.
-* `400 bad-request` — an unknown member, or a nonce or target outside its shape. Nothing is read out of a request that carries more than it may.
-
-One interrupt per act is in flight; the same nonce returns the one already made, and an interruption covered by the session authority asks
-the terminal nothing.
-
-Both brokers honour this route, and the page can rely on the same facts from either:
-
-* **Pi** takes the broker's observed run as the target (`session.runStartId`) and dispatches the STOP through the same desk the terminal's own
-  stop goes through; confirmation is that run ending `aborted`.
-* **Codex** takes the session's own `activeTurnId` and dispatches `turn/interrupt` for exactly that turn; confirmation is `turn/interrupted`
-  or `turn/completed` reported for that same turn. The decision is taken on the controller's approval queue, so the POST waits a bounded
-  moment for it (up to 2 s) rather than replying with the state before a decision was taken: a page that gets `accepted` gets it because the
-  authority authorised the dispatch, not because time had not passed yet.
-* `GET interrupt/<id>` is read **live** from the same ledger, so a page can ask again after the turn ends and see `confirmed-interrupted`
-  without re-requesting anything.
-
-A request that is still waiting on the terminal is reported `refused` with `reason: "needs-terminal"`: from the page's side nothing was
-dispatched and the operator must act at the terminal, which is the honest answer even while the question is open there.
+In Codex 0.171.0, `turn/interrupt` addresses `{ threadId, turnId }` and returns an empty object on acknowledgement. Terminal confirmation comes from `turn/completed` with the same thread and turn and status `interrupted`. The receipt also compares the Endophasia instance and session. In Pi, `abort` has no native target ID; Endophasia checks the runner and observed run immediately before writing. This proves the local check, not atomic compare-and-abort in the native process. No installed-provider claim follows from fixtures. Pending native approvals remain separate; an interruption does not approve them.
 
 ## 8. Interruption under Strict
 
@@ -263,21 +228,21 @@ Strict keeps per-action terminal approval for **sending new work**. Interruption
 
 * A Strict launch has no session authority unless the operator creates one with the `control` terminal command.
 * If one exists and covers `interrupt`, interruption is authorised by it: one operator action, no terminal round trip, even under Strict.
-* If none exists, `interrupt/request` returns `403 authorization-required` (or 202 with `state: "refused"`, reason `authorization-required`, when it is raised after acceptance — see the wire tests), and the terminal remains the only path. This is the documented boundary, not a silent removal of it: a page cannot interrupt a Strict session that the operator never authorised it to interrupt.
+* If none exists, `interrupt/request` returns `409 needs-terminal` for a paired client, and the terminal remains the only path. This is the documented boundary, not a silent removal of it: a page cannot interrupt a Strict session that the operator never authorised it to interrupt.
 
 ## 9. State Studio should never have to guess
 
 * **Which session is viewed vs which is controlled.** `status` describes exactly one attachment, and every command names its own target. `target` (a digest of launch, attachment, session and runner) is echoed in `status.target` and required by `x-endo-target` on POSTs: a control that belongs to a viewed Observe stream simply fails with `409 stale-target` rather than acting on it.
 * **Whether a control is real.** Each `offers.<operation>.offered` is the runtime's own answer, and `reason` is a fixed sentence the runtime stands behind. A disabled control with a reason is a mechanism; an enabled control with no route is a lie.
-* **Whether an approval crossed attachments.** `approvals[].scope` names the session and attachment, and approval never travels: there is no route that approves, or authorises, anything for another attachment.
+* **Whether an approval crossed attachments.** The current review surface reads `status.command`, `status.interventions` and `status.codex.pendingNativeApprovals` from the one controlling broker. The proposed `status.approvals` member is not served. There is no route that approves or authorises anything for another attachment.
 
 ## 10. Compatibility notes
 
 | Change | Effect on an existing Studio build |
 | :-- | :-- |
 | `mode.requested` no longer takes `"protected"` | A page that rendered `protected` should read `protection.profile === "restricted"` instead. A launch with `--mode protected` still exists and still refuses to start; it reports `mode.requested: "everyday"`, `protection.profile: "restricted"` |
-| `sessionControl` still present | Kept as an alias of `authority` for one release |
-| `offers.stop` still present | Kept as an alias of `offers.interrupt` |
-| `intervention/propose {operation:"stop"}` still accepted | Returns the interrupt view; deprecated |
+| `sessionControl` still present | A legacy bounded-grant view, not an alias for active Everyday authority |
+| `offers.stop` still present | A legacy capability offer; Studio also requires holder authority and an exact active run |
+| `intervention/propose {operation:"stop"}` still accepted | Returns the legacy intervention view and takes the terminal path |
 | `GET authority`, `POST interrupt/request` | New routes: nothing a Studio build already calls changes behaviour. `authority.basis` and `protection.profile` are served only there (not in `status`, whose gate reads it exactly), and `status.sessionControl` no longer reports an ordinary authority (§0.3), so a build that rendered it as one must read `GET authority` instead |
-| `status.live`, `status.approvals`, `status.offers.interrupt` | Designed (§2, §5) but **not served**: `status` is exact-shape gated, so they land with the Studio change that consumes them |
+| `status.live`, `status.approvals`, `status.offers.interrupt` | Designed (§2, §5) but **not served**: `status` is exact-shape gated, so serving them would require a separate versioned change |

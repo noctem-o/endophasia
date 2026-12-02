@@ -217,6 +217,7 @@ export interface EndoInterventionConsequenceV0 {
 	acceptance:
 		| { status: "accepted"; disposition: string | null }
 		| { status: "refused"; reason: string }
+		| { status: "unknown"; reason: string }
 		| { status: "pending"; reason: string };
 	consumption: EndoInterventionConsumptionV0;
 	/**
@@ -240,6 +241,7 @@ export const ENDO_INTERVENTION_KINDS_V0 = {
 	"intervention.request": "runtime-fact",
 	"intervention.accepted": "runtime-fact",
 	"intervention.refused": "runtime-fact",
+	"intervention.unknown": "runtime-fact",
 	"intervention.consumed": "runtime-fact",
 	"intervention.consequence": "evaluation-result",
 } as const;
@@ -343,6 +345,7 @@ export function endoInterventionPayloadProblemV0(kind: string, payload: JsonValu
 		case "intervention.request":
 			return id("requestId") && id("proposalId") && id("authorizationId") ? null : "request ids are required";
 		case "intervention.accepted":
+		case "intervention.unknown":
 		case "intervention.consequence":
 			return id("requestId") ? null : "requestId is required";
 		case "intervention.refused":

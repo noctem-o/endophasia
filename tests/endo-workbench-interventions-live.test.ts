@@ -33,6 +33,7 @@ const temp = (prefix: string) => {
 async function ready(
 	options: {
 		admitted?: boolean;
+		scenario?: string;
 		stepMs?: number;
 		capture?: boolean;
 		yieldMs?: number;
@@ -54,7 +55,7 @@ async function ready(
 	});
 	await pi.checkLocal();
 	if (options.admitted !== false) await pi.studyLive({ authorized: true, stepTimeoutMs: 20_000 });
-	install.setScenario("");
+	install.setScenario(options.scenario ?? "");
 	const session = await pi.openSession();
 	let closed = false;
 	cleanup.push(async () => {
@@ -264,6 +265,36 @@ describe("the broker on the real desk (fake Pi)", () => {
 		// Nothing is offered once the run is over.
 		await t.until("idle", async () => (await t.status()).run === "idle");
 		expect((await t.status()).offers.stop).toMatchObject({ offered: false });
+	}, 60_000);
+
+	it("commits a stop with a lost reply as unknown on the Pi attachment, not refused", async () => {
+		const t = await ready({ scenario: "abort-disconnect", stepMs: 150 });
+		await t.session.prompt("count to forty");
+		await untilStreaming(t.session);
+		const before = t.commands().length;
+		const { proposalId } = (await t.call("POST", "intervention/propose", { operation: "stop" }, t.grant)).body as {
+			proposalId: string;
+		};
+		await t.approve();
+		await t.until("unknown committed", () => events(t.root).some((event) => event.kind === "intervention.unknown"));
+		const chain = events(t.root).filter((event) => event.kind.startsWith("intervention."));
+		expect(chain.map(({ kind }) => kind)).toEqual([
+			"intervention.proposal",
+			"intervention.authorization",
+			"intervention.request",
+			"intervention.unknown",
+		]);
+		expect(chain[3]).toMatchObject({
+			derivedFrom: [chain[2]!.id],
+			payload: { requestId: (chain[2]!.payload as { requestId: string }).requestId },
+		});
+		expect(chain[0]!.payload).toMatchObject({ proposalId });
+		expect(
+			t
+				.commands()
+				.slice(before)
+				.filter((command) => command === "abort"),
+		).toHaveLength(1);
 	}, 60_000);
 
 	it("refuses to offer or send what the runtime's evidence does not admit, and what is not an open run", async () => {

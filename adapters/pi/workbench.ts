@@ -813,11 +813,14 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (answer.status === 200) {
 				this.#pairedTarget = current;
 				this.#interventionReceipts.clear();
-				this.#authority.paired((answer.body as { grant: string }).grant);
+				const { grant } = answer.body as { grant: string };
+				const authority = this.#authority.paired(grant);
+				this.#retention = null;
+				if (authority === null) return answer;
 				// The retention value is this browser's handle for the rest of the launch: a reloaded page sends it instead of the token,
 				// and it is replaced with every pairing, as the token is.
 				const retention = randomBytes(32).toString("base64url");
-				this.#retention = { value: retention, token: (answer.body as { grant: string }).grant };
+				this.#retention = { value: retention, token: grant };
 				return { ...answer, retention };
 			}
 			return answer;

@@ -1223,7 +1223,9 @@ export class PiSessionAttachmentV0 {
 			});
 			return value;
 		} catch (error) {
-			this.#attachmentEvent("control.refused", {
+			const unknown =
+				action === "abort" && !(error instanceof PiRpcRefusalV0 || error instanceof PiControlTargetChangedErrorV0);
+			this.#attachmentEvent(unknown ? "control.unknown" : "control.refused", {
 				capability,
 				action,
 				reason: error instanceof PiRpcRefusalV0 ? "refused" : "failed",

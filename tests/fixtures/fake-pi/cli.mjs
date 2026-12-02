@@ -676,6 +676,7 @@ async function handle(command) {
 			queueUpdate();
 			return respond(id, type, { disposition: "queued" });
 		case "abort":
+			if (has("abort-disconnect")) process.exit(1);
 			if (has("abort-ack-only")) return respond(id, type);
 			if (running !== null) running.aborted = true;
 			while (running !== null) await sleep(5);

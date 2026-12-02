@@ -209,6 +209,7 @@ export const ENDO_COCKPIT_FIELD_SPECS_V0: Readonly<Record<string, readonly EndoC
 		["instanceId", "instanceId", "observed", "string"],
 		["rpcCode", "rpcCode", "reported", "number"],
 	],
+	"codex.stop-unknown": [["instanceId", "instanceId", "observed", "string"]],
 	"codex.turn-started": [["instanceId", "instanceId", "observed", "string"]],
 	"codex.turn-completed": [
 		["instanceId", "instanceId", "observed", "string"],
@@ -299,6 +300,7 @@ export const ENDO_COCKPIT_RECOGNIZED_KINDS_V0: readonly string[] = freezeDeep([
 	"config.thinking-changed",
 	"control.message-refused",
 	"control.refused",
+	"control.unknown",
 	"control.unavailable",
 	"extension.dialog-cancelled",
 	"extension.ui-requested",

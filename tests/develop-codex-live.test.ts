@@ -773,6 +773,39 @@ describe("DEVELOP-CODEX-LIVE-001: D3/D4 governed turns, targeted stop, privacy &
 		}
 	});
 
+	it.each([
+		["runtime-refuse-interrupt", "refused", "codex.stop-refused"],
+		["disconnect-mid-interrupt", "unknown", "codex.stop-unknown"],
+	] as const)("commits the exact stop outcome for %s", async (scenario, status, kind) => {
+		const fx = await createCheckedFixture({ scenario: `slow-turn,${scenario}` });
+		try {
+			const { threadId } = await fx.adapter.open();
+			const controller = new CodexLiveControllerV0({
+				adapter: fx.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const prompt = await controller.requestPrompt("run a slow turn");
+			if (prompt.status !== "accepted" || prompt.turnId === null) throw new Error("expected active turn");
+			expect(await controller.requestStop(prompt.turnId)).toMatchObject({ status, operation: "stop" });
+			const read = readEndoEventStoreV0(fx.root);
+			expect(read.coverage).toMatchObject({ verification: "global", commitmentInventory: "verified" });
+			if (!read.evidence) throw new Error("expected attachment evidence");
+			const events = read.streams.find((s) => s.standing.key === `attachment:${fx.attachmentId}`)?.events ?? [];
+			const stops = events.filter((event) => event.kind.startsWith("codex.stop-"));
+			expect(stops.map((event) => event.kind)).toEqual(["codex.stop-requested", kind]);
+			const authorizationId = (stops[0]!.payload as { authorizationId: string }).authorizationId;
+			const target = { turnId: prompt.turnId, threadId, instanceId: fx.adapter.instanceId, authorizationId };
+			expect(authorizationId).toEqual(expect.any(String));
+			expect(stops[0]).toMatchObject({
+				source: "authority-decision",
+				payload: { ...target, authorityBasis: "terminal-phrase" },
+			});
+			expect(stops[1]).toMatchObject({ payload: target });
+		} finally {
+			await fx.adapter.close();
+		}
+	});
+
 	it("returns unknown (dispatched: true) on transport disconnect mid-dispatch and isolates foreign-thread events", async () => {
 		const fx1 = await createCheckedFixture({ scenario: "disconnect-mid-turn" });
 		try {

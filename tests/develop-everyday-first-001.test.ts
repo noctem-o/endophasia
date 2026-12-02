@@ -318,4 +318,24 @@ describe("2. Interruption is its own request class", () => {
 		await w.pair(true);
 		expect((await w.call("POST", "pair/resume", {}, null, retention)).status).toBe(401);
 	});
+
+	it("does not dispatch a Pi stop when the run changes after admission", async () => {
+		const w = setup();
+		const grant = await w.pair(true);
+		w.session.runActive = true;
+		const targetTurnId = w.session.runId;
+		const authorize = w.desk.authorize.bind(w.desk);
+		vi.spyOn(w.desk, "authorize").mockImplementationOnce((...args) => {
+			const recorded = authorize(...args);
+			w.session.runId = "endo.event.fake.after-admission";
+			return recorded;
+		});
+		expect((await w.interrupt(grant, { targetTurnId })).body).toMatchObject({
+			state: "refused",
+			reason: "run-changed",
+			targetTurnId,
+		});
+		expect(w.desk.applyCalls).toEqual([]);
+		expect(w.asked).toEqual([]);
+	});
 });

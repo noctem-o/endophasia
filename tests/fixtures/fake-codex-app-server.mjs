@@ -708,6 +708,11 @@ function handleMessage(msg) {
 	}
 
 	if (method === "turn/interrupt") {
+		if (scenarios.has("disconnect-mid-interrupt")) process.exit(1);
+		if (scenarios.has("runtime-refuse-interrupt")) {
+			send({ id, error: { code: -32010, message: "simulated turn/interrupt runtime refusal" } });
+			return;
+		}
 		if (activeTurnId === null || params.turnId !== activeTurnId) {
 			send({ id, error: { code: -32602, message: "no matching active turn to interrupt" } });
 			return;

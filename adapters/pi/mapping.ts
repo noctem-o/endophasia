@@ -415,6 +415,8 @@ function livePayload(
 	switch (type) {
 		case "agent_end":
 			return compact({ willRetry: typeof record.willRetry === "boolean" ? record.willRetry : undefined });
+		case "agent_settled":
+			return compact({ aborted: typeof record.aborted === "boolean" ? record.aborted : undefined });
 		case "turn_end": {
 			const message = isRecord(record.message) ? record.message : {};
 			return compact({

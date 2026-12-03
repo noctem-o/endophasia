@@ -177,12 +177,16 @@ Commands that write to a store:
 Commands that run a prompted agent session or an experiment:
   develop [<root> | --root dir] [--harness pi|codex] [--cwd dir] [--project id] [--pi path] ...
                                      the live workbench, in one word: "harness attach ... --control --workbench", without --prompt.
-                                     Needs no registered project and no task; every prompt, steer and stop is approved on this terminal.
-                                     With --harness codex (or "codex session --workbench"), launches a Strict-only live Codex workbench
-                                     (no Everyday grants; every prompt, turn interruption and native Codex approval is confirmed on this terminal)
-                                     [--mode everyday|protected|strict] the mode asked for (default everyday for Pi; Codex is strict only). Everyday is in effect only
-                                     while an execution boundary around the agent is observed as enforced; otherwise Strict runs and the
-                                     terminal says why. Protected starts nothing where it cannot be enforced
+                                     Needs no registered project and no task. Pair the page with a code this terminal marks as carrying
+                                     authority ("control") and it sends prompts, steers, queues and interruptions without asking here for the
+                                     rest of the session; until then, and for everything else, each request is approved on this terminal.
+                                     With --harness codex (or "codex session --workbench"), the same, on a live Codex App Server session: native
+                                     Codex approvals stay one-time and are never covered by that authority.
+                                     [--mode everyday|strict|protected] the interaction mode (default everyday; "strict" approves every send here;
+                                     "protected" is everyday with the restricted protection profile)
+                                     [--protection none|workspace|restricted] what must bound the agent. A profile that is not observed as
+                                     enforced starts nothing at all, rather than running with a weaker one
+                                     [--authority-lifetime 30m] [--authority-max-sends 5] optional ceilings on paired session authority
                                      [--confirm phrase|short] short: a request may be approved by the four-character code this terminal
                                      shows for it (never for an attempt). See research/develop-ux/DEVELOP-UX-002.md
   harness attach <root> ...          start a Pi session

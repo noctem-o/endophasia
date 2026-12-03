@@ -26,11 +26,16 @@ import { CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0 } from "../adapters/codex/native-ap
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../protocol/develop-tasks.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
+import {
+	type EndoExecutionProtectionV0,
+	endoObserveProtectionV0,
+	endoProtectionAtLeastV0,
+} from "../runtime/contracts/execution-protection.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
-import { requireWorkbenchTerminalV0 } from "./workbench.ts";
+import { budgetWords, protectionWords, requireWorkbenchTerminalV0, workbenchAuthorityBudgetV0 } from "./workbench.ts";
 
 const VALUE_FLAGS = new Set([
 	"--attachment",
@@ -42,6 +47,9 @@ const VALUE_FLAGS = new Set([
 	"--project",
 	"--confirm",
 	"--mode",
+	"--protection",
+	"--authority-lifetime",
+	"--authority-max-sends",
 ]);
 const BOOL_FLAGS = new Set(["--ephemeral", "--workbench"]);
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
@@ -151,16 +159,47 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const projectId = flags.get("--project");
 	const confirmFlag = flags.get("--confirm");
 	const modeFlag = flags.get("--mode");
-	if (!workbench && (projectId !== undefined || confirmFlag !== undefined || modeFlag !== undefined)) {
-		throw new TypeError("--project, --confirm and --mode require --workbench");
+	const profileFlag = flags.get("--protection");
+	const budget = workbenchAuthorityBudgetV0(flags);
+	if (
+		!workbench &&
+		(projectId !== undefined ||
+			confirmFlag !== undefined ||
+			modeFlag !== undefined ||
+			profileFlag !== undefined ||
+			budget.lifetimeMs !== undefined ||
+			budget.maxSends !== undefined)
+	) {
+		throw new TypeError("--project, --confirm, --mode, --protection and authority budgets require --workbench");
 	}
-	if (modeFlag !== undefined && modeFlag !== "strict") {
-		throw new TypeError(
-			`Codex workbench is Strict-only in v0 (got --mode ${modeFlag}); omit --mode or pass --mode strict.`,
-		);
+	// The interaction mode decides who authorises a send; the protection profile decides what bounds the agent. They are independent
+	// (docs/designs/develop-everyday-first-001.md §4.1), and `protected` remains a name for everyday-under-restricted.
+	if (modeFlag !== undefined && modeFlag !== "everyday" && modeFlag !== "strict" && modeFlag !== "protected") {
+		throw new TypeError("--mode is everyday, strict or protected");
 	}
+	if (
+		profileFlag !== undefined &&
+		profileFlag !== "none" &&
+		profileFlag !== "workspace" &&
+		profileFlag !== "restricted"
+	) {
+		throw new TypeError("--protection is none, workspace or restricted");
+	}
+	const interactionMode =
+		modeFlag === undefined ? (workbench ? "everyday" : "strict") : modeFlag === "protected" ? "everyday" : modeFlag;
+	const protectionProfile = modeFlag === "protected" ? "restricted" : (profileFlag ?? "none");
 	if (confirmFlag !== undefined && confirmFlag !== "phrase" && confirmFlag !== "short") {
 		throw new TypeError("--confirm is phrase or short");
+	}
+	// A protection profile is a promise about the agent: where it is not observed as enforced, nothing starts at all.
+	if (protectionProfile !== "none") {
+		const seen = endoObserveProtectionV0(hostExecutionProtectionV0());
+		const need = protectionProfile === "restricted" ? "restricted" : "workspace";
+		if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need)) {
+			throw new TypeError(
+				`--protection ${protectionProfile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
+			);
+		}
 	}
 	if (projectId !== undefined && !ENDO_PROJECT_ID_PATTERN_V0.test(projectId)) {
 		throw new TypeError("--project is a project id (endo.project.…) from `endo project add` or `endo project list`");
@@ -196,6 +235,9 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 			...args,
 			...(projectId === undefined ? {} : { projectId }),
 			confirm: (confirmFlag as "phrase" | "short" | undefined) ?? "phrase",
+			mode: interactionMode as "everyday" | "strict",
+			profile: protectionProfile as "none" | "workspace" | "restricted",
+			...budget,
 		});
 	}
 	return withCodexWriter(args, (writer) => runCodexTerminalSession(args, writer));
@@ -421,6 +463,11 @@ interface CodexSessionLaunchArgsV0 {
 export interface CodexWorkbenchLaunchArgsV0 extends CodexSessionLaunchArgsV0 {
 	readonly projectId?: string;
 	readonly confirm: "phrase" | "short";
+	/** The interaction mode and protection profile the command line chose (never inferred here). */
+	readonly mode: "everyday" | "strict";
+	readonly profile: "none" | "workspace" | "restricted";
+	readonly lifetimeMs?: number;
+	readonly maxSends?: number;
 }
 
 async function withCodexWriter(
@@ -521,6 +568,14 @@ async function runCodexWorkbenchWithWriter(
 	let broker: InstanceType<typeof CodexWorkbenchBrokerV0> | null = null;
 	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>> | null = null;
 	let stopSub: (() => void) | null = null;
+	const revokeControl = () => {
+		if (broker === null) return;
+		const had = broker.revokeSessionControl();
+		broker.revokePairing();
+		write(
+			`workbench: ${had ? "session authority ended" : "no session authority was in effect"}; the page is no longer paired. Type \x60pair\x60 for a new code.\n`,
+		);
+	};
 
 	try {
 		const enqueuePrompt = <T>(fn: () => Promise<T>, preemptRepl: boolean, preemptNative = false): Promise<T> => {
@@ -566,6 +621,10 @@ async function runCodexWorkbenchWithWriter(
 								signal: AbortSignal.any([combinedSignal, localAbort.signal]),
 							})
 						).trim();
+						if (answer === "revoke") {
+							revokeControl();
+							return { kind: "preempted" as const };
+						}
 						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
 						return {
 							kind: "decided" as const,
@@ -607,11 +666,29 @@ async function runCodexWorkbenchWithWriter(
 		});
 
 		let aliasOf = (id: string): string => id;
+		const protection: EndoExecutionProtectionV0 = hostExecutionProtectionV0();
 		broker = new CodexWorkbenchBrokerV0({
 			adapter,
 			project: new GitProjectInspectorV0({ cwd: args.projectScope }),
-			protection: hostExecutionProtectionV0(),
+			protection,
 			aliasOf: (id) => aliasOf(id),
+			control: {
+				mode: args.mode,
+				...(args.profile === "none" ? {} : { profile: args.profile }),
+				workspaceRoot: args.projectScope,
+				...(args.lifetimeMs === undefined ? {} : { lifetimeMs: args.lifetimeMs }),
+				...(args.maxSends === undefined ? {} : { maxSends: args.maxSends }),
+			},
+			onSessionControl: (event) => {
+				if (event.type === "granted")
+					write(
+						`\nworkbench: SESSION AUTHORITY is now held by the page that typed that code: ${event.authority.operations.join(", ")} without asking here, in ${event.authority.workspaceRoot}. ${budgetWords(event.authority)} Type \`revoke\` to end it now.\n`,
+					);
+				else if (event.reason !== "closing")
+					write(
+						`\nworkbench: session authority ENDED (${event.reason}) after ${event.sends} send${event.sends === 1 ? "" : "s"}. Every request is approved here again. Type \`control\` for a new authority.\n`,
+					);
+			},
 			...(args.projectId === undefined
 				? {}
 				: {
@@ -645,6 +722,10 @@ async function runCodexWorkbenchWithWriter(
 						);
 						try {
 							const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
+							if (answer === "revoke") {
+								revokeControl();
+								return { approved: false, reason: "not-authorized" };
+							}
 							if (answer === ctx.prompt.requiredPhrase) {
 								return { approved: true, mechanism: "terminal-phrase" };
 							}
@@ -690,13 +771,23 @@ async function runCodexWorkbenchWithWriter(
 		const aliases = cockpitAliasesV0(loadOrCreateEndoDigestKeyV0(launched.key.path));
 		aliasOf = (id) => aliases.id(id);
 
-		const showCode = (): void => {
-			const issued = broker!.issuePairingCode();
-			write(
-				`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). ` +
-					`Type it into the page to read the live Codex transcript and request prompts or turn interruption. ` +
-					`Codex workbench is STRICT-only: every prompt, stop, and native Codex approval is confirmed here.\n`,
-			);
+		const showCode = (control = false): void => {
+			const issued = broker!.issuePairingCode({ control });
+			if (issued.authority !== null)
+				write(
+					[
+						`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). THIS CODE ALSO GRANTS SESSION AUTHORITY.`,
+						`  The page that types it may send ${issued.authority.operations.join(", ")} to this Codex thread WITHOUT asking here,`,
+						`  in ${issued.authority.workspaceRoot}. ${budgetWords(issued.authority)}`,
+						"  Native Codex approvals are NOT covered by it: each stays one-time and is answered here.",
+						"",
+					].join("\n"),
+				);
+			else
+				write(
+					`workbench: pairing code ${issued.code}  (one use; expires ${hhmmss(issued.expiresAtMs)}). ` +
+						`Type it into the page to read the live Codex transcript and request prompts or turn interruption.${issued.refused === null ? "" : ` It carries NO session authority: ${issued.refused}`}\n`,
+				);
 		};
 
 		write(
@@ -706,7 +797,8 @@ async function runCodexWorkbenchWithWriter(
 		);
 		write(
 			"workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
-				"It lets a page READ and ask; only you, here, can approve a prompt, stop, or native Codex request.\n",
+				"It lets a page READ and ask; you, here, approve every send unless this terminal has granted that page session authority, " +
+				"and always approve every native Codex request.\n",
 		);
 		write(`workbench: ${launched.server.baseUrl}/\n`);
 		if (args.confirm === "short") {
@@ -714,8 +806,14 @@ async function runCodexWorkbenchWithWriter(
 				"workbench: --confirm short: prompts and stops may be approved by their 4-character code here (native Codex approvals still require ALLOW ONCE).\n",
 			);
 		}
-		showCode();
-		write("workbench: commands: pair | revoke | status | view | stop | prompt <text> | quit\n");
+		const control = broker.sessionControl();
+		write(
+			args.mode === "everyday"
+				? `workbench: mode EVERYDAY. Type \`control\` for a code that also grants session authority; until then every request is approved here.\n${protectionWords(control.protection, args.profile)}\n`
+				: `workbench: mode STRICT: every prompt, steer and interruption is approved here.\n${protectionWords(control.protection, args.profile)}\n`,
+		);
+		showCode(args.mode === "everyday");
+		write("workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | quit\n");
 
 		while (!shuttingDown && !rlClosed) {
 			const result = await enqueuePrompt(
@@ -745,9 +843,12 @@ async function runCodexWorkbenchWithWriter(
 				showCode();
 				continue;
 			}
+			if (line === "control") {
+				showCode(true);
+				continue;
+			}
 			if (line === "revoke") {
-				broker.revokePairing();
-				write("workbench: pairing grant revoked. Type `pair` for a new code.\n");
+				revokeControl();
 				continue;
 			}
 			if (line === "status") {

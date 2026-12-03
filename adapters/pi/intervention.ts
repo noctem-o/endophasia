@@ -57,7 +57,8 @@ import { PiRpcRefusalV0 } from "./rpc.ts";
 export type PiInterventionApplyResultV0 =
 	| { status: "accepted"; requestId: string; disposition: string | null }
 	| { status: "refused"; requestId: string | null; reason: EndoInterventionRefusalReasonV0; detail: string }
-	| { status: "duplicate"; requestId: string; outcome: "accepted" | "refused" | "pending" };
+	| { status: "unknown"; requestId: string }
+	| { status: "duplicate"; requestId: string; outcome: "accepted" | "refused" | "unknown" | "pending" };
 
 interface RequestStateV0 {
 	request: {
@@ -70,9 +71,13 @@ interface RequestStateV0 {
 	sequence: number;
 	/** When the request was recorded (ISO-8601), to place it among captured requests when no proxy point is known. */
 	recordedAt: string;
-	outcome: { status: "accepted"; disposition: string | null } | { status: "refused"; reason: string } | null;
+	outcome:
+		| { status: "accepted"; disposition: string | null }
+		| { status: "refused"; reason: string }
+		| { status: "unknown" }
+		| null;
 	/** The ids of the acceptance and consumption records, so the consequence can derive from them. */
-	acceptedEventId: string | null;
+	outcomeEventId: string | null;
 	consumedEventId: string | null;
 	consumedEvent: string | null;
 	consumedExchange: number | null;
@@ -160,7 +165,7 @@ export class PiInterventionDeskV0 {
 					sequence: event.sequence,
 					recordedAt: event.at,
 					outcome: null,
-					acceptedEventId: null,
+					outcomeEventId: null,
 					consumedEventId: null,
 					consumedEvent: null,
 					consumedExchange: null,
@@ -168,13 +173,17 @@ export class PiInterventionDeskV0 {
 				});
 				break;
 			case "intervention.accepted":
+			case "intervention.unknown":
 			case "intervention.consumed":
 			case "intervention.consequence": {
 				const state = [...this.#requests.values()].find((entry) => entry.request.requestId === p.requestId);
 				if (state === undefined) break;
 				if (event.kind === "intervention.accepted") {
 					state.outcome = { status: "accepted", disposition: (p.disposition as string | null) ?? null };
-					state.acceptedEventId = event.id;
+					state.outcomeEventId = event.id;
+				} else if (event.kind === "intervention.unknown") {
+					state.outcome = { status: "unknown" };
+					state.outcomeEventId = event.id;
 				} else if (event.kind === "intervention.consumed") {
 					state.consumedEventId = event.id;
 					state.consumedEvent = p.captureEvent as string;
@@ -310,16 +319,18 @@ export class PiInterventionDeskV0 {
 		proposalId: string,
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null = null,
+		guardTarget: string | null = null,
 	): Promise<PiInterventionApplyResultV0> {
 		const pending = this.#inFlight.get(proposalId);
 		if (pending !== undefined)
 			return pending.then((result) => ({
 				status: "duplicate" as const,
 				requestId: result.status === "refused" ? (result.requestId ?? "") : result.requestId,
-				outcome:
-					result.status === "accepted" ? "accepted" : result.status === "refused" ? "refused" : result.outcome,
+				outcome: result.status === "duplicate" ? result.outcome : result.status,
 			}));
-		const run = this.#apply(proposalId, authorizationId, at).finally(() => this.#inFlight.delete(proposalId));
+		const run = this.#apply(proposalId, authorizationId, at, guardTarget).finally(() =>
+			this.#inFlight.delete(proposalId),
+		);
 		this.#inFlight.set(proposalId, run);
 		return run;
 	}
@@ -328,6 +339,7 @@ export class PiInterventionDeskV0 {
 		proposalId: string,
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null,
+		guardTarget: string | null,
 	): Promise<PiInterventionApplyResultV0> {
 		const sent = this.#requests.get(proposalId);
 		if (sent !== undefined)
@@ -337,7 +349,10 @@ export class PiInterventionDeskV0 {
 		const { proposal } = found;
 		const authorization = this.#authorizations.get(authorizationId) ?? null;
 		const message = this.#messageText(proposal);
-		const capability = PI_INTERVENTION_CAPABILITIES_V0[proposal.operation];
+		const exactStop = guardTarget !== null && proposal.operation === "stop";
+		const capability = exactStop
+			? PI_GUARDED_STOP_CAPABILITY_V0
+			: PI_INTERVENTION_CAPABILITIES_V0[proposal.operation];
 		let currentSession: string;
 		try {
 			currentSession = this.currentSession;
@@ -387,21 +402,17 @@ export class PiInterventionDeskV0 {
 			at,
 		};
 		const requestEvent = this.#record("intervention.request", request, [authorization!.eventId]);
+		let disposition: string | null;
 		try {
 			const target = { runner: proposal.runner!, runStartId: proposal.runStartId! };
-			const reply =
-				proposal.operation === "steer"
-					? await this.session.steer(message.text!, target)
-					: proposal.operation === "queue"
-						? await this.session.followUp(message.text!, target)
-						: await this.session.stop(target);
-			const disposition = typeof reply === "string" ? reply : null;
-			this.#record(
-				"intervention.accepted",
-				{ schemaVersion: ENDO_INTERVENTION_SCHEMA_V0, requestId: request.requestId, disposition },
-				[requestEvent.id],
-			);
-			return { status: "accepted", requestId: request.requestId, disposition };
+			if (proposal.operation === "stop") {
+				await (guardTarget === null ? this.session.stop(target) : this.session.stopGuarded(target, guardTarget));
+				disposition = null;
+			} else {
+				disposition = await (proposal.operation === "steer"
+					? this.session.steer(message.text!, target)
+					: this.session.followUp(message.text!, target));
+			}
 		} catch (error) {
 			const reason =
 				error instanceof PiControlTargetChangedErrorV0
@@ -409,6 +420,14 @@ export class PiInterventionDeskV0 {
 					: error instanceof PiRpcRefusalV0
 						? "runtime-refused"
 						: "runtime-failed";
+			if (proposal.operation === "stop" && reason === "runtime-failed") {
+				this.#record(
+					"intervention.unknown",
+					{ schemaVersion: ENDO_INTERVENTION_SCHEMA_V0, requestId: request.requestId },
+					[requestEvent.id],
+				);
+				return { status: "unknown", requestId: request.requestId };
+			}
 			const detail = String((error as Error).message ?? error).slice(0, 500);
 			this.#record(
 				"intervention.refused",
@@ -417,6 +436,12 @@ export class PiInterventionDeskV0 {
 			);
 			return { status: "refused", requestId: request.requestId, reason, detail };
 		}
+		this.#record(
+			"intervention.accepted",
+			{ schemaVersion: ENDO_INTERVENTION_SCHEMA_V0, requestId: request.requestId, disposition },
+			[requestEvent.id],
+		);
+		return { status: "accepted", requestId: request.requestId, disposition };
 	}
 
 	/** Run `listener` when a final `finish` (`{ final: true }`: the session is closing) begins, before the desk waits for applies in flight. */
@@ -425,8 +450,25 @@ export class PiInterventionDeskV0 {
 	}
 
 	/** Whether current evidence admits the runtime capability an operation needs, and if not, why. */
-	admissionFor(operation: EndoInterventionOperationV0): { admitted: true } | { admitted: false; reason: string } {
-		return this.session.admission(PI_INTERVENTION_CAPABILITIES_V0[operation]);
+	admissionFor(
+		operation: EndoInterventionOperationV0,
+		exactStop = false,
+	): { admitted: true } | { admitted: false; reason: string } {
+		return this.session.admission(
+			exactStop && operation === "stop" ? PI_GUARDED_STOP_CAPABILITY_V0 : PI_INTERVENTION_CAPABILITIES_V0[operation],
+		);
+	}
+
+	get exactWorkbenchInterrupt(): boolean {
+		return this.session.exactWorkbenchInterrupt;
+	}
+
+	interruptTarget(): string | null {
+		return this.session.guardedRunTarget;
+	}
+
+	applyGuardedStop(proposalId: string, authorizationId: string, target: string): Promise<PiInterventionApplyResultV0> {
+		return this.apply(proposalId, authorizationId, null, target);
 	}
 
 	/**
@@ -696,7 +738,9 @@ export class PiInterventionDeskV0 {
 						? { status: "accepted", disposition: state.outcome.disposition }
 						: state.outcome?.status === "refused"
 							? { status: "refused", reason: state.outcome.reason }
-							: { status: "pending", reason: "Pi had not replied when the consequence was recorded" },
+							: state.outcome?.status === "unknown"
+								? { status: "unknown", reason: "No conclusive reply to Pi's abort" }
+								: { status: "pending", reason: "Pi had not replied when the consequence was recorded" },
 				consumption,
 				effect: this.#effect(state),
 			};
@@ -704,7 +748,7 @@ export class PiInterventionDeskV0 {
 			this.#record(
 				"intervention.consequence",
 				consequence,
-				[state.eventId, state.acceptedEventId, state.consumedEventId].filter((id): id is string => id !== null),
+				[state.eventId, state.outcomeEventId, state.consumedEventId].filter((id): id is string => id !== null),
 			);
 		}
 	}
@@ -759,3 +803,5 @@ export class PiInterventionDeskV0 {
 		});
 	}
 }
+
+import { PI_GUARDED_STOP_CAPABILITY_V0 } from "./run-guard.ts";

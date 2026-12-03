@@ -62,7 +62,7 @@ import {
 	ENDO_EVOLVE_PROTECTED_EXPERIMENTS_ABSENT_V0,
 	type EndoEvolveProtectedExperimentsObserverV0,
 } from "../protocol/protected-experiment-observation.ts";
-import type { EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import type { EndoCockpitWorkbenchReplyV0, EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
 import { readEndoCockpitCompareCandidatesV0, readEndoCockpitSelectedComparisonV0 } from "./candidates.ts";
 import {
 	EndoCockpitComparisonRefusalV0,
@@ -217,7 +217,7 @@ export interface EndoCockpitServerV0 {
 /** The largest prompt (16 KiB) with every byte escaped (a quote, a backslash or a newline is two bytes in JSON), plus the envelope. */
 const MAX_WORKBENCH_BODY = 40 * 1024;
 /** The only statuses a workbench handler may answer with. */
-const WORKBENCH_STATUSES: readonly number[] = [200, 202, 400, 401, 403, 404, 409, 429, 503];
+const WORKBENCH_STATUSES: readonly number[] = [200, 202, 204, 400, 401, 403, 404, 409, 429, 503];
 
 type Query = { afterSequence?: number; firstStorageSequence?: number; limit?: number };
 
@@ -234,6 +234,29 @@ const refuse = (refusal: Refusal): never => {
 };
 
 /** Header values with the given name, counted from the raw header list (the parsed map folds duplicates). */
+/**
+ * The session-retention cookie's name (docs/designs/develop-everyday-first-001.md §4.3). Its value names one browser's hold on one
+ * session authority; it is HttpOnly, SameSite=Strict, scoped to this launch's capability path, and dies with the browser session.
+ */
+export const RETENTION_COOKIE = "endo_wa";
+const RETENTION_VALUE = /^[A-Za-z0-9_-]{43}$/;
+
+/** The single valid retention value the request carried, or null. Malformed, oversized or duplicated: null, never a guess. */
+function retentionOf(request: IncomingMessage): string | null {
+	const raw = request.headers.cookie;
+	if (typeof raw !== "string" || raw.length > 4096) return null;
+	let retained: string | null = null;
+	for (const part of raw.split(";")) {
+		const at = part.indexOf("=");
+		if (at === -1) continue;
+		if (part.slice(0, at).trim() !== RETENTION_COOKIE) continue;
+		const value = part.slice(at + 1).trim();
+		if (retained !== null || !RETENTION_VALUE.test(value)) return null;
+		retained = value;
+	}
+	return retained;
+}
+
 function rawHeaderCount(request: IncomingMessage, name: string): number {
 	let count = 0;
 	for (let index = 0; index < request.rawHeaders.length; index += 2)
@@ -682,10 +705,12 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		status: number,
 		body: string,
 		streams?: "per-attachment" | "unavailable",
+		cookie?: string,
 	): void => {
 		response.writeHead(status, {
 			...SECURITY_HEADERS,
-			"Content-Length": Buffer.byteLength(body),
+			...(cookie === undefined ? {} : { "Set-Cookie": cookie }),
+			...(status === 204 ? {} : { "Content-Length": Buffer.byteLength(body) }),
 			...(streams === undefined ? {} : { "X-Endo-Streams": streams }),
 			...(status === 405 ? { Allow: "GET" } : {}),
 			...(status === 400 || status === 500 ? { Connection: "close" } : {}),
@@ -697,7 +722,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 					}
 				: {}),
 		});
-		response.end(body);
+		response.end(status === 204 ? undefined : body);
 	};
 	/** A page or asset: the page policy and isolation headers, and the content's own type. */
 	const sendFile = (response: ServerResponse, file: UiFile): void => {
@@ -759,6 +784,8 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			if (rawQuery.length > MAX_QUERY_CHARS) return sendRefusal(response, "bad-request");
 			const grants = request.headers["x-endo-grant"];
 			if (rawHeaderCount(request, "x-endo-grant") > 1) return sendRefusal(response, "bad-request");
+			if (rawHeaderCount(request, "cookie") > 1) return sendRefusal(response, "bad-request");
+			const retention = retentionOf(request);
 			const target = request.headers["x-endo-target"];
 			if (
 				rawHeaderCount(request, "x-endo-target") > 1 ||
@@ -771,6 +798,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				route: segments.slice(3),
 				query: rawQuery,
 				grant: typeof grants === "string" ? grants : null,
+				retention,
 				body,
 				...(target !== undefined || request.headers["sec-fetch-site"] !== undefined
 					? { target: target ?? null }
@@ -784,7 +812,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				coordinatorRoute === "workspace/coordinator/operations";
 			if (coordinator && method !== "GET") return sendRefusal(response, "method-not-allowed");
 			const chargedFrom = coordinatorRoute === "workspace/coordinator/operations" ? admitted() : null;
-			let answer: { status: number; body: unknown };
+			let answer: EndoCockpitWorkbenchReplyV0;
 			try {
 				answer =
 					coordinator && workbench instanceof EndoWorkspaceHostV0
@@ -802,7 +830,15 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				if (chargedFrom !== null) balance -= performance.now() - chargedFrom;
 			}
 			if (!WORKBENCH_STATUSES.includes(answer.status)) throw new TypeError("workbench status");
-			send(response, answer.status, canonicalEndoJsonV0(answer.body as never));
+			send(
+				response,
+				answer.status,
+				answer.status === 204 ? "" : canonicalEndoJsonV0(answer.body as never),
+				undefined,
+				answer.retention === undefined
+					? undefined
+					: `${RETENTION_COOKIE}=${answer.retention}; Path=/${capability}/; HttpOnly; SameSite=Strict`,
+			);
 		} catch (error) {
 			if (error instanceof Refused) return sendRefusal(response, error.refusal);
 			try {

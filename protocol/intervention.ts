@@ -102,8 +102,13 @@ export type EndoInterventionAuthorityV0 =
 	 */
 	| { kind: "local-operator"; confirmation: "digest-confirmed" | "terminal-phrase" | "terminal-code" | "scenario" }
 	/**
-	 * Nobody typed for this request: it was authorised by a bounded session-control grant (runtime/contracts/session-control.ts,
-	 * DEVELOP-UX-002) that the operator authorised once on the terminal. `sessionGrant` names it; its own records say its scope.
+	 * Nobody typed for this request: it was authorised by a standing session authority (runtime/contracts/session-authority.ts,
+	 * DEVELOP-EVERYDAY-FIRST-001) that the operator established once on the terminal. `sessionAuthority` names it; its own records say its
+	 * scope.
+	 */
+	| { kind: "local-operator"; confirmation: "session-authority"; sessionAuthority: string }
+	/**
+	 * The same basis under its earlier name (DEVELOP-UX-002). Written by nothing now, read for every store that has one.
 	 */
 	| { kind: "local-operator"; confirmation: "session-grant"; sessionGrant: string }
 	| { kind: "external"; provider: string };
@@ -212,6 +217,7 @@ export interface EndoInterventionConsequenceV0 {
 	acceptance:
 		| { status: "accepted"; disposition: string | null }
 		| { status: "refused"; reason: string }
+		| { status: "unknown"; reason: string }
 		| { status: "pending"; reason: string };
 	consumption: EndoInterventionConsumptionV0;
 	/**
@@ -235,6 +241,7 @@ export const ENDO_INTERVENTION_KINDS_V0 = {
 	"intervention.request": "runtime-fact",
 	"intervention.accepted": "runtime-fact",
 	"intervention.refused": "runtime-fact",
+	"intervention.unknown": "runtime-fact",
 	"intervention.consumed": "runtime-fact",
 	"intervention.consequence": "evaluation-result",
 } as const;
@@ -338,6 +345,7 @@ export function endoInterventionPayloadProblemV0(kind: string, payload: JsonValu
 		case "intervention.request":
 			return id("requestId") && id("proposalId") && id("authorizationId") ? null : "request ids are required";
 		case "intervention.accepted":
+		case "intervention.unknown":
 		case "intervention.consequence":
 			return id("requestId") ? null : "requestId is required";
 		case "intervention.refused":

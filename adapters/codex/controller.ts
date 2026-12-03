@@ -1,9 +1,10 @@
 /**
- * Milestone D4 — Strict-only governing controller for live Codex App Server sessions (`codex-live-controller`).
+ * The governing controller for live Codex App Server sessions (`codex-live-controller`).
  *
  * Enforces the seven-fact authority separation at the actual operator approval boundary:
- * - Never auto-approves operations; requires an explicit `CodexOperationApproverV0` decision per action.
- * - Strict-only: only mints `"terminal-phrase"` or `"terminal-code"` proofs (NEVER `"session-grant"`).
+ * - Never auto-approves operations: every dispatch waits for a `CodexOperationApproverV0` decision.
+ * - It mints only what that decision says: `"terminal-phrase"` or `"terminal-code"` for a typed confirmation, or `"session-authority"`
+ *   (with the authority's id) when a standing session authority covered the operation. It never invents either.
  * - Binds each proof to the exact `(source, sessionKey, attachmentId, launchId, instanceId, controlPath, projectScope,
  *   operation, payloadDigest)` captured BEFORE awaiting operator confirmation, with a short bounded TTL.
  * - Serializes operator approval prompts one at a time and re-verifies TOCTOU invariants inside `adapter.dispatch()`.
@@ -36,14 +37,26 @@ export interface CodexApprovalPromptV0 {
 	readonly requiredPhrase: string;
 }
 
+/**
+ * Who authorised one operation, and how. `session-authority` means a standing authority the operator established once on the attached
+ * process's controlling terminal covers it and nobody typed for this request (docs/designs/develop-everyday-first-001.md §4); the
+ * `authorityId` it names is what the proof and the record carry. The other two are the operator's own typed confirmation, per request.
+ */
+export type CodexOperationAuthorizationV0 =
+	| { readonly approved: true; readonly mechanism: "terminal-phrase" | "terminal-code" }
+	| {
+			readonly approved: true;
+			readonly mechanism: "session-authority";
+			readonly authorityId: string;
+			readonly permitsDispatch?: () => boolean;
+	  }
+	| { readonly approved: false; readonly reason: string };
+
 export type CodexOperationApproverV0 = (
 	prompt: CodexApprovalPromptV0,
 	signal: AbortSignal,
 	context?: unknown,
-) => Promise<
-	| { readonly approved: true; readonly mechanism: "terminal-phrase" | "terminal-code" }
-	| { readonly approved: false; readonly reason: string }
->;
+) => Promise<CodexOperationAuthorizationV0>;
 
 export interface CodexLiveControllerStatusV0 {
 	readonly source: "codex-live";
@@ -327,9 +340,19 @@ export class CodexLiveControllerV0 {
 			const proof: EndoDevelopAuthorityProofV0 = {
 				...preProof,
 				mechanism: decision.mechanism,
+				sessionGrantId: decision.mechanism === "session-authority" ? decision.authorityId : null,
 				authorizedAtMs,
 				expiresAtMs: authorizedAtMs + this.#ttlMs,
 			};
+			if (decision.mechanism === "session-authority" && decision.permitsDispatch?.() === false) {
+				return {
+					status: "refused",
+					operation: request.kind,
+					stage: "admission",
+					code: "missing-authority",
+					reason: "Session authority ended before dispatch.",
+				};
+			}
 			// TOCTOU re-verification happens inside adapter.dispatch() against live descriptor & snapshot.
 			return await this.adapter.dispatch(request, proof, { mode: "production", nowMs: authorizedAtMs });
 		} finally {

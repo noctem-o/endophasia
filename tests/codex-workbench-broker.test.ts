@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,8 @@ import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
 import { codexSessionCommand } from "../cli/codex.ts";
 import { developCommand } from "../cli/harness.ts";
 import { launchEndoCockpitV0 } from "../cockpit-http/host.ts";
+import { ENDO_WORKBENCH_BARE_COMMANDS_V0 } from "../protocol/workbench.ts";
+import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
 import { presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
@@ -74,6 +76,10 @@ async function createCodexBroker(
 		withGit?: boolean;
 		now?: () => number;
 		approvalWindowMs?: number;
+		admitSteer?: boolean;
+		wireLog?: string;
+		/** A session authority for the launch (DEVELOP-EVERYDAY-FIRST-001); absent is Strict. */
+		control?: { mode: "everyday" | "strict"; profile?: "none" | "workspace" | "restricted"; maxSends?: number };
 	} = {},
 ) {
 	const root = makeTempDir("endo-codex-wb-store-");
@@ -83,6 +89,8 @@ async function createCodexBroker(
 	);
 	const env = {
 		...baseEnv,
+		ENDO_DIGEST_KEY_FILE: join(root, "digest-key.json"),
+		...(options.wireLog === undefined ? {} : { FAKE_CODEX_LOG_FILE: options.wireLog }),
 		...(options.scenario === undefined ? {} : { FAKE_CODEX_SCENARIO: options.scenario }),
 	};
 	const check = await runCodexLocalProtocolCheckV0({
@@ -92,6 +100,17 @@ async function createCodexBroker(
 		checkCwd: cwd,
 		env: baseEnv,
 	});
+	const startCap = check.capabilityState.capabilities.find((entry) => entry.capability === "codex.turn.start")!;
+	const capabilityState = options.admitSteer
+		? {
+				...check.capabilityState,
+				capabilities: check.capabilityState.capabilities.map((entry) =>
+					entry.capability === "codex.turn.steer"
+						? { ...startCap, capability: "codex.turn.steer", reason: "test-admitted" }
+						: entry,
+				),
+			}
+		: check.capabilityState;
 	const adapter = new CodexDevelopAdapterV0({
 		root,
 		attachmentId: "codex.wb",
@@ -99,7 +118,7 @@ async function createCodexBroker(
 		executable: FAKE_CODEX,
 		env,
 		fingerprint: check.fingerprint,
-		capabilityState: check.capabilityState,
+		capabilityState,
 		sandboxMode: "read-only",
 		ephemeral: true,
 		...(options.now === undefined ? {} : { now: options.now }),
@@ -118,6 +137,18 @@ async function createCodexBroker(
 		...(options.withGit ? { project: new GitProjectInspectorV0({ cwd }) } : {}),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.approvalWindowMs === undefined ? {} : { approvalWindowMs: options.approvalWindowMs }),
+		...(options.control === undefined
+			? {}
+			: {
+					control: {
+						mode: options.control.mode,
+						...(options.control.profile === undefined || options.control.profile === "none"
+							? {}
+							: { profile: options.control.profile }),
+						workspaceRoot: realpathSync(cwd),
+						...(options.control.maxSends === undefined ? {} : { maxSends: options.control.maxSends }),
+					},
+				}),
 	});
 	await adapter.open();
 	cleanups.push(async () => {
@@ -305,6 +336,518 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		const proj = await broker.handle({ method: "GET", route: ["project"], query: "", grant, body: undefined });
 		expect(proj.status).toBe(200);
 		expect((proj.body as { repository: { label: string } }).repository.label).toBeTruthy();
+	});
+
+	describe.each(["prompt", "steer"] as const)("Everyday %s text admission", (operation) => {
+		async function ready() {
+			const wireLog = join(makeTempDir("endo-codex-command-wire-"), "wire.json");
+			const asked = vi.fn<CodexWorkbenchApproverV0>(async () => ({ approved: false, reason: "not approved" }));
+			const { root, broker } = await createCodexBroker({
+				scenario: "slow-turn",
+				admitSteer: true,
+				wireLog,
+				control: { mode: "everyday", maxSends: 3 },
+				approver: asked,
+			});
+			expect(broker.controller.status().capabilities.steer.admitted).toBe(true);
+			const call = (method: "GET" | "POST", route: string, grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route: route.split("/"), query: "", grant, body });
+			const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
+			expect(paired.status).toBe(200);
+			const grant = (paired.body as { grant: string }).grant;
+			const status = async () => readWorkbenchStatus((await call("GET", "status", grant)).body);
+			if (operation === "steer") {
+				expect((await call("POST", "prompt/propose", grant, { message: "Open the synthetic turn." })).status).toBe(
+					202,
+				);
+				await waitUntil(() => broker.controller.status().activeTurnId !== null);
+			}
+			expect((await status())?.offers[operation].offered).toBe(true);
+			const submit = (message: string) =>
+				operation === "prompt"
+					? call("POST", "prompt/propose", grant, { message })
+					: call("POST", "intervention/propose", grant, { operation, message });
+			const budget = async () =>
+				((await call("GET", "authority", grant)).body as { authority: { sendsLeft: number } }).authority.sendsLeft;
+			const methods = () =>
+				(JSON.parse(readFileSync(wireLog, "utf8")) as { msg?: { method?: string } }[]).filter(
+					({ msg }) => msg?.method === (operation === "prompt" ? "turn/start" : "turn/steer"),
+				);
+			const events = () => {
+				const log = endoStoreSessionLogV0(root);
+				if (log.state === "unavailable") throw new Error("canonical log unavailable");
+				return log.events;
+			};
+			return { submit, budget, methods, events, asked, status };
+		}
+
+		it.each([
+			...ENDO_WORKBENCH_BARE_COMMANDS_V0.map((command) => [command, command] as const),
+			["attempt", "attempt"],
+			["attempt endo.attempt.fixture", "attempt"],
+		] as const)("refuses browser text %s without dispatch or budget spend", async (message, command) => {
+			const w = await ready();
+			const before = await w.budget();
+			expect(before).toBe(operation === "prompt" ? 3 : 2);
+			const writes = w.methods().length;
+			const dispatchedKind = `codex.${operation}-dispatched`;
+			const recordedWrites = w.events().filter((event) => event.kind === dispatchedKind).length;
+			const answer = await w.submit(message);
+			if (answer.status === 202) {
+				await waitUntil(async () => {
+					const status = await w.status();
+					const view = operation === "prompt" ? status?.command : status?.interventions[0];
+					return view?.state === "accepted" || view?.state === "refused";
+				});
+			}
+			expect({
+				status: answer.status,
+				nativeWrites: w.methods().length - writes,
+				remaining: await w.budget(),
+				asked: w.asked.mock.calls.length,
+			}).toEqual({ status: 400, nativeWrites: 0, remaining: before, asked: 0 });
+			expect(answer.body).toEqual({ error: "terminal-command", command });
+			const recorded = w.events();
+			expect(recorded.filter((event) => event.kind === dispatchedKind)).toHaveLength(recordedWrites);
+			const refused = recorded.filter((event) => event.kind === "codex.workbench-message-refused");
+			expect(refused).toHaveLength(1);
+			expect(refused[0]?.source).toBe("policy-conclusion");
+			expect(refused[0]?.payload).toEqual({
+				command,
+				proposal: operation === "prompt" ? "prompt" : "intervention",
+				reason: "terminal-command",
+			});
+		});
+
+		it("admits ordinary questions containing command words", async () => {
+			const w = await ready();
+			const before = await w.budget();
+			const writes = w.methods().length;
+			expect(
+				(await w.submit("Why did the last revoke not take effect when you tried to control the pair?")).status,
+			).toBe(202);
+			await waitUntil(async () => {
+				const status = await w.status();
+				const view = operation === "prompt" ? status?.command : status?.interventions[0];
+				return view?.state === "accepted" && view.authorizedBy === "session-grant";
+			});
+			expect(w.methods()).toHaveLength(writes + 1);
+			expect(await w.budget()).toBe(before - 1);
+			expect(w.asked).not.toHaveBeenCalled();
+			expect(w.events().find((event) => event.kind === `codex.${operation}-dispatched`)).toMatchObject({
+				payload: { authorityBasis: "session-authority", authorityId: expect.any(String) },
+			});
+		});
+	});
+
+	it("Everyday: one code carries the session authority and Codex sends prompts and interruptions with no terminal question", async () => {
+		let asked = 0;
+		const { root, broker } = await createCodexBroker({
+			scenario: "stream-slow-deltas",
+			control: { mode: "everyday" },
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "the terminal is never asked in Everyday" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["prompt", "steer", "interrupt"], maxSends: null });
+		const paired = await broker.handle({
+			method: "POST",
+			route: ["pair"],
+			query: "",
+			grant: null,
+			body: { code: issued.code },
+		});
+		const grant = (paired.body as { grant: string }).grant;
+		const authority = await broker.handle({ method: "GET", route: ["authority"], query: "", grant, body: undefined });
+		// What the terminal granted, no ceiling invented here: no deadline and no send count unless one was configured.
+		expect((authority.body as any).authority).toMatchObject({
+			state: "active",
+			holder: true,
+			basis: "trusted-local-operator",
+			endsAtMs: null,
+			sendsLeft: null,
+		});
+		const canonical = () => {
+			const log = endoStoreSessionLogV0(root);
+			if (log.state === "unavailable") throw new Error("canonical log unavailable");
+			return log.events;
+		};
+		const granted = canonical().find((event) => event.kind === "workbench.session-control-granted");
+		expect(granted).toMatchObject({
+			source: "authority-decision",
+			payload: {
+				grantId: expect.any(String),
+				attachment: "codex.wb",
+				launchId: broker.launchId,
+				confirmation: "terminal-pairing-code",
+				maxSends: null,
+			},
+		});
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "Everyday send, no phrase" },
+		});
+		expect(proposed.status).toBe(202);
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		// The authority decides it, not this terminal: the proposal reaches the runtime without a question and is recorded as such.
+		let read: Record<string, any> = {};
+		await waitUntil(async () => {
+			read = (
+				await broker.handle({ method: "GET", route: ["prompt", proposalId], query: "", grant, body: undefined })
+			).body as Record<string, any>;
+			return read.state === "accepted" || read.state === "sent";
+		});
+		expect(read).toMatchObject({ approved: true, authorizedBy: "session-grant" });
+		expect(asked).toBe(0);
+		const grantId = broker.sessionControl().current?.authorityId;
+		expect(grantId).toBeDefined();
+		const records = canonical();
+		const grantIndex = records.findIndex((event) => event.kind === "workbench.session-control-granted");
+		const dispatched = records.findIndex((event) => event.kind === "codex.prompt-dispatched");
+		expect(grantIndex).toBeGreaterThanOrEqual(0);
+		expect(dispatched).toBeGreaterThan(grantIndex);
+		expect(records[dispatched]?.payload).toMatchObject({ authorityId: grantId });
+		expect(broker.revokeSessionControl()).toBe(true);
+		expect(canonical().find((event) => event.kind === "workbench.session-control-ended")).toMatchObject({
+			source: "policy-conclusion",
+			payload: { grantId, reason: "revoked-on-terminal", sends: 1 },
+		});
+	});
+
+	it("records the holder's revocation and issues no new authority if the canonical write fails", async () => {
+		const { root, adapter, broker } = await createCodexBroker({ control: { mode: "everyday" } });
+		const pair = () =>
+			broker.handle({
+				method: "POST",
+				route: ["pair"],
+				query: "",
+				grant: null,
+				body: { code: broker.issuePairingCode({ control: true }).code },
+			});
+		const issued = await pair();
+		expect(issued.status).toBe(200);
+		expect(issued.retention).toBeDefined();
+		const grantId = broker.sessionControl().current?.authorityId;
+		const answer = await broker.handle({
+			method: "POST",
+			route: ["session-control", "revoke"],
+			query: "",
+			grant: (issued.body as { grant: string }).grant,
+			body: {},
+		});
+		expect(answer.status).toBe(200);
+		expect(broker.sessionControl().current).toBeNull();
+
+		vi.spyOn(adapter, "recordWorkbench").mockImplementationOnce(() => {
+			throw new Error("test canonical storage failure");
+		});
+		const failed = await pair();
+		expect(failed.status).toBe(200);
+		expect(failed.retention).toBeUndefined();
+		expect(broker.sessionControl().current).toBeNull();
+		const log = endoStoreSessionLogV0(root);
+		if (log.state === "unavailable") throw new Error("canonical log unavailable");
+		expect(log.events.filter((event) => event.kind.startsWith("workbench.session-control-"))).toMatchObject([
+			{ kind: "workbench.session-control-granted", payload: { grantId } },
+			{ kind: "workbench.session-control-ended", payload: { grantId, reason: "revoked-by-page", sends: 0 } },
+		]);
+	});
+
+	it("Everyday interruption on Codex: accepted with no phrase, and confirmed only when that same turn is reported interrupted", async () => {
+		let asked = 0;
+		const { broker } = await createCodexBroker({
+			scenario: "slow-turn",
+			control: { mode: "everyday" },
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "the terminal is never asked in Everyday" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code: issued.code } }))
+				.body as { grant: string }
+		).grant;
+		const prompt = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "start a slow turn" },
+		});
+		expect(prompt.status).toBe(202);
+		await waitUntil(async () => {
+			const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined });
+			return readWorkbenchStatus(st.body)?.run === "active";
+		});
+		const status = readWorkbenchStatus(
+			(await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined })).body,
+		)!;
+		const turn = status.codex!.activeTurnId!;
+		// Nothing is running but this turn: one act, no text, no phrase, and the target compared rather than counted.
+		const idle = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: {},
+		});
+		expect(idle).toMatchObject({ status: 400, body: { error: "bad-request" } });
+		const first = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: { targetTurnId: turn, nonce: "nonce_interrupt_0001" },
+		});
+		expect(first.status, JSON.stringify(first.body)).toBe(200);
+		expect(first.body).toMatchObject({
+			state: "accepted",
+			targetTurnId: turn,
+			authorizedBy: "session-grant",
+			runEnded: null,
+		});
+		expect(asked).toBe(0);
+		// A run that is not this one is refused before anything is asked of the runtime.
+		const stale = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: { targetTurnId: "019a0000-0000-7000-8000-0000000000ff", nonce: "nonce_interrupt_stale" },
+		});
+		expect(stale.status).toBe(409);
+		// Acceptance is not confirmation; the page reads the same act, live, until the runtime reports that turn's end.
+		const read = async (id: string) =>
+			(await broker.handle({ method: "GET", route: ["interrupt", id], query: "", grant, body: undefined }))
+				.body as Record<string, unknown>;
+		const requestId = (first.body as { requestId: string }).requestId;
+		expect(await read(requestId)).toMatchObject({ state: "accepted" });
+		await waitUntil(async () => (await read(requestId)).runEnded !== null);
+		const done = await read(requestId);
+		expect(done.state, JSON.stringify(done)).toBe("confirmed-interrupted");
+		expect(done).toMatchObject({ runEnded: "aborted", targetTurnId: turn });
+	});
+
+	it("Strict on Codex: the authority interrupts with no phrase, and every prompt still asks the terminal", async () => {
+		let asked = 0;
+		const { broker } = await createCodexBroker({
+			scenario: "slow-turn",
+			control: { mode: "strict" },
+			approver: async () => {
+				asked += 1;
+				return { approved: true, mechanism: "terminal-phrase" };
+			},
+		});
+		const issued = broker.issuePairingCode({ control: true });
+		// A Strict code carries interrupt alone: sending is still this terminal's.
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code: issued.code } }))
+				.body as { grant: string }
+		).grant;
+		// Nothing is running: the honest answer, before any authority is consulted.
+		expect(
+			(
+				await broker.handle({
+					method: "POST",
+					route: ["interrupt", "request"],
+					query: "",
+					grant,
+					body: { targetTurnId: "ended-turn", nonce: "nonce_interrupt_idle" },
+				})
+			).body,
+		).toMatchObject({ state: "unknown", reason: "no-run" });
+
+		const prompt = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "strict prompt" },
+		});
+		expect(prompt.status).toBe(202);
+		// One terminal question for the send, as Strict has always required.
+		await waitUntil(() => asked === 1);
+		await waitUntil(async () => {
+			const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: undefined });
+			return readWorkbenchStatus(st.body)?.run === "active";
+		});
+		const targetTurnId = broker.controller.status().activeTurnId;
+		const stop = await broker.handle({
+			method: "POST",
+			route: ["interrupt", "request"],
+			query: "",
+			grant,
+			body: { targetTurnId, nonce: "nonce_interrupt_strict" },
+		});
+		expect(stop.status, JSON.stringify(stop.body)).toBe(200);
+		expect(stop.body).toMatchObject({ state: "accepted", authorizedBy: "session-grant" });
+		// The interruption asked nobody; the prompt had, and the count says so.
+		expect(asked).toBe(1);
+	});
+
+	it.each(["normal completion", "interruption before dispatch"] as const)(
+		"shares one Codex interrupt receipt for concurrent requests: %s",
+		async (testCase) => {
+			const nativeSeen = Promise.withResolvers<void>();
+			const nativeAnswer = Promise.withResolvers<null>();
+			const { broker, adapter, root } = await createCodexBroker({
+				scenario:
+					testCase === "normal completion"
+						? "native-approval-cmd,interrupt-ack-only"
+						: "native-approval-cmd,replace-turn-after-approval,interrupt-before-dispatch",
+				control: { mode: "everyday" },
+				onNativeApprovalRequest: () => {
+					nativeSeen.resolve();
+					return nativeAnswer.promise;
+				},
+			});
+			const call = (method: "GET" | "POST", path: string, grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route: path.split("/"), query: "", grant, body });
+			const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
+			const { grant } = paired.body as { grant: string };
+			await call("POST", "prompt/propose", grant, { message: "Wait for native approval." });
+			await nativeSeen.promise;
+			const turn = (await call("GET", "interrupt/target", grant)).body as { targetTurnId: string };
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const dispatch = adapter.dispatch.bind(adapter);
+			const dispatched = vi.spyOn(adapter, "dispatch").mockImplementation(async (...args) => {
+				if (args[0].kind === "stop") {
+					entered.resolve();
+					await release.promise;
+				}
+				return dispatch(...args);
+			});
+			const stop = (nonce: string) =>
+				call("POST", "interrupt/request", grant, { targetTurnId: turn.targetTurnId, nonce });
+			const first = stop("codex-stop-click-1");
+			await entered.promise;
+			const legacy = () =>
+				call("POST", "intervention/propose", grant, {
+					operation: "stop",
+					nonce: "codex-legacy-stop-click",
+				});
+			try {
+				const duplicate = await stop("codex-stop-click-1");
+				const concurrent = await stop("codex-stop-click-2");
+				expect(duplicate).toMatchObject({
+					status: 202,
+					body: { state: "pending", targetTurnId: turn.targetTurnId },
+				});
+				expect(concurrent.body).toEqual(duplicate.body);
+				expect((await legacy()).body).toMatchObject({
+					proposalId: (duplicate.body as { requestId: string }).requestId,
+				});
+				expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toHaveLength(1);
+				if (testCase === "interruption before dispatch") {
+					const replacement = Promise.withResolvers<string>();
+					const unsubscribe = adapter.subscribeObservations((obs) => {
+						if (
+							obs.body.kind === "lifecycle" &&
+							obs.body.event === "turn-started" &&
+							obs.nativeIds.turnId !== null
+						)
+							replacement.resolve(obs.nativeIds.turnId);
+					});
+					try {
+						nativeAnswer.resolve(null);
+						const successor = await replacement.promise;
+						expect(successor).not.toBe(turn.targetTurnId);
+						expect((await stop("codex-stop-click-1")).body).toMatchObject({
+							state: "pending",
+							runEnded: "aborted",
+						});
+						release.resolve();
+						expect((await first).body).toMatchObject({
+							state: "refused",
+							reason: "run-changed",
+							targetTurnId: turn.targetTurnId,
+						});
+						expect(broker.controller.status().activeTurnId).toBe(successor);
+						expect((await legacy()).body).toMatchObject({
+							proposalId: (duplicate.body as { requestId: string }).requestId,
+							state: "refused",
+						});
+						expect(readEventLogBytesV0(root).toString()).not.toContain("codex.stop-requested");
+					} finally {
+						unsubscribe();
+					}
+					return;
+				}
+			} finally {
+				release.resolve();
+			}
+			const ack = await first;
+			expect(ack.body).toMatchObject({ state: "accepted", runEnded: null });
+			expect(adapter.snapshot().pendingNativeApprovalCount).toBe(1);
+			const ended = Promise.withResolvers<void>();
+			const unsubscribe = adapter.subscribeObservations((obs) => {
+				if (
+					obs.nativeIds.turnId === turn.targetTurnId &&
+					obs.body.kind === "lifecycle" &&
+					obs.body.event === "turn-completed"
+				)
+					ended.resolve();
+			});
+			try {
+				nativeAnswer.resolve(null);
+				await ended.promise;
+				expect((await stop("codex-stop-click-1")).body).toMatchObject({ state: "accepted", runEnded: "completed" });
+				const id = (ack.body as { requestId: string }).requestId;
+				expect((await legacy()).body).toMatchObject({ proposalId: id, runEnded: "completed" });
+				expect((await call("GET", `interrupt/${id}`, grant)).body).toMatchObject({
+					state: "accepted",
+					runEnded: "completed",
+				});
+			} finally {
+				unsubscribe();
+			}
+		},
+	);
+
+	it("revalidates Codex authority after approval but before dispatch, without falling back to the terminal", async () => {
+		const opened = Promise.withResolvers<string>();
+		const { broker, adapter } = await createCodexBroker({ scenario: "slow-turn", control: { mode: "everyday" } });
+		const unsubscribe = adapter.subscribeObservations((obs) => {
+			if (obs.body.kind === "lifecycle" && obs.body.event === "turn-started" && obs.nativeIds.turnId !== null) {
+				opened.resolve(obs.nativeIds.turnId);
+			}
+		});
+		try {
+			const call = (method: "GET" | "POST", route: string[], grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route, query: "", grant, body });
+			const { grant } = (
+				await call("POST", ["pair"], null, { code: broker.issuePairingCode({ control: true }).code })
+			).body as { grant: string };
+			await call("POST", ["prompt", "propose"], grant, { message: "Open an active turn." });
+			const targetTurnId = await opened.promise;
+			const check = adapter.admitOperation.bind(adapter);
+			vi.spyOn(adapter, "admitOperation").mockImplementationOnce((...args) => {
+				const result = check(...args);
+				queueMicrotask(() => broker.revokeSessionControl());
+				return result;
+			});
+			const dispatched = vi.spyOn(adapter, "dispatch");
+			const answer = await call("POST", ["interrupt", "request"], grant, {
+				targetTurnId,
+				nonce: "codex-revoked-click",
+			});
+			expect(answer.body).toMatchObject({
+				state: "refused",
+				reason: "not-authorized",
+				authorizedBy: "session-grant",
+			});
+			expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toEqual([]);
+		} finally {
+			unsubscribe();
+		}
 	});
 
 	it("enforces terminal approval, nonce idempotency, streaming partial->completed transcript without duplication, and zero private text in canonical store", async () => {
@@ -575,7 +1118,7 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 	});
 
 	it("enforces HTTP server loopback/Origin/Host/Content-Type/size guards and keeps read-only endo studio mutation-free", async () => {
-		const { root, broker } = await createCodexBroker();
+		const { root, broker } = await createCodexBroker({ control: { mode: "everyday" } });
 		const launched = await launchEndoCockpitV0({ root, uiDirectory: UI_DIR, workbench: broker, start: "develop" });
 		cleanups.push(() => launched.server.close());
 		const base = launched.server.baseUrl;
@@ -585,6 +1128,29 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		const okStatus = await fetch(`${base}/api/v0/workbench/status`);
 		expect(okStatus.status).toBe(200);
 		expect(readWorkbenchStatus(await okStatus.json())?.harness).toBe("codex");
+
+		const post = (route: string, body: object, cookie?: string) =>
+			fetch(`${base}/api/v0/workbench/${route}`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin, ...(cookie === undefined ? {} : { cookie }) },
+				body: JSON.stringify(body),
+			});
+		const plainPairing = await post("pair", { code: broker.issuePairingCode().code });
+		expect(plainPairing.status).toBe(200);
+		expect(plainPairing.headers.get("set-cookie")).toBeNull();
+		const noRetention = await post("pair/resume", {});
+		expect(noRetention.status).toBe(204);
+		expect(noRetention.headers.get("set-cookie")).toBeNull();
+		expect(noRetention.headers.get("content-length")).toBeNull();
+		expect(await noRetention.text()).toBe("");
+		const unpairedPrompt = await post("prompt/propose", { message: "must not send" });
+		expect(unpairedPrompt.status).toBe(401);
+		expect(await unpairedPrompt.json()).toEqual({ error: "grant-required" });
+		const standing = await post("pair", { code: broker.issuePairingCode({ control: true }).code });
+		const cookie = standing.headers.get("set-cookie")?.split(";")[0];
+		if (cookie === undefined) throw new Error("expected the synthetic retention cookie");
+		expect((await post("pair/resume", {}, cookie)).status).toBe(200);
+		expect((await post("pair/resume", {}, `${cookie}; ${cookie}`)).status).toBe(204);
 
 		// Foreign Origin on POST is rejected.
 		const foreignOrigin = await fetch(`${base}/api/v0/workbench/pair`, {
@@ -729,13 +1295,10 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		await expect(adapter.open()).rejects.toThrow(/already attached|lock/i);
 		await expect(adapter.open()).rejects.toThrow(/endo store migrate/);
 
-		// CLI negative controls (no TTY, Everyday/Protected rejected for Codex, Pi-only flags rejected, unknown harness rejected).
+		// CLI negative controls (no TTY, Pi-only flags rejected, unknown harness and mode rejected).
 		await expect(developCommand(["--harness", "unknown"])).rejects.toThrow(/unknown --harness/);
-		await expect(developCommand(["--harness", "codex", "--mode", "everyday", "--cwd", cwd])).rejects.toThrow(
-			/Strict-only/,
-		);
-		await expect(developCommand(["--harness", "codex", "--mode", "protected", "--cwd", cwd])).rejects.toThrow(
-			/Strict-only/,
+		await expect(developCommand(["--harness", "codex", "--mode", "root", "--cwd", cwd])).rejects.toThrow(
+			/--mode is everyday, strict or protected/,
 		);
 		await expect(developCommand(["--harness", "codex", "--pi", "/bin/pi", "--cwd", cwd])).rejects.toThrow(
 			/not supported/,

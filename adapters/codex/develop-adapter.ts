@@ -3,7 +3,7 @@
  *
  * Implements `EndoDevelopLiveAdapterV0` (`runtime/contracts/develop-adapter.ts`) for the real installed Codex CLI
  * (`codex app-server --listen stdio://`), preserving Codex's native thread/turn/item/approval semantics:
- * - `source: "codex-live"`, `harness.family: "codex"`, `synthetic: false`, `everydayGrantEligible: false`.
+ * - `source: "codex-live"`, `harness.family: "codex"`, `synthetic: false`, an Everyday authority profile on `codex-live-controller`.
  * - Single explicitly owned fresh thread created via `thread/start` (never silently adopting external desktop/CLI threads).
  * - Verifies effective `ThreadStartResponse` policy (`approvalPolicy !== "never"`, `approvalsReviewer === "user"`,
  *   `sandbox.type !== "dangerFullAccess"`) and fails closed on permissive inheritance.
@@ -43,8 +43,15 @@ import {
 	type EndoDevelopSessionSnapshotV0,
 	endoAdapterSessionKeyV0,
 } from "../../protocol/develop-adapter.ts";
+import type { EndoEventSourceV0 } from "../../protocol/event.ts";
 import type { EndoCapabilityStateV0, EndoHarnessFingerprintRecordV0 } from "../../protocol/harness.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
+import {
+	ENDO_WORKBENCH_KINDS_V0,
+	type EndoWorkbenchKindV0,
+	type EndoWorkbenchTerminalCommandV0,
+	endoWorkbenchPayloadProblemV0,
+} from "../../protocol/workbench.ts";
 import {
 	type EndoDevelopAdmissionOptionsV0,
 	type EndoDevelopCloseOutcomeV0,
@@ -55,6 +62,7 @@ import {
 	endoEvaluateDevelopAdmissionV0,
 	endoEvaluateNativeApprovalV0,
 } from "../../runtime/contracts/develop-adapter.ts";
+import { endoDigestKeyFromEnvironmentV0 } from "../../storage/digest-key.ts";
 import type { EndoDurableEventStoreV0 } from "../../storage/event-store.ts";
 import { readEndoAttachmentResumeV0 } from "../../storage/event-store-read.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../../storage/store-format-write.ts";
@@ -797,7 +805,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			},
 			synthetic: false,
 			controlPath: CODEX_LIVE_CONTROL_PATH_V0,
-			everydayGrantEligible: false,
+			everydayAuthority: { controlPath: CODEX_LIVE_CONTROL_PATH_V0, source: "codex-live" },
 			runtimeFingerprint: endoDevelopFingerprintRefV0(this.#fingerprint),
 			session,
 			ownership:
@@ -988,6 +996,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#consumedAuthorizations.add(authority.authorizationId);
 		const dispatchedInstance = this.#instanceId;
 		const threadId = this.#threadId;
+		if (request.kind === "stop") return this.#interrupt(this.#client, threadId, request.targetTurnId!, authority);
 
 		try {
 			switch (request.kind) {
@@ -999,6 +1008,10 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							instanceId: dispatchedInstance,
 							threadId,
 							authorizationId: authority.authorizationId,
+							// Recorded as what it was: a typed confirmation for this request, or a standing session authority that covered
+							// it (docs/designs/develop-everyday-first-001.md §7). The two are never conflated.
+							authorityBasis: authority.mechanism,
+							...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
 						},
 						"authority-decision",
 					);
@@ -1052,6 +1065,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							threadId,
 							expectedTurnId,
 							authorizationId: authority.authorizationId,
+							authorityBasis: authority.mechanism,
+							...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
 						},
 						"authority-decision",
 						expectedTurnId,
@@ -1078,43 +1093,6 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						consequenceObserved: false,
 					};
 				}
-				case "stop": {
-					const targetTurnId = request.targetTurnId!;
-					this.#recordCanonical(
-						"codex.stop-requested",
-						{
-							instanceId: dispatchedInstance,
-							threadId,
-							turnId: targetTurnId,
-							authorizationId: authority.authorizationId,
-						},
-						"authority-decision",
-						targetTurnId,
-					);
-					await this.#client.turnInterrupt({ threadId, turnId: targetTurnId });
-					if (this.#instanceId !== dispatchedInstance || !this.#connected) {
-						return this.#unknownOutcome(
-							"stop",
-							dispatchedInstance,
-							"Codex connection instance changed or disconnected before turn/interrupt reply settled.",
-						);
-					}
-					this.#recordCanonical(
-						"codex.stop-accepted",
-						{ instanceId: dispatchedInstance, threadId, turnId: targetTurnId },
-						"runtime-fact",
-						targetTurnId,
-					);
-					return {
-						status: "accepted",
-						operation: "stop",
-						instanceId: dispatchedInstance,
-						disposition: "interrupt-accepted",
-						turnId: targetTurnId,
-						receiptId: null,
-						consequenceObserved: false,
-					};
-				}
 				default:
 					return {
 						status: "refused",
@@ -1126,19 +1104,6 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 		} catch (error) {
 			if (error instanceof CodexRpcErrorV0) {
-				if (request.kind === "stop") {
-					this.#recordCanonical(
-						"codex.stop-refused",
-						{
-							instanceId: dispatchedInstance,
-							threadId,
-							turnId: request.targetTurnId ?? null,
-							rpcCode: error.code,
-						},
-						"runtime-fact",
-						request.targetTurnId ?? null,
-					);
-				}
 				return {
 					status: "refused",
 					operation: request.kind,
@@ -1162,6 +1127,84 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				error instanceof Error ? error.message : "Codex transport failed mid-dispatch.",
 			);
 		}
+	}
+
+	async #interrupt(
+		client: CodexAppServerClientV0,
+		threadId: string,
+		turnId: string,
+		authority: EndoDevelopAuthorityProofV0,
+	): Promise<EndoDevelopDispatchOutcomeV0> {
+		const instanceId = this.#instanceId;
+		const target = { instanceId, threadId, turnId, authorizationId: authority.authorizationId };
+		const recordOutcome = (kind: string, detail: Record<string, JsonValueV0> = {}): boolean => {
+			if (this.#store === null) return false;
+			try {
+				this.#recordCanonical(kind, { ...target, ...detail }, "runtime-fact", turnId);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		try {
+			if (this.#store === null) throw new Error("No active evidence store");
+			this.#recordCanonical(
+				"codex.stop-requested",
+				{
+					...target,
+					authorityBasis: authority.mechanism,
+					...(authority.sessionGrantId === null ? {} : { authorityId: authority.sessionGrantId }),
+				},
+				"authority-decision",
+				turnId,
+			);
+		} catch {
+			return {
+				status: "refused",
+				operation: "stop",
+				stage: "admission",
+				code: "runtime-refused",
+				reason: "Could not record the targeted stop request; it was not sent.",
+			};
+		}
+		try {
+			await client.turnInterrupt({ threadId, turnId });
+		} catch (error) {
+			if (error instanceof CodexRpcErrorV0 || (error instanceof CodexTransportErrorV0 && !error.dispatched)) {
+				recordOutcome(
+					"codex.stop-refused",
+					error instanceof CodexRpcErrorV0 ? { rpcCode: error.code } : { reason: "transport-not-dispatched" },
+				);
+				return {
+					status: "refused",
+					operation: "stop",
+					stage: "runtime",
+					code: "runtime-refused",
+					reason: sanitizeText(error.message, 256),
+				};
+			}
+			recordOutcome("codex.stop-unknown");
+			return this.#unknownOutcome("stop", instanceId, "No conclusive reply to turn/interrupt.");
+		}
+		if (this.#instanceId !== instanceId || !this.#connected) {
+			recordOutcome("codex.stop-unknown");
+			return this.#unknownOutcome("stop", instanceId, "Codex connection changed before turn/interrupt settled.");
+		}
+		if (!recordOutcome("codex.stop-accepted"))
+			return this.#unknownOutcome(
+				"stop",
+				instanceId,
+				"Codex acknowledged the stop but the receipt could not be recorded.",
+			);
+		return {
+			status: "accepted",
+			operation: "stop",
+			instanceId,
+			disposition: "interrupt-accepted",
+			turnId,
+			receiptId: null,
+			consequenceObserved: false,
+		};
 	}
 
 	/**
@@ -2344,10 +2387,29 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		}
 	}
 
+	recordWorkbenchCommandRefusal(proposal: "prompt" | "intervention", command: EndoWorkbenchTerminalCommandV0): void {
+		this.#recordCanonical(
+			"codex.workbench-message-refused",
+			{ reason: "terminal-command", proposal, command },
+			"policy-conclusion",
+		);
+	}
+
+	recordWorkbench(kind: EndoWorkbenchKindV0, payload: Record<string, JsonValueV0>): void {
+		if (this.#store === null) throw new TypeError("the session attachment is not recording");
+		const problem = endoWorkbenchPayloadProblemV0(kind, payload);
+		if (problem !== null) throw new TypeError(`the ${kind} record is malformed: ${problem}`);
+		this.#recordCanonical(kind, payload, ENDO_WORKBENCH_KINDS_V0[kind]);
+	}
+
+	authorityDigestKey() {
+		return endoDigestKeyFromEnvironmentV0(this.#o.env);
+	}
+
 	#recordCanonical(
 		kind: string,
 		payload: Record<string, JsonValueV0>,
-		source: "runtime-fact" | "authority-decision" = "runtime-fact",
+		source: EndoEventSourceV0 = "runtime-fact",
 		turnId: string | null = null,
 	): void {
 		if (this.#store === null) return;

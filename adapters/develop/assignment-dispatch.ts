@@ -495,9 +495,9 @@ export async function dispatchEndoAssignmentAttemptV0(
 			routeClaimed: false,
 		};
 	}
-	// Prepared work attempts NEVER accept `session-grant` on either Codex (Strict-only) or Pi (Everyday grants
-	// explicitly exclude prepared work attempts, matching `adapters/pi/workbench.ts`; Adversarial Finding #9).
-	if (approval.mechanism === "session-grant") {
+	// Prepared work attempts NEVER accept a session authority, on any harness: an Everyday authority covers ordinary operator
+	// interaction, and an assignment is delegated work with its own authorisation (docs/designs/develop-everyday-first-001.md §9).
+	if (approval.mechanism === "session-authority" || approval.mechanism === "session-grant") {
 		return {
 			status: "refused",
 			stage: "authority",
@@ -505,9 +505,7 @@ export async function dispatchEndoAssignmentAttemptV0(
 			assignmentId: plan.assignmentId,
 			code: "session-grant-not-permitted",
 			detail:
-				plan.harnessFamily === "codex"
-					? "Session grants are never permitted for Codex (Strict-only); explicit terminal confirmation is required."
-					: "Session grants never cover prepared work attempts on Pi Everyday; explicit terminal confirmation is required.",
+				"A prepared work attempt needs its own explicit confirmation on the attached terminal; a session authority never covers it.",
 			routeClaimed: false,
 			authorizationWritten: false,
 		};

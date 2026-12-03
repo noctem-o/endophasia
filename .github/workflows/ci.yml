@@ -284,11 +284,20 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_PINNED_VERSION}"
           echo "ENDO_ACCEPT_PI=$RUNNER_TEMP/pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
           echo "ENDO_ACCEPT_PI_VERSION=${PI_PINNED_VERSION}" >> "$GITHUB_ENV"
+      - name: Install Pi 1.7.0 for guarded Workbench acceptance
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pi-stop" --no-audit --no-fund "@earendil-works/pi-coding-agent@1.7.0"
+          echo "ENDO_ACCEPT_PI_GUARD=$RUNNER_TEMP/pi-stop/node_modules/.bin/pi" >> "$GITHUB_ENV"
       # Packs and installs the tarball in a scratch prefix, then runs doctor, check, attach, status, overview and
       # trajectory show from the installed bin, with an isolated HOME/XDG, the real Pi and a local fake OpenAI endpoint.
       - run: npm run test:acceptance
         env:
           ENDO_REQUIRE_BROWSER: "1"
+      - name: Verify installed Pi 1.7.0 with loopback fixtures
+        run: |
+          export ENDO_PI_EXECUTABLE="$ENDO_ACCEPT_PI_GUARD"
+          npx --no-install vitest run tests/pi-real-runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/pi-stop.json"
+          jq -e '.success and .numPassedTests == 3 and .numFailedTests == 0 and .numPendingTests == 0' "$RUNNER_TEMP/pi-stop.json"
 
   exchange:
     name: Reference exchange (coreutils with mv --exchange)

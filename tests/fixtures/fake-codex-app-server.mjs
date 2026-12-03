@@ -708,12 +708,18 @@ function handleMessage(msg) {
 	}
 
 	if (method === "turn/interrupt") {
+		if (scenarios.has("disconnect-mid-interrupt")) process.exit(1);
+		if (scenarios.has("runtime-refuse-interrupt")) {
+			send({ id, error: { code: -32010, message: "simulated turn/interrupt runtime refusal" } });
+			return;
+		}
 		if (activeTurnId === null || params.turnId !== activeTurnId) {
 			send({ id, error: { code: -32602, message: "no matching active turn to interrupt" } });
 			return;
 		}
 		const interruptedId = activeTurnId;
 		send({ id, result: {} });
+		if (scenarios.has("interrupt-ack-only")) return;
 		setTimeout(() => {
 			if (activeTurnId === interruptedId) {
 				activeTurnId = null;
@@ -765,9 +771,21 @@ function runApprovalTurn(turnId) {
 			method: "turn/completed",
 			params: {
 				threadId,
-				turn: { id: turnId, items: [], itemsView: "complete", status: "completed", error: null },
+			turn: {
+				id: turnId, items: [], itemsView: "complete",
+				status: scenarios.has("interrupt-before-dispatch") ? "interrupted" : "completed",
+				error: null,
+			},
 			},
 		});
+		if (scenarios.has("replace-turn-after-approval")) {
+			turnSeq += 1;
+			activeTurnId = `019a0000-0000-7000-8000-${String(turnSeq).padStart(12, "0")}`;
+			send({
+				method: "turn/started",
+				params: { threadId, turn: { id: activeTurnId, items: [], status: "inProgress", error: null } },
+			});
+		}
 	};
 
 	if (
@@ -797,6 +815,16 @@ function runApprovalTurn(turnId) {
 			},
 		};
 		send(req);
+		if (scenarios.has("native-approval-external-cancel")) {
+			afterIdleTrigger(() => {
+				if (pendingServerReqId !== reqId) return;
+				const finish = pendingServerResolve;
+				pendingServerReqId = null;
+				pendingServerResolve = null;
+				send({ method: "serverRequest/resolved", params: { threadId, requestId: reqId } });
+				finish?.({ result: { decision: "cancel" } });
+			});
+		}
 		if (scenarios.has("duplicate-server-req")) {
 			send(req);
 		}

@@ -32,7 +32,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Node spells "do not strip TypeScript types" differently across versions; use the first spelling this Node accepts.
 const noStripFlags =
@@ -301,6 +301,12 @@ try {
 	check(/live-study|authorize-live-study/.test(help.stdout) && /incur cost/.test(help.stdout), "help warns about live studies and provider cost");
 	const version = run(["--version"], cwdB);
 	check(version.status === 0 && version.stdout === `${manifest.version}\n`, `endo --version prints the package version (${manifest.version})`);
+	if (subject === null) {
+		for (const prefix of [["codex", "session", "--workbench"], ["develop", "--harness", "codex"], ["develop"]]) {
+			const guarded = run([...prefix, "--root", join(scratch, "no-tty"), "--cwd", cwdB, "--protection", "none", "--authority-lifetime", "30m", "--authority-max-sends", "5"], cwdB);
+			check(guarded.status === 1 && /needs a terminal on stdin and stderr/.test(guarded.stderr) && !/unknown flag/.test(guarded.stderr), `${prefix.join(" ")} parses protection and budget flags before enforcing its terminal gate`);
+		}
+	}
 	const status = run(["harness", "status", emptyStore]);
 	check(status.status === 0 && JSON.parse(status.stdout).capabilityState === null, "endo harness status <empty store> reports no capability state");
 	const overview = run(["harness", "overview", emptyStore], cwdB);
@@ -478,6 +484,42 @@ try {
 	// fixtures read through this script's own Node (type stripping on); the installed endo still runs with stripping off.
 	const { installFakePi } = await import("../tests/fixtures/fake-pi/install.ts");
 	const { startFakeOpenAiServer } = await import("../tests/fixtures/fake-openai-server.ts");
+	if (subject === null || process.env.ENDO_ACCEPT_PI_GUARD) {
+		const guardSource = pathToFileURL(join(pkgDir, "dist", "adapters", "pi", "run-guard.js"));
+		const attachmentSource = pathToFileURL(join(pkgDir, "dist", "adapters", "pi", "attachment.js"));
+		const guardPi = process.env.ENDO_ACCEPT_PI_GUARD;
+		const guardHome = join(scratch, "packaged-pi-guard-home");
+		mkdirSync(guardHome);
+		const guard = spawnSync(process.execPath, [...noStripFlags, "--input-type=module", "-e", `
+			import { existsSync } from "node:fs";
+			import { fileURLToPath, pathToFileURL } from "node:url";
+			import { PI_RUN_GUARD_EXTENSION_V0 } from ${JSON.stringify(guardSource.href)};
+			if (PI_RUN_GUARD_EXTENSION_V0 !== fileURLToPath(new URL("./run-guard-extension.js", ${JSON.stringify(guardSource.href)}))
+				|| !existsSync(PI_RUN_GUARD_EXTENSION_V0)) throw Error("Compiled Pi guard is not in the package");
+			const loaded = await import(pathToFileURL(PI_RUN_GUARD_EXTENSION_V0).href);
+			if (typeof loaded.default !== "function") throw Error("Packaged Pi guard is not loadable");
+			const [executable, root] = process.argv.slice(1);
+			if (executable) {
+				const { PiAttachmentV0 } = await import(${JSON.stringify(attachmentSource.href)});
+				const pi = new PiAttachmentV0({ root, cwd: process.cwd(), executable, env: process.env, tools: "none", workbenchRunGuard: true });
+				if ((await pi.identify()).fingerprint?.reported.version !== "1.7.0") throw Error("Expected installed Pi 1.7.0");
+				const session = await pi.openSession();
+				try {
+					if (!session.exactWorkbenchInterrupt) throw Error("Installed Pi did not report packaged guard readiness");
+				} finally {
+					await session.close();
+				}
+			}
+		`, ...(guardPi ? [guardPi, join(scratch, "packaged-guard-store")] : [])], {
+			cwd: guardHome,
+			env: { ...env, HOME: guardHome, PI_CODING_AGENT_DIR: guardHome, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
+			encoding: "utf8", timeout: 15_000,
+		});
+		check(guard.status === 0, guardPi
+			? "installed Pi 1.7.0 loads the packaged JavaScript guard with extensions enabled, without sending a prompt"
+			: "the installed package resolves and loads the compiled Pi guard extension without TypeScript stripping");
+		if (guard.status !== 0) console.error(guard.error?.message ?? guard.stderr);
+	}
 	const fakePi = realPi
 		? { bin: process.env.ENDO_ACCEPT_PI, remove() {} }
 		: installFakePi("1.0.0", join(scratch, "pi-prefix"));

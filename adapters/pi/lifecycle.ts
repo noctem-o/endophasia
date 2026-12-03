@@ -50,6 +50,13 @@ import { sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 export const PI_RECORDING_PRODUCER_PREFIX_V0 = "pi-rpc-adapter:";
 export const PI_LIFECYCLE_PRODUCER_PREFIX_V0 = "pi-lifecycle:";
 
+export function piRunEndingV0(aborted: unknown, retryFailed: boolean, stopReason: string | null) {
+	if (aborted === true) return "aborted";
+	if (retryFailed || stopReason === "error") return "failed";
+	if (stopReason === "aborted") return "aborted";
+	return stopReason === null ? "unclassified" : "completed";
+}
+
 /** What Pi 1.0.0 does not report about a session's lifecycle, declared on every session start. */
 export const PI_LIFECYCLE_UNAVAILABLE_V0: readonly EndoUnavailableFieldV0[] = Object.freeze([
 	{
@@ -339,7 +346,14 @@ export function piLifecycleStepV0(
 			}
 			if (run.turnOpen) anomaly("agent_settled while a turn was open");
 			const turns = run.turns;
-			if (run.retryFinalError !== null) {
+			const ending = piRunEndingV0(payload.aborted, run.retryFinalError !== null, run.lastStopReason);
+			if (ending === "aborted") {
+				emit("lifecycle.run-aborted", {
+					turns,
+					stopReason: endoReportedV0("aborted"),
+					stopRequested: run.stopRequested,
+				});
+			} else if (run.retryFinalError !== null) {
 				emit("lifecycle.run-failed", {
 					turns,
 					stopReason:
@@ -371,12 +385,6 @@ export function piLifecycleStepV0(
 								: endoReportedV0({ ...run.lastErrorMessage }),
 					},
 				});
-			} else if (run.lastStopReason === "aborted") {
-				emit("lifecycle.run-aborted", {
-					turns,
-					stopReason: endoReportedV0("aborted"),
-					stopRequested: run.stopRequested,
-				});
 			} else if (run.lastStopReason === null) {
 				emit("lifecycle.run-unclassified", {
 					turns,
@@ -390,14 +398,16 @@ export function piLifecycleStepV0(
 		}
 		case "control.requested":
 		case "control.accepted":
-		case "control.refused": {
-			if (payload.action !== "abort") break;
+		case "control.refused":
+		case "control.unknown": {
+			if (payload.action !== "abort" && payload.action !== "guarded-abort") break;
 			const runOpen = next.run !== null;
 			if (event.kind === "control.requested") {
 				if (next.run !== null) setRun({ ...next.run, stopRequested: true });
 				emit("lifecycle.stop-requested", { runOpen });
-			} else
-				emit(event.kind === "control.accepted" ? "lifecycle.stop-accepted" : "lifecycle.stop-refused", { runOpen });
+			} else if (event.kind === "control.accepted") emit("lifecycle.stop-accepted", { runOpen });
+			else if (event.kind === "control.refused") emit("lifecycle.stop-refused", { runOpen });
+			else emit("lifecycle.stop-unknown", { runOpen });
 			break;
 		}
 		case "compaction.finished":

@@ -89,6 +89,25 @@ export class EndoPairingV0 {
 		return this.#grant !== null && this.#o.now() < this.#grant.expiresAtMs;
 	}
 
+	/**
+	 * The browser is still the one that paired, proved by the session's own retention secret rather than by an unexpired token: the grant
+	 * it holds keeps living for as long as this launch does. A token that is not the one held now is never renewed, so nothing here
+	 * revives a grant that was replaced or revoked — only the token the expiry alone would have dropped.
+	 */
+	renew(token: string | null, grantMs: number): boolean {
+		const held = this.#grant;
+		if (held === null || token === null || this.#o.closed() || !equal(token, held.token)) return false;
+		this.#grant = { token: held.token, expiresAtMs: this.#o.now() + grantMs };
+		return true;
+	}
+
+	resume(token: string): { schemaVersion: typeof ENDO_GRANT_SCHEMA_V0; grant: string; expiresAtMs: number } | null {
+		const held = this.#grant;
+		return held !== null && this.granted(token)
+			? { schemaVersion: ENDO_GRANT_SCHEMA_V0, grant: held.token, expiresAtMs: held.expiresAtMs }
+			: null;
+	}
+
 	/** Drop the grant now: the page that held it can no longer read or ask anything. The code (if any) stays. */
 	revoke(): void {
 		this.#grant = null;

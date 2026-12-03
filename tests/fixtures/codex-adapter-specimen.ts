@@ -567,7 +567,7 @@ export class CodexAdapterSpecimenV0 implements EndoDevelopLiveAdapterV0 {
 			synthetic: true,
 			controlPath: this.#controlPath,
 			// CRITICAL: Pi Everyday session-grant eligibility is NEVER generalized to Codex.
-			everydayGrantEligible: false,
+			everydayAuthority: null,
 			runtimeFingerprint: endoDevelopFingerprintRefV0(this.#fingerprint, "Codex specimen is unidentified."),
 			session,
 			ownership:

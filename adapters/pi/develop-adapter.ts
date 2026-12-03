@@ -374,7 +374,7 @@ export class PiDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			},
 			synthetic: false,
 			controlPath: "pi-workbench-broker",
-			everydayGrantEligible: true,
+			everydayAuthority: { controlPath: "pi-workbench-broker", source: "pi-live" },
 			runtimeFingerprint: endoDevelopFingerprintRefV0(fp, "No Pi runtime fingerprint was supplied."),
 			session,
 			ownership: connected

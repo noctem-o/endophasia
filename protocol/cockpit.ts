@@ -276,6 +276,7 @@ const CODEX_CATEGORY_MAP_V0: Readonly<Record<string, EndoCockpitCategoryV0>> = O
 	"codex.stop-requested": "control",
 	"codex.stop-accepted": "control",
 	"codex.stop-refused": "control",
+	"codex.stop-unknown": "control",
 	"codex.native-approval-requested": "control",
 	"codex.native-approval-resolved": "control",
 	"codex.thread-compacted": "compaction",

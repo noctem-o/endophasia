@@ -8,9 +8,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import * as everydayPi from "../cli/everyday-pi.ts";
+import { developCommand } from "../cli/harness.ts";
 import { endoHelpV0 } from "../cli/help.ts";
+import * as workbench from "../cli/workbench.ts";
 import { openEndoEventStreamReadOnlyV0 } from "../storage/event-store.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
@@ -203,23 +206,26 @@ describe("the mode is chosen on the command line, and checked before anything st
 
 	it("is documented where the command is", () => {
 		const help = endoHelpV0();
-		expect(help).toContain("--mode everyday|protected|strict");
+		expect(help).toContain("--mode everyday|strict|protected");
 		expect(help).toContain("--confirm phrase|short");
-		expect(help).toContain("Everyday is in effect only");
-		expect(help).toContain("Protected starts nothing where it cannot be enforced");
+		expect(help).toContain("--protection none|workspace|restricted");
+		expect(help).toContain("A profile that is not observed as");
 	});
 
 	it("refuses an unknown mode or confirmation, and either flag without the workbench, before Pi is looked for", () => {
 		const root = join(temp("endo-ux2-"), "store");
 		const pi = ["--pi", join(root, "no-such-pi")];
 		for (const [argv, words] of [
-			[["develop", root, ...pi, "--mode", "root"], "--mode is everyday, protected or strict"],
-			[["develop", root, ...pi, "--mode", "Everyday"], "--mode is everyday, protected or strict"],
+			[["develop", root, ...pi, "--mode", "root"], "--mode is everyday, strict or protected"],
+			[["develop", root, ...pi, "--mode", "Everyday"], "--mode is everyday, strict or protected"],
+			[["develop", root, ...pi, "--protection", "root"], "--protection is none, workspace or restricted"],
 			[["develop", root, ...pi, "--mode"], "the flag --mode needs a value"],
 			[["develop", root, ...pi, "--confirm", "none"], "--confirm is phrase or short"],
 			[["develop", root, ...pi, "--confirm", "enter"], "--confirm is phrase or short"],
-			[["harness", "attach", root, ...pi, "--mode", "everyday"], "--mode and --confirm belong to the workbench"],
+			[["harness", "attach", root, ...pi, "--mode", "everyday"], "belong to the workbench"],
 			[["harness", "attach", root, ...pi, "--control", "--confirm", "short"], "belong to the workbench"],
+			[["develop", root, ...pi, "--authority-lifetime", "1.5m"], "positive whole number of minutes"],
+			[["develop", root, ...pi, "--authority-max-sends", "0"], "positive whole number"],
 			// A well-formed mode still needs the terminal: nothing about a mode is read from a pipe.
 			[["develop", root, ...pi, "--mode", "everyday"], "approvals are never read from a pipe or a file"],
 			[["develop", root, ...pi, "--mode", "protected"], "approvals are never read from a pipe or a file"],
@@ -230,6 +236,63 @@ describe("the mode is chosen on the command line, and checked before anything st
 			expect(result.stderr, argv.join(" ")).not.toContain("no-such-pi");
 		}
 		expect(existsSync(root)).toBe(false);
+	});
+
+	it("checks the isolated workspace attestation before serving and closes on failure", async () => {
+		const cwd = temp("endo-workspace-attestation-");
+		const close = vi.fn(async () => {});
+		const dispose = vi.fn(async () => {});
+		const observe = vi.fn(() => ({ state: "unknown", limitations: ["fixture supplied no attestation"] }) as const);
+		const protection = vi.fn(() => ({ observe })) as unknown as NonNullable<
+			ReturnType<typeof everydayPi.prepareEverydayPiV0>
+		>["protection"];
+		const prepare = vi.spyOn(everydayPi, "prepareEverydayPiV0").mockImplementation((options) => ({
+			root: cwd,
+			options: {
+				...options,
+				executable: "/usr/bin/pi",
+				cwd,
+				env: {
+					PATH: "/usr/bin:/bin",
+					LC_ALL: "C.UTF-8",
+					PI_OFFLINE: "1",
+					PI_SKIP_VERSION_CHECK: "1",
+					PI_TELEMETRY: "0",
+					NODE_DISABLE_COMPILE_CACHE: "1",
+					HOME: cwd,
+					PI_CODING_AGENT_DIR: cwd,
+				},
+				tools: "none",
+				governedToolFree: true,
+				isolatedSession: async () => {
+					throw new Error("stub launch must not spawn Pi");
+				},
+			},
+			protection,
+			dispose,
+		}));
+		vi.spyOn(workbench, "requireWorkbenchTerminalV0").mockImplementation(() => {});
+		const session = {
+			piSessionId: "attestation-fixture",
+			close,
+			processCleanup: async () => [],
+		} as unknown as Awaited<ReturnType<PiAttachmentV0["openSession"]>>;
+		const open = vi.spyOn(PiAttachmentV0.prototype, "openSession").mockResolvedValue(session);
+		try {
+			const args = ["--root", join(cwd, "store"), "--cwd", cwd, "--protection"];
+			await expect(developCommand([...args, "restricted"])).rejects.toThrow(/nothing was started/);
+			expect(prepare).not.toHaveBeenCalled();
+			expect(open).not.toHaveBeenCalled();
+			await expect(developCommand([...args, "workspace"])).rejects.toThrow(
+				/not observed as enforced in this launch/,
+			);
+			expect(open).toHaveBeenCalledOnce();
+			expect(protection).toHaveBeenCalledOnce();
+			expect(observe).toHaveBeenCalledOnce();
+			expect(close).toHaveBeenCalledBefore(dispose);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });
 
@@ -242,15 +305,17 @@ describe.runIf(hasScript && process.platform === "linux")("endo develop under a 
 		);
 		expect(await term.exit).toBe(1);
 		const said = term.output();
-		expect(said).toContain("Protected mode cannot be enforced on this host, so nothing was started.");
+		expect(said).toContain(
+			"--protection restricted cannot be observed as enforced on this host, so nothing was started.",
+		);
 		expect(said).toContain("No attested execution boundary is available for this launch.");
-		expect(said).toContain("Use --mode strict");
+		expect(said).toContain("Use --protection none");
 		expect(said).not.toContain("workbench: http://");
 		expect(said).not.toContain("no-such-pi");
 		expect(existsSync(root)).toBe(false);
 	});
 
-	it("Everyday is requested by default, is NOT in effect, says why, and sends nothing without the typed phrase; Ctrl-C ends it", async () => {
+	it("Everyday is the default: the first code carries session authority, prompts need no phrase, and Ctrl-C ends it", async () => {
 		const install = installFakePi("1.0.0");
 		cleanup.push(() => install.remove());
 		const root = temp("endo-ux2-root-");
@@ -258,60 +323,120 @@ describe.runIf(hasScript && process.platform === "linux")("endo develop under a 
 		const env = { ...process.env, XDG_DATA_HOME: temp("endo-ux2-xdg-"), ...fakePiEnv({ FAKE_PI_STEP_MS: "30" }) };
 		const term = pty(`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd}`, env);
 		const address = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
-		await term.waitFor(
-			/mode EVERYDAY was requested and is NOT in effect\. STRICT is: every prompt, steer, queue and stop is approved here, by its phrase\./,
-		);
-		await term.waitFor(/why: No attested execution boundary is available for this launch/);
+		// The mode is the operator's, and containment is reported as what it is: nothing is enforced here.
+		await term.waitFor(/mode EVERYDAY\./);
+		await term.waitFor(/protection: none is enforced for this launch, so the agent runs with your permissions/);
 		const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
-		// The first code is a plain one, and says so.
-		expect(term.output()).not.toContain("THIS CODE ALSO GRANTS SESSION CONTROL");
+		// The first code of an Everyday launch carries authority, and says exactly what it carries.
+		expect(term.output()).toContain("THIS CODE ALSO GRANTS SESSION AUTHORITY");
+		expect(term.output()).toContain("prompt, steer, queue");
+		expect(term.output()).toContain("Pi cannot interrupt an exact run from Studio");
+		expect(term.output()).toContain("no time limit and no send limit");
 
 		const { post, getJson, until } = client(address);
 		const grant = ((await (await post("pair", { code })).json()) as { grant: string }).grant;
 		const status = await getJson("status", grant);
-		expect(status.mode).toMatchObject({ requested: "everyday", effective: "strict" });
+		expect(status.mode).toMatchObject({ requested: "everyday", effective: "everyday", reason: null });
 		expect(status.protection).toMatchObject({ state: "not-enforced", level: "none", mechanism: null });
-		expect(status.sessionControl).toMatchObject({ state: "none", holder: false, armed: false });
+		const authority = await getJson("authority", grant);
+		expect(authority.authority).toMatchObject({
+			state: "active",
+			holder: true,
+			basis: "trusted-local-operator",
+			operations: ["prompt", "steer", "queue"],
+			endsAtMs: null,
+			sendsLeft: null,
+		});
 
-		// Asking the terminal for control changes nothing, and it says so; `revoke` has nothing to revoke.
-		term.type("control");
-		const second = (
-			await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})[^\n]*It carries NO session control/)
-		)[1]!;
+		// Three prompts, no question on this terminal, one authority.
+		for (let i = 0; i < 3; i++) {
+			const asked = (await (await post("prompt/propose", { message: `Count to ${i + 1}` }, grant)).json()) as {
+				proposalId: string;
+				state: string;
+				authorizedBy: string | null;
+			};
+			expect(asked).toMatchObject({ approved: true, authorizedBy: "session-grant" });
+			await until("accepted", async () => (await getJson(`prompt/${asked.proposalId}`, grant)).state === "accepted");
+			await until("idle", async () => (await getJson("status", grant)).run === "idle");
+		}
+		// A request with members a page might add is refused whole: nothing selects or widens authority.
+		expect((await post("prompt/propose", { message: "x", mode: "everyday" }, grant)).status).toBe(400);
+		// No route grants, arms or extends anything.
+		for (const route of ["session-control/grant", "session-control/arm", "mode", "authority/grant"])
+			expect((await post(route, {}, grant)).status).toBe(404);
+
+		// `revoke` on this terminal ends it, and the next prompt waits for its own phrase.
 		term.type("revoke");
-		await term.waitFor(/no session control was in effect/);
-		const regrant = ((await (await post("pair", { code: second })).json()) as { grant: string }).grant;
-		expect((await getJson("status", regrant)).sessionControl.state).toBe("none");
-		// No route gives what the terminal would not.
-		for (const route of ["session-control/grant", "session-control/arm", "mode"])
-			expect((await post(route, {}, regrant)).status).toBe(404);
-		expect((await post("session-control/revoke", {}, regrant)).status).toBe(409);
-
-		// Ten requests, ten questions: each waits for its own phrase, and a request with members a page might add is refused whole.
-		expect((await post("prompt/propose", { message: "x", mode: "everyday" }, regrant)).status).toBe(400);
-		const asked = (await (await post("prompt/propose", { message: "Count to forty" }, regrant)).json()) as {
+		await term.waitFor(/session authority ENDED \(revoked here\)/);
+		const held = await getJson("authority", grant);
+		expect(held.authority).toMatchObject({ state: "none", holder: false, ended: "revoked-on-terminal" });
+		const again = (await (await post("prompt/propose", { message: "one more" }, grant)).json()) as {
 			proposalId: string;
 			state: string;
 			authorizedBy: string | null;
 		};
-		expect(asked).toMatchObject({ state: "awaiting-approval", authorizedBy: null });
+		expect(again).toMatchObject({ state: "awaiting-approval", authorizedBy: null });
 		const phrase = (await term.waitFor(/Type (APPROVE PROMPT [0-9a-f]{16}) to send exactly this prompt/))[1]!;
-		await sleep(300);
-		expect((await getJson("transcript", regrant)).items).toEqual([]);
 		term.type(phrase);
-		await until("accepted", async () => (await getJson(`prompt/${asked.proposalId}`, regrant)).state === "accepted");
-		expect(await getJson(`prompt/${asked.proposalId}`, regrant)).toMatchObject({ authorizedBy: "terminal" });
+		await until("accepted", async () => (await getJson(`prompt/${again.proposalId}`, grant)).state === "accepted");
+		expect(await getJson(`prompt/${again.proposalId}`, grant)).toMatchObject({ authorizedBy: "terminal" });
 
 		// The terminal's own signal path needs no page, grant or broker route.
 		term.interrupt();
 		expect(await term.exit).toBe(0);
-		const stored = everything(root);
-		expect(recorded(root)).toContain('"confirmation":"terminal"');
-		expect(stored).not.toContain("session-grant");
-		expect(stored).not.toContain("workbench.session-control");
-		expect(stored).not.toContain(grant);
-		expect(stored).not.toContain(regrant);
+		const stored = recorded(root);
+		expect(stored).toContain('"confirmation":"session-authority"');
+		expect(stored).toContain('"confirmation":"terminal"');
+		expect(stored).toContain('"basis":"trusted-local-operator"');
+		// The handle the browser was given, and the cookie it refreshes with, are never written down.
+		expect(everything(root)).not.toContain(grant);
 	}, 120_000);
+
+	it("forwards the configured Pi authority budget and asks for the next send after it is spent", async () => {
+		const install = installFakePi("1.0.0");
+		cleanup.push(() => install.remove());
+		const root = temp("endo-pi-budget-root-");
+		const cwd = temp("endo-pi-budget-cwd-");
+		const env = {
+			...process.env,
+			XDG_DATA_HOME: temp("endo-pi-budget-xdg-"),
+			...fakePiEnv({ FAKE_PI_STEP_MS: "20" }),
+		};
+		const term = pty(
+			`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd} --protection none --authority-lifetime 30m --authority-max-sends 1`,
+			env,
+		);
+		const address = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
+		const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
+		const { post, getJson, until } = client(address);
+		const paired = await post("pair", { code });
+		const { grant } = (await paired.json()) as { grant: string };
+		const view = await getJson("authority", grant);
+		expect(view.authority.sendsLeft).toBe(1);
+		expect(view.authority.endsAtMs - view.authority.grantedAtMs).toBe(30 * 60_000);
+		const one = (await (await post("prompt/propose", { message: "Budgeted prompt" }, grant)).json()) as {
+			proposalId: string;
+			authorizedBy: string;
+		};
+		expect(one).toMatchObject({
+			authorizedBy: "session-grant",
+		});
+		await until(
+			"the budgeted prompt was accepted",
+			async () => (await getJson(`prompt/${one.proposalId}`, grant)).state === "accepted",
+		);
+		await until("idle after the budgeted prompt", async () => (await getJson("status", grant)).run === "idle");
+		expect(await getJson("authority", grant)).toMatchObject({
+			mode: { requested: "everyday", effective: "strict" },
+			authority: { state: "none", ended: "budget-spent" },
+		});
+		expect(await (await post("prompt/propose", { message: "Must ask now" }, grant)).json()).toMatchObject({
+			state: "awaiting-approval",
+			authorizedBy: null,
+		});
+		term.interrupt();
+		expect(await term.exit).toBe(0);
+	});
 
 	it("--mode strict says nothing of a mode that was not asked for and behaves as before", async () => {
 		const install = installFakePi("1.0.0");
@@ -353,15 +478,12 @@ describe.runIf(hasScript && process.platform === "linux")(
 			await studier.studyLive({ authorized: true, stepTimeoutMs: 20_000 });
 			const env = { ...process.env, XDG_DATA_HOME: temp("endo-ux2-xdg-"), ...fakePiEnv({ FAKE_PI_STEP_MS: "400" }) };
 			const term = pty(
-				`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd} --confirm short`,
+				`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd} --mode strict --confirm short`,
 				env,
 			);
 			const address = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
 			await term.waitFor(
-				/STRICT is: every prompt, steer, queue and stop is approved here \(by its code or its phrase\)/,
-			);
-			await term.waitFor(
-				/--confirm short: a request may be approved by the four-character code shown for it, here\./,
+				/mode STRICT: every prompt, steer and queue is approved here \(by its code or its phrase\)\./,
 			);
 			const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
 			const { post, getJson, until } = client(address);

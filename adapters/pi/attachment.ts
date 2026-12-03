@@ -87,6 +87,7 @@ import {
 	piEntryEventIdV0,
 } from "./mapping.ts";
 import { PiRpcClientV0, PiRpcProtocolErrorV0, PiRpcRefusalV0, type PiSessionEntryV0 } from "./rpc.ts";
+import { PI_GUARDED_STOP_CAPABILITY_V0 } from "./run-guard.ts";
 import { PI_MAPPING_VERSION } from "./version.ts";
 
 export interface PiAttachmentOptionsV0 {
@@ -106,6 +107,7 @@ export interface PiAttachmentOptionsV0 {
 	readonly model?: string;
 	readonly tools?: "default" | "none" | readonly string[];
 	readonly governedToolFree?: boolean;
+	readonly workbenchRunGuard?: boolean;
 	/** Where the attachment's persistent Pi session is stored. Default: `<root>/pi-sessions/<attachment>`. */
 	readonly sessionDir?: string;
 	readonly replaySessionId?: string;
@@ -737,6 +739,14 @@ export class PiSessionAttachmentV0 {
 		return this.#lifecycle.run?.observedStartId ?? null;
 	}
 
+	get exactWorkbenchInterrupt(): boolean {
+		return this.live && this.#client?.runGuard?.ready === true;
+	}
+
+	get guardedRunTarget(): string | null {
+		return this.exactWorkbenchInterrupt && this.runStartId !== null ? (this.#client?.runGuard?.target ?? null) : null;
+	}
+
 	get controlRunner(): EndoRunnerAuthorityV0 | null {
 		const instanceId = this.connectionInstance;
 		if (
@@ -890,6 +900,9 @@ export class PiSessionAttachmentV0 {
 				...(options.tools === undefined ? {} : { tools: options.tools }),
 				...(options.governedToolFree === undefined ? {} : { governedToolFree: options.governedToolFree }),
 				...(options.governedToolFree === true ? { offline: true } : {}),
+				...(options.workbenchRunGuard === true && this.#fingerprint.reported.version === "1.7.0"
+					? { guardedWorkbenchStop: true }
+					: {}),
 				...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
 				...(options.maxRpcOutputBytes === undefined ? {} : { maxOutputBytes: options.maxRpcOutputBytes }),
 				...(options.processScope === undefined ? {} : { scope: options.processScope() }),
@@ -1187,6 +1200,10 @@ export class PiSessionAttachmentV0 {
 	}
 
 	#admit(capability: string): void {
+		if (capability === PI_GUARDED_STOP_CAPABILITY_V0) {
+			if (!this.exactWorkbenchInterrupt) throw new PiCapabilityNotAdmittedErrorV0(capability, "no native run guard");
+			return;
+		}
 		const entry = this.#capabilityState.capabilities.find((candidate) => candidate.capability === capability);
 		if (entry === undefined || (entry.status !== "admitted" && entry.status !== "admitted-partial")) {
 			throw new PiCapabilityNotAdmittedErrorV0(capability, entry?.reason ?? "unknown capability");
@@ -1223,7 +1240,10 @@ export class PiSessionAttachmentV0 {
 			});
 			return value;
 		} catch (error) {
-			this.#attachmentEvent("control.refused", {
+			const unknown =
+				(action === "abort" || action === "guarded-abort") &&
+				!(error instanceof PiRpcRefusalV0 || error instanceof PiControlTargetChangedErrorV0);
+			this.#attachmentEvent(unknown ? "control.unknown" : "control.refused", {
 				capability,
 				action,
 				reason: error instanceof PiRpcRefusalV0 ? "refused" : "failed",
@@ -1255,6 +1275,17 @@ export class PiSessionAttachmentV0 {
 	/** Untargeted: Pi aborts whatever is current (steering.stop is at most PARTIAL for this reason). */
 	stop(target?: PiControlTargetV0): Promise<void> {
 		return this.#control("steering.stop", "abort", (client) => client.abort(), target);
+	}
+
+	stopGuarded(target: PiControlTargetV0, expectedTarget: string): Promise<void> {
+		if (this.guardedRunTarget !== expectedTarget || target.runStartId === null)
+			return Promise.reject(new Error("Cannot establish the exact native Pi run"));
+		return this.#control(
+			PI_GUARDED_STOP_CAPABILITY_V0,
+			"guarded-abort",
+			(client) => client.runGuard!.stop(expectedTarget),
+			target,
+		);
 	}
 
 	setModel(provider: string, modelId: string) {

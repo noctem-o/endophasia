@@ -70,7 +70,7 @@ describe("endo develop: the same command, spelled for everyday use", () => {
 	it("is listed, and described as the attach it is", () => {
 		expect(ENDO_USAGE_LINE_V0).toContain("|develop|");
 		expect(endoHelpV0()).toContain('"harness attach ... --control --workbench", without --prompt');
-		expect(endoHelpV0()).toContain("every prompt, steer and stop is approved on this terminal");
+		expect(endoHelpV0()).toContain("it sends prompts, steers, queues and interruptions");
 	});
 
 	it("refuses without a terminal exactly as the attach does, before Pi is identified or anything is created", () => {
@@ -133,7 +133,11 @@ describe.runIf(hasScript && process.platform === "linux")("endo develop under a 
 		const projectId = /endo\.project\.[0-9a-f]{32}/.exec(added.stdout)?.[0];
 		expect(projectId).toBeDefined();
 
-		const term = pty(`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd}`, env);
+		// The phrase flow this suite proves is Strict's: Everyday (the default since DEVELOP-EVERYDAY-FIRST-001) needs no phrase.
+		const term = pty(
+			`${process.execPath} ${CLI} develop ${root} --pi ${install.bin} --cwd ${cwd} --mode strict`,
+			env,
+		);
 		const address = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
 		const code = (await term.waitFor(/pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/))[1]!;
 		expect(term.output()).toContain("only you, here, can approve a prompt or an intervention");

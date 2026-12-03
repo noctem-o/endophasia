@@ -41,6 +41,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { endoStudioUiSourceSha256 } from "../cockpit-http/studio-ui-source.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -284,6 +285,7 @@ export async function publishStudioUiDirectory(sourceDir, outDir, options) {
 export async function buildStudioUi(outDir = join(root, "studio-ui", "dist"), options = {}) {
 	const scratch = mkdtempSync(join(tmpdir(), "endo-studio-ui-"));
 	try {
+		const sourceSha256 = endoStudioUiSourceSha256(root);
 		const result = await build({
 			absWorkingDir: root,
 			entryPoints: { main: "studio-ui/src/main.tsx" },
@@ -324,7 +326,9 @@ export async function buildStudioUi(outDir = join(root, "studio-ui", "dist"), op
 				const bytes = readFileSync(join(scratch, name));
 				return { name, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
 			});
-		const manifest = { format: STUDIO_UI_MANIFEST_FORMAT, entry: "index.html", files };
+		if (sourceSha256 !== endoStudioUiSourceSha256(root))
+			throw new Error("Studio sources changed during the build; run the build again");
+		const manifest = { format: STUDIO_UI_MANIFEST_FORMAT, entry: "index.html", files, sourceSha256 };
 		const manifestText = `${JSON.stringify(manifest, null, "\t")}\n`;
 		const manifestSha256 = createHash("sha256").update(manifestText, "utf8").digest("hex");
 		writeFileSync(join(scratch, STUDIO_UI_MANIFEST_NAME), manifestText);

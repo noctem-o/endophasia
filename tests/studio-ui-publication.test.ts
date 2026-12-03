@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENDO_STUDIO_UI_MANIFEST_NAME_V0, loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import { endoCheckoutStudioUiStampV0 } from "../cockpit-http/studio-ui-source.ts";
 import {
 	ensureCheckoutStudioUiDir,
 	ensureSharedStudioUiDir,
@@ -340,6 +341,34 @@ describe("Studio UI execution-owned immutable artifacts & publication (F1 & F2)"
 			referenceManifestSha256,
 		);
 		expect(referenceFiles.length).toBeGreaterThan(0);
+	});
+
+	it("refuses intact but stale checkout assets while leaving packaged asset validation independent of sources", () => {
+		const root = makeTempDir();
+		for (const path of [
+			"package-lock.json",
+			"scripts/build-studio-ui.mjs",
+			"studio-ui/icon.svg",
+			"studio-ui/index.html",
+			"studio-ui/tsconfig.json",
+			"tsconfig.base.json",
+			"studio-ui/src",
+			"protocol",
+		])
+			cpSync(join(REPO_ROOT, path), join(root, path), { recursive: true });
+		const checkout = join(root, "studio-ui", "dist");
+		const packaged = join(root, "dist", "studio-ui");
+		cpSync(referenceDir, checkout, { recursive: true });
+		cpSync(referenceDir, packaged, { recursive: true });
+		const load = (path: string) => loadEndoStudioUiFilesV0(path, endoCheckoutStudioUiStampV0(path));
+		expect(load(checkout)["index.html"]).toBeDefined();
+		writeFileSync(join(root, "studio-ui", "index.html"), "<!-- changed since the build -->\n");
+		expect(() => load(checkout)).toThrow(/stale; run `npm run build:studio-ui`/);
+		expect(load(packaged)["index.html"]).toBeDefined();
+		createSyntheticGeneration(join(root, "legacy"), "old");
+		rmSync(checkout, { recursive: true });
+		cpSync(join(root, "legacy"), checkout, { recursive: true });
+		expect(() => load(checkout)).toThrow(/stale; run `npm run build:studio-ui`/);
 	});
 
 	it("enforces lockTimeoutMs when a live reap lock blocks recovery and recovers orphaned dead-PID reap locks", async () => {

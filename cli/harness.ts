@@ -44,6 +44,7 @@ import { inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { type EndoControlServerV0, startEndoControlServerV0 } from "./control.ts";
 import { prepareEverydayPiV0 } from "./everyday-pi.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
+import { ENDO_DEVELOP_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { attachSummaryV0, ENDO_PROMPT_COST_NOTICE_V0 } from "./loop-hints.ts";
 import { describeProcessCleanupV0, liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
@@ -303,7 +304,7 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	const parsed = parse(
 		argv,
 		everyday
-			? "usage: endo develop [<root> | --root dir] [--pi path] [--cwd dir] [--project id] [--provider p --model m] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short]"
+			? ENDO_DEVELOP_USAGE_V0
 			: "usage: endo harness attach [<root> | --root dir] [--pi path] [--prompt text] [--wait ms] [--control [--workbench [--project id] [--mode m] [--protection p] [--confirm c]]]",
 		true,
 	);
@@ -557,6 +558,10 @@ function extractDevelopHarness(argv: readonly string[]): { harness: "pi" | "code
  * One-word `endo develop` remains Pi unchanged; `--harness codex` refuses Everyday/Protected modes explicitly.
  */
 export async function developCommand(argv: readonly string[]): Promise<void> {
+	if (endoIsHelpV0(argv)) {
+		process.stdout.write(`${ENDO_DEVELOP_USAGE_V0}\n`);
+		return;
+	}
 	const { harness, rest } = extractDevelopHarness(argv);
 	if (harness === "codex") {
 		for (let i = 0; i < rest.length; i += 1) {

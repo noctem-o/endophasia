@@ -173,6 +173,7 @@ export class PiControlTargetChangedErrorV0 extends Error {
 export interface PiControlTargetV0 {
 	readonly runner: EndoRunnerAuthorityV0;
 	readonly runStartId: string | null;
+	readonly idleEpoch?: string;
 }
 
 export class PiAttachmentV0 {
@@ -629,6 +630,8 @@ export class PiSessionAttachmentV0 {
 	#sequence = 0;
 	#client: PiRpcClientV0 | null = null;
 	#readyClient: PiRpcClientV0 | null = null;
+	#promptWrites = 0;
+	#promptPending: PiRpcClientV0 | null = null;
 	#starting: Promise<void> | null = null;
 	// Retain shutdown ownership after the leader exits: its stdout and owned descendants may still be draining.
 	#ownedClient: PiRpcClientV0 | null = null;
@@ -737,6 +740,12 @@ export class PiSessionAttachmentV0 {
 
 	get runStartId(): string | null {
 		return this.#lifecycle.run?.observedStartId ?? null;
+	}
+
+	get promptIdleEpoch(): string | null {
+		return this.live && !this.runActive && this.#promptPending !== this.#client
+			? `${this.#lifecycle.emitted}:${this.#promptWrites}`
+			: null;
 	}
 
 	get exactWorkbenchInterrupt(): boolean {
@@ -1095,6 +1104,7 @@ export class PiSessionAttachmentV0 {
 		// A failure's own text is kept beside the store, outside canonical evidence: the event carries only its digest.
 		for (const runtimeText of mapped.runtimeTexts) this.#keepRuntimeText(runtimeText);
 		this.#ingest(mapped.event);
+		if (event.type === "agent_start" || event.type === "agent_settled") this.#promptPending = null;
 		// Durable entries are written by Pi as a run proceeds; they are read back at run and compaction boundaries.
 		if (event.type === "agent_settled" || event.type === "turn_end" || event.type === "compaction_end") {
 			void this.catchUp().catch(() => {});
@@ -1216,6 +1226,8 @@ export class PiSessionAttachmentV0 {
 		if (client !== this.#client || !endoSameRunnerAuthorityV0(target.runner, this.controlRunner))
 			throw new PiControlTargetChangedErrorV0("runner-changed");
 		if (target.runStartId !== this.runStartId) throw new PiControlTargetChangedErrorV0("run-changed");
+		if (target.idleEpoch !== undefined && target.idleEpoch !== this.promptIdleEpoch)
+			throw new PiControlTargetChangedErrorV0("run-changed");
 	}
 
 	async #control<T>(
@@ -1259,7 +1271,16 @@ export class PiSessionAttachmentV0 {
 		this.#requireControlTarget(client, target);
 		this.#attachmentEvent("control.requested", { capability: "session.prompt", action: "prompt" });
 		this.#requireControlTarget(client, target);
-		const disposition = await client.prompt(message);
+		this.#promptWrites += 1;
+		this.#promptPending = client;
+		let disposition: string;
+		try {
+			disposition = await client.prompt(message);
+		} catch (error) {
+			if (error instanceof PiRpcRefusalV0 && this.#promptPending === client) this.#promptPending = null;
+			throw error;
+		}
+		if (disposition === "handled" && this.#promptPending === client) this.#promptPending = null;
 		this.#attachmentEvent("control.accepted", { capability: "session.prompt", action: "prompt", disposition });
 		return disposition;
 	}

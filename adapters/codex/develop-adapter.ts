@@ -380,6 +380,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#sessionTreeId: string | null = null;
 	#activeTurn: { turnId: string; state: EndoAdapterTurnStateV0 } | null = null;
 	#promptInFlight = false;
+	#promptEpoch = 0;
+	#promptUncertain = false;
 	readonly #completedTurns = new Map<string, EndoAdapterTurnStateV0>();
 	#connected = false;
 	#disconnectedReason: string | null = "Codex adapter has not opened a live App Server connection yet.";
@@ -461,6 +463,12 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	get activeTurnId(): string | null {
 		return this.#activeTurn?.turnId ?? null;
+	}
+
+	get promptIdleEpoch(): number | null {
+		return this.#connected && this.#activeTurn === null && !this.#promptInFlight && !this.#promptUncertain
+			? this.#promptEpoch
+			: null;
 	}
 
 	get initializeResult(): CodexInitializeResultV0 | null {
@@ -750,6 +758,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#instanceId = newInstanceId;
 		this.#activeTurn = null;
 		this.#promptInFlight = false;
+		this.#promptUncertain = false;
+		this.#promptEpoch += 1;
 		this.#guard.rotateInstance(newInstanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
 		return newInstanceId;
 	}
@@ -971,7 +981,16 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		request: EndoDevelopOperationRequestV0,
 		authority: EndoDevelopAuthorityProofV0 | null,
 		options?: EndoDevelopAdmissionOptionsV0,
+		expectedIdleEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
+		if (request.kind === "prompt" && expectedIdleEpoch !== undefined && this.promptIdleEpoch !== expectedIdleEpoch)
+			return {
+				status: "refused",
+				operation: "prompt",
+				stage: "admission",
+				code: "target-turn-mismatch",
+				reason: "The observed idle turn generation changed before dispatch.",
+			};
 		const admission = this.admitOperation(request, authority, options);
 		if (!admission.admitted) {
 			return {
@@ -1016,6 +1035,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						"authority-decision",
 					);
 					this.#promptInFlight = true;
+					this.#promptEpoch += 1;
 					try {
 						const res = await this.#client.turnStart({
 							threadId,
@@ -1599,6 +1619,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				const turn = isRecord(params.turn) ? params.turn : null;
 				const turnId = turn !== null ? sanitizeOptional(turn.id, 256) : null;
 				if (turnId === null) break;
+				this.#promptEpoch += 1;
+				this.#promptUncertain = false;
 				this.#activeTurn = { turnId, state: "in-progress" };
 				this.#recordCanonical(
 					"codex.turn-started",
@@ -1622,6 +1644,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			case "turn/completed": {
 				const turn = isRecord(params.turn) ? params.turn : null;
 				const turnId = (turn !== null ? sanitizeOptional(turn.id, 256) : null) ?? this.#activeTurn?.turnId ?? null;
+				this.#promptEpoch += 1;
+				this.#promptUncertain = false;
 				const status = (turn !== null ? sanitizeOptional(turn.status, 64) : null) ?? "unclassified";
 				const turnError = turn !== null && isRecord(turn.error) ? turn.error : null;
 				const codexErrorInfo = turnError !== null ? sanitizeOptional(turnError.codexErrorInfo, 128) : null;
@@ -2357,6 +2381,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		instanceId: string,
 		reason: string,
 	): EndoDevelopDispatchOutcomeV0 {
+		if (operation === "prompt" && this.#instanceId === instanceId) this.#promptUncertain = true;
 		this.#emitObservation(
 			{
 				kind: "evidence-gap",

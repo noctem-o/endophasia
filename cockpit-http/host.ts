@@ -22,8 +22,9 @@ import type { EndoEvolveProtectedExperimentsObserverV0 } from "../protocol/prote
 import type { EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
 import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { endoDigestKeyPathV0, loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
-import { type EndoCockpitServerV0, startEndoCockpitServerV0 } from "./server.ts";
+import { type EndoCockpitServerOptionsV0, type EndoCockpitServerV0, startEndoCockpitServerV0 } from "./server.ts";
 import { loadEndoStudioUiFilesV0 } from "./studio-ui.ts";
+import { endoCheckoutStudioUiStampV0 } from "./studio-ui-source.ts";
 
 /** The dedicated cockpit key file: beside the installation key, so it follows the same location rules. */
 export function defaultEndoCockpitKeyFileV0(): string {
@@ -51,6 +52,7 @@ export interface EndoCockpitLaunchOptionsV0 {
 	 * `endo studio` never passes one: its server has no command route.
 	 */
 	workbench?: EndoCockpitWorkbenchV0;
+	liveAttachments?: EndoCockpitServerOptionsV0["liveAttachments"];
 	/**
 	 * Opens the read-only observer of Oh My Pi's saved sessions under the server's own key (`endo studio --omp-sessions`). The caller
 	 * builds it; this module imports no adapter and reads no session file.
@@ -177,7 +179,7 @@ const exists = (path: string): boolean => {
  * failure of the last step, which the server guarantees leaves none either, leaves at most the key file).
  */
 export async function launchEndoCockpitV0(options: EndoCockpitLaunchOptionsV0): Promise<EndoCockpitLaunchedV0> {
-	const ui = loadEndoStudioUiFilesV0(options.uiDirectory);
+	const ui = loadEndoStudioUiFilesV0(options.uiDirectory, endoCheckoutStudioUiStampV0(options.uiDirectory));
 	const keyFile = resolve(options.keyFile ?? defaultEndoCockpitKeyFileV0());
 	// Where each lies. A place that cannot be established (a link that loops) is refused: the checks below are what keep Studio from
 	// writing the store it reads or using the installation key, and they are not skipped for a path they cannot judge.
@@ -241,6 +243,7 @@ export async function launchEndoCockpitV0(options: EndoCockpitLaunchOptionsV0): 
 		port: options.port ?? 0,
 		...(options.onError === undefined ? {} : { onError: options.onError }),
 		...(options.workbench === undefined ? {} : { workbench: options.workbench }),
+		...(options.liveAttachments === undefined ? {} : { liveAttachments: options.liveAttachments }),
 		...(options.omp === undefined ? {} : { omp: options.omp.open(digestKey) }),
 		...(options.representations === undefined ? {} : { representations: options.representations.open(digestKey) }),
 		...(options.protectedRuns === undefined ? {} : { protectedRuns: options.protectedRuns.open(digestKey) }),

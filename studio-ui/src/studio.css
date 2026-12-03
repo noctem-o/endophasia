@@ -3830,7 +3830,8 @@ body:has(.develop[data-atmosphere="storm"]) .topbar {
 
 /* STOP keeps its place (last in the strip), its stop mark and its weight; its ground is the shared graphite stop below, not a lamp. */
 .develop[data-appearance="field"] [data-testid="stop"]:not(:disabled) {
-	padding: 3px 12px 3px 10px;
+	border-width: 2px;
+	padding: 2px 11px 2px 9px;
 }
 
 .develop[data-appearance="field"] .live-scroll {

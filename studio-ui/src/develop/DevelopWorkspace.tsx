@@ -113,6 +113,8 @@ export function DevelopWorkspace({
 	streamControl = null,
 	streamProblem = null,
 	routed,
+	routedView,
+	onRoutedView,
 }: {
 	develop: Develop;
 	/** How DEVELOP is drawn. Nothing but the drawing differs. */
@@ -144,6 +146,8 @@ export function DevelopWorkspace({
 		brokers: ReadonlyMap<string, Workbench>;
 		problem: string | null;
 	} | null;
+	routedView: "live" | "recorded";
+	onRoutedView(view: "live" | "recorded"): void;
 	/** Open Observe on a live session by its alias. */
 	onObserveLive(alias: string | null, attachment: string | null): void;
 	onObserve(row: EndoCockpitDevelopSessionRowV0, attachment: string | null): void;
@@ -155,7 +159,6 @@ export function DevelopWorkspace({
 	const { state, dispatch } = develop;
 	const [readSelection, setReadSelection] = useState<string | null>(null);
 	const [controlSelection, setControlSelection] = useState<{ id: string; target: string } | null>(null);
-	const [routedView, setRoutedView] = useState<"live" | "recorded">("live");
 	const firstLiveId =
 		(routed?.entries.find((entry) => entry.broker === "available") ?? routed?.entries[0])?.selector ?? null;
 	useEffect(() => {
@@ -166,7 +169,7 @@ export function DevelopWorkspace({
 	const readWorkbench = readRegistration === undefined ? undefined : routed?.brokers.get(readRegistration.selector);
 	const workbench = readWorkbench ?? legacyWorkbench;
 	const sessionView = routed === null ? legacyWorkbench.state.view : routedView;
-	const setSessionView = routed === null ? legacyWorkbench.setView : setRoutedView;
+	const setSessionView = routed === null ? legacyWorkbench.setView : onRoutedView;
 	const controlRegistration = routed?.entries.find((entry) => entry.selector === controlSelection?.id);
 	const controlWorkbench =
 		controlRegistration === undefined ? undefined : routed?.brokers.get(controlRegistration.selector);
@@ -394,9 +397,6 @@ export function DevelopWorkspace({
 	const liveMode =
 		sessionView === "live" &&
 		(routed === null ? workbench.state.availability === "available" : readWorkbench !== undefined);
-	// This window's attachments: the live one behind this server, and the recordings the store offers. Selecting one moves only what
-	// is READ. The controls stay bound to the live attachment, which keeps being read while a recording is shown, so a request that
-	// arrives there is still counted and still approved in its own attachment.
 	const legacy = attachmentsOf(legacyWorkbench.state, streams);
 	const attachments =
 		routed === null

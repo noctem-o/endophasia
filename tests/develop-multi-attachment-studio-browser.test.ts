@@ -727,8 +727,26 @@ suite("Studio over independently joined CLI processes", () => {
 
 		await page.waitFor(exists(recording));
 		await page.click(recording);
+		await page.waitFor(exists(`${recording}[data-viewed=true]`));
 		expect(await page.eval<boolean>(`!${exists(composer)} && !${exists("[data-testid=stop]")}`)).toBe(true);
 		expect(await page.eval<string>(`${exists("[data-testid=attachment-rail]")}.dataset.controlsOn`)).toBe(p);
+		const isScopedRead = (url: string) => /\/api\/v0\/attachments(?:\/|$)/.test(new URL(url).pathname);
+		const discoveryCount = () =>
+			page.seen.requests.filter((url) => new URL(url).pathname.endsWith("/api/v0/attachments")).length;
+		const still = async () => {
+			await page.settled();
+			const before = page.seen.requests.filter(isScopedRead).length;
+			await page.eval("new Promise(resolve => setTimeout(resolve, 3300))");
+			expect(page.seen.requests.filter(isScopedRead)).toHaveLength(before);
+		};
+		await still();
+		const beforeLive = discoveryCount();
+		await page.click(rail(p));
+		await page.waitFor(exists(`${rail(p)}[data-viewed=true]`));
+	await expect.poll(discoveryCount).toBeGreaterThan(beforeLive);
+		await page.click("button[data-workspace=observe]");
+		await page.waitFor(`!${exists("[data-testid=develop]")}`);
+		await still();
 		expect(page.seen.requests.every((url) => new URL(url).origin === new URL(base).origin)).toBe(true);
 		expect(rows).toHaveLength(35);
 		if (output)

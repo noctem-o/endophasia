@@ -50,9 +50,14 @@ export function App(): ReactElement {
 	const { state } = observe;
 	// The page opens on Observe, or on DEVELOP when the server that served it says so in the page (`data-start`, set by
 	// `endo workspace open` and by the live workbench). Read once; no request, and never the page's own address.
-	const [workspace, setWorkspace] = useState<(typeof WORKSPACES)[number]["id"]>(() =>
+	const [workspace, setWorkspaceId] = useState<(typeof WORKSPACES)[number]["id"]>(() =>
 		document.documentElement.dataset.start === "develop" ? "develop" : "observe",
 	);
+	const [routedView, setRoutedView] = useState<"live" | "recorded">("live");
+	const setWorkspace = (next: typeof workspace) => {
+		if (next !== "develop") setRoutedView("live");
+		setWorkspaceId(next);
+	};
 	const [observeView, setObserveView] = useState<"timeline" | "representations">("timeline");
 	const [observeHandoff, setObserveHandoff] = useState<ObserveHandoff | null>(null);
 	const representations = useRepresentations(workspace === "observe" && observeView === "representations");
@@ -67,7 +72,8 @@ export function App(): ReactElement {
 	const develop = useDevelop(workspace === "develop", observe.streams);
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
-	const directory = useAttachmentDirectory(workspace === "develop");
+	const liveDevelop = workspace === "develop" && routedView === "live";
+	const directory = useAttachmentDirectory(liveDevelop);
 	const routed = directory.kind === "routed";
 	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");
 	const [brokers, setBrokers] = useState<ReadonlyMap<string, BrokerWorkbench>>(() => new Map());
@@ -372,12 +378,7 @@ export function App(): ReactElement {
 			<main id="main" data-studio-ui="ready">
 				{directory.kind === "routed"
 					? directory.entries.map((entry) => (
-							<WorkbenchSlot
-								key={entry.selector}
-								entry={entry}
-								active={workspace === "develop"}
-								report={report}
-							/>
+							<WorkbenchSlot key={entry.selector} entry={entry} active={liveDevelop} report={report} />
 						))
 					: null}
 				<PanelBoundary resetKey={`${workspace}:${state.attempts}`}>
@@ -403,6 +404,8 @@ export function App(): ReactElement {
 						<DevelopWorkspace
 							streams={develop.streamRows}
 							routed={directory.kind === "routed" ? { ...directory, brokers } : null}
+							routedView={routedView}
+							onRoutedView={setRoutedView}
 							develop={develop}
 							streamControl={
 								routed ||

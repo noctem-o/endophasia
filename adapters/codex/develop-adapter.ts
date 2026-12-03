@@ -49,6 +49,7 @@ import type { JsonValueV0 } from "../../protocol/primitives.ts";
 import {
 	ENDO_WORKBENCH_KINDS_V0,
 	type EndoWorkbenchKindV0,
+	type EndoWorkbenchTerminalCommandV0,
 	endoWorkbenchPayloadProblemV0,
 } from "../../protocol/workbench.ts";
 import {
@@ -2384,6 +2385,14 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			if (ev.producer === producer && ev.sequence > this.#eventSequence) this.#eventSequence = ev.sequence;
 			this.#lifecycle = codexLifecycleStepV0(this.#lifecycle, ev).state;
 		}
+	}
+
+	recordWorkbenchCommandRefusal(proposal: "prompt" | "intervention", command: EndoWorkbenchTerminalCommandV0): void {
+		this.#recordCanonical(
+			"codex.workbench-message-refused",
+			{ reason: "terminal-command", proposal, command },
+			"policy-conclusion",
+		);
 	}
 
 	recordWorkbench(kind: EndoWorkbenchKindV0, payload: Record<string, JsonValueV0>): void {

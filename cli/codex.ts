@@ -621,7 +621,10 @@ async function runCodexWorkbenchWithWriter(
 								signal: AbortSignal.any([combinedSignal, localAbort.signal]),
 							})
 						).trim();
-						if (answer === "revoke") revokeControl();
+						if (answer === "revoke") {
+							revokeControl();
+							return { kind: "preempted" as const };
+						}
 						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
 						return {
 							kind: "decided" as const,

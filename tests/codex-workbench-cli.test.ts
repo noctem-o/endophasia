@@ -4,11 +4,12 @@
 // the process shuts down cleanly releasing the event-store writer lock.
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { attachEndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 
@@ -129,9 +130,127 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		expect(existsSync(join(root, "events", "attachments", "codex.default", "attachment.lock"))).toBe(false);
 	});
 
+	it.each([
+		["ALLOW ONCE", "accept", "accepted"],
+		["CANCEL", "cancel", "cancelled"],
+		["DECLINE", "decline", "declined"],
+		["server cancellation", null, "cancelled"],
+	] as const)(
+		"leaves native approval pending after revoke and honors %s independently",
+		async (answer, decision, resolution) => {
+			const root = temp("endo-codex-pty-revoke-native-");
+			const cwd = temp("endo-codex-pty-revoke-cwd-");
+			const wire = join(cwd, "wire.json");
+			const trigger = join(cwd, "cancel-native");
+			const cmd = [
+				process.execPath,
+				CLI,
+				"develop",
+				"--harness",
+				"codex",
+				"--root",
+				root,
+				"--cwd",
+				cwd,
+				"--executable",
+				FAKE_CODEX,
+			]
+				.map(sq)
+				.join(" ");
+			const term = new Pty(cmd, {
+				...process.env,
+				ENDO_DIGEST_KEY_FILE: join(temp("endo-codex-pty-key-"), "digest-key.json"),
+				FAKE_CODEX_LOG_FILE: wire,
+				FAKE_CODEX_TRIGGER_FILE: trigger,
+				FAKE_CODEX_SCENARIO:
+					decision === null ? "native-approval-cmd,native-approval-external-cancel" : "native-approval-cmd",
+			});
+			const base = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
+			const code = (await term.waitFor(/workbench: pairing code ([A-Za-z0-9-]+)\s+/))[1]!;
+			const origin = new URL(base).origin;
+			const call = (route: string, headers: Record<string, string> = {}, body?: object) =>
+				fetch(`${base}api/v0/workbench/${route}`, {
+					...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+					headers: { "content-type": "application/json", origin, ...headers },
+				});
+			const paired = await call("pair", {}, { code });
+			expect(paired.status).toBe(200);
+			const { grant } = (await paired.json()) as { grant: string };
+			const cookie = paired.headers.get("set-cookie")?.split(";")[0];
+			if (cookie === undefined) throw new Error("expected the synthetic retention cookie");
+			const bearer = { "x-endo-grant": grant };
+			expect(await (await call("authority", bearer)).json()).toMatchObject({
+				authority: { holder: true, state: "active" },
+			});
+			expect((await call("prompt/propose", bearer, { message: "Open a synthetic native approval." })).status).toBe(
+				202,
+			);
+			const prompt = /Request: (codex-req:string:srv-req-\d+)[\s\S]*?native-approval> /;
+			const requestId = (await term.waitFor(prompt))[1]!;
+			const rpcId = requestId.split(":").at(-1);
+			const events = (kind: string) => {
+				const log = endoStoreSessionLogV0(root);
+				if (log.state === "unavailable") throw new Error("canonical log unavailable");
+				return log.events.filter((event) => event.kind === kind);
+			};
+			const resolutions = () => events("codex.native-approval-resolved");
+			const replies = () =>
+				(
+					JSON.parse(readFileSync(wire, "utf8")) as {
+						direction: string;
+						id?: string;
+						result?: { decision: string };
+					}[]
+				).filter((entry) => entry.direction === "server-request-reply" && entry.id === rpcId);
+			expect(
+				readWorkbenchStatus(await (await call("status", bearer)).json())?.codex?.pendingNativeApprovals,
+			).toMatchObject([{ requestId }]);
+			expect(events("codex.native-approval-requested")).toMatchObject([{ payload: { requestId } }]);
+			expect(replies()).toEqual([]);
+
+			term.type("revoke");
+			await term.waitFor(/session authority ended; the page is no longer paired/);
+			expect(await (await call("authority", bearer)).json()).toMatchObject({
+				authority: { holder: false, state: "none", ended: "revoked-on-terminal" },
+			});
+			expect((await call("transcript", bearer)).status).toBe(401);
+			expect((await call("pair/resume", { cookie }, {})).status).toBe(204);
+			expect(replies()).toEqual([]);
+			expect(resolutions()).toEqual([]);
+			expect((await term.waitFor(prompt))[1]).toBe(requestId);
+
+			if (decision === "accept") {
+				term.type("revoke");
+				await term.waitFor(/no session authority was in effect; the page is no longer paired/);
+				expect((await term.waitFor(prompt))[1]).toBe(requestId);
+				expect(replies()).toEqual([]);
+				expect(resolutions()).toEqual([]);
+			}
+			expect(events("codex.native-approval-requested")).toHaveLength(1);
+			expect(events("workbench.session-control-ended")).toMatchObject([
+				{ payload: { reason: "revoked-on-terminal", sends: 1 } },
+			]);
+			if (decision === null) writeFileSync(trigger, "");
+			else term.type(answer);
+			await expect
+				.poll(resolutions)
+				.toMatchObject([
+					{ payload: { requestId, resolution, ...(decision === null ? { code: "server-resolved" } : {}) } },
+				]);
+			await term.waitFor(/codex> /);
+			expect(replies()).toMatchObject(decision === null ? [] : [{ result: { decision } }]);
+			term.type("quit");
+			await term.waitFor(/Closed Codex workbench/);
+			expect(await term.exit).toBe(0);
+			expect(existsSync(join(root, "events", "attachments", "codex.default", "attachment.lock"))).toBe(false);
+			await expect(fetch(`${base}api/v0/workbench/status`)).rejects.toThrow();
+		},
+	);
+
 	it("honors budget flags and revokes the Everyday holder from inside a Codex terminal approval", async () => {
 		const root = temp("endo-codex-pty-budget-");
 		const cwd = temp("endo-codex-pty-budget-cwd-");
+		const wire = join(cwd, "wire.json");
 		const cmd = [
 			process.execPath,
 			CLI,
@@ -149,13 +268,15 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			"--authority-lifetime",
 			"30m",
 			"--authority-max-sends",
-			"1",
+			"2",
 		]
 			.map(sq)
 			.join(" ");
 		const term = new Pty(cmd, {
 			...process.env,
 			ENDO_DIGEST_KEY_FILE: join(temp("endo-codex-pty-key-"), "digest-key.json"),
+			FAKE_CODEX_LOG_FILE: wire,
+			FAKE_CODEX_SCENARIO: "slow-turn",
 		});
 		const base = (await term.waitFor(/workbench: (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/)/))[1]!;
 		const code = (await term.waitFor(/workbench: pairing code ([A-Za-z0-9-]+)\s+/))[1]!;
@@ -171,10 +292,15 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		const view = (await (await fetchRoute("authority", grant)).json()) as {
 			authority: { sendsLeft: number; grantedAtMs: number; endsAtMs: number };
 		};
-		expect(view.authority.sendsLeft).toBe(1);
+		expect(view.authority.sendsLeft).toBe(2);
 		expect(view.authority.endsAtMs - view.authority.grantedAtMs).toBe(30 * 60_000);
-		const proposed = await fetchRoute("prompt/propose", grant, { message: "revoke" });
+		expect((await fetchRoute("prompt/propose", grant, { message: "Open the synthetic turn." })).status).toBe(202);
+		await expect
+			.poll(async () => readWorkbenchStatus(await (await fetchRoute("status", grant)).json())?.run)
+			.toBe("active");
+		const proposed = await fetchRoute("intervention/propose", grant, { operation: "stop" });
 		expect(proposed.status).toBe(202);
+		await term.waitFor(/Type APPROVE STOP [0-9a-f]+ to approve/);
 		await term.waitFor(/approval> /);
 		term.type("revoke");
 		await term.waitFor(/session authority ended; the page is no longer paired/);
@@ -183,6 +309,7 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			authority: { holder: false, state: "none", ended: "revoked-on-terminal" },
 		});
 		expect((await fetchRoute("transcript", grant)).status).toBe(401);
+		expect(readFileSync(wire, "utf8")).not.toContain('"method": "turn/interrupt"');
 		term.type("quit");
 		expect(await term.exit).toBe(0);
 	});

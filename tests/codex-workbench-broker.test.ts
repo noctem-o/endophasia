@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
 import { codexSessionCommand } from "../cli/codex.ts";
 import { developCommand } from "../cli/harness.ts";
 import { launchEndoCockpitV0 } from "../cockpit-http/host.ts";
+import { ENDO_WORKBENCH_BARE_COMMANDS_V0 } from "../protocol/workbench.ts";
 import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
 import { presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
@@ -75,8 +76,10 @@ async function createCodexBroker(
 		withGit?: boolean;
 		now?: () => number;
 		approvalWindowMs?: number;
+		admitSteer?: boolean;
+		wireLog?: string;
 		/** A session authority for the launch (DEVELOP-EVERYDAY-FIRST-001); absent is Strict. */
-		control?: { mode: "everyday" | "strict"; profile?: "none" | "workspace" | "restricted" };
+		control?: { mode: "everyday" | "strict"; profile?: "none" | "workspace" | "restricted"; maxSends?: number };
 	} = {},
 ) {
 	const root = makeTempDir("endo-codex-wb-store-");
@@ -87,6 +90,7 @@ async function createCodexBroker(
 	const env = {
 		...baseEnv,
 		ENDO_DIGEST_KEY_FILE: join(root, "digest-key.json"),
+		...(options.wireLog === undefined ? {} : { FAKE_CODEX_LOG_FILE: options.wireLog }),
 		...(options.scenario === undefined ? {} : { FAKE_CODEX_SCENARIO: options.scenario }),
 	};
 	const check = await runCodexLocalProtocolCheckV0({
@@ -96,6 +100,17 @@ async function createCodexBroker(
 		checkCwd: cwd,
 		env: baseEnv,
 	});
+	const startCap = check.capabilityState.capabilities.find((entry) => entry.capability === "codex.turn.start")!;
+	const capabilityState = options.admitSteer
+		? {
+				...check.capabilityState,
+				capabilities: check.capabilityState.capabilities.map((entry) =>
+					entry.capability === "codex.turn.steer"
+						? { ...startCap, capability: "codex.turn.steer", reason: "test-admitted" }
+						: entry,
+				),
+			}
+		: check.capabilityState;
 	const adapter = new CodexDevelopAdapterV0({
 		root,
 		attachmentId: "codex.wb",
@@ -103,7 +118,7 @@ async function createCodexBroker(
 		executable: FAKE_CODEX,
 		env,
 		fingerprint: check.fingerprint,
-		capabilityState: check.capabilityState,
+		capabilityState,
 		sandboxMode: "read-only",
 		ephemeral: true,
 		...(options.now === undefined ? {} : { now: options.now }),
@@ -131,6 +146,7 @@ async function createCodexBroker(
 							? {}
 							: { profile: options.control.profile }),
 						workspaceRoot: realpathSync(cwd),
+						...(options.control.maxSends === undefined ? {} : { maxSends: options.control.maxSends }),
 					},
 				}),
 	});
@@ -320,6 +336,108 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 		const proj = await broker.handle({ method: "GET", route: ["project"], query: "", grant, body: undefined });
 		expect(proj.status).toBe(200);
 		expect((proj.body as { repository: { label: string } }).repository.label).toBeTruthy();
+	});
+
+	describe.each(["prompt", "steer"] as const)("Everyday %s text admission", (operation) => {
+		async function ready() {
+			const wireLog = join(makeTempDir("endo-codex-command-wire-"), "wire.json");
+			const asked = vi.fn<CodexWorkbenchApproverV0>(async () => ({ approved: false, reason: "not approved" }));
+			const { root, broker } = await createCodexBroker({
+				scenario: "slow-turn",
+				admitSteer: true,
+				wireLog,
+				control: { mode: "everyday", maxSends: 3 },
+				approver: asked,
+			});
+			expect(broker.controller.status().capabilities.steer.admitted).toBe(true);
+			const call = (method: "GET" | "POST", route: string, grant: string | null, body: unknown = null) =>
+				broker.handle({ method, route: route.split("/"), query: "", grant, body });
+			const paired = await call("POST", "pair", null, { code: broker.issuePairingCode({ control: true }).code });
+			expect(paired.status).toBe(200);
+			const grant = (paired.body as { grant: string }).grant;
+			const status = async () => readWorkbenchStatus((await call("GET", "status", grant)).body);
+			if (operation === "steer") {
+				expect((await call("POST", "prompt/propose", grant, { message: "Open the synthetic turn." })).status).toBe(
+					202,
+				);
+				await waitUntil(() => broker.controller.status().activeTurnId !== null);
+			}
+			expect((await status())?.offers[operation].offered).toBe(true);
+			const submit = (message: string) =>
+				operation === "prompt"
+					? call("POST", "prompt/propose", grant, { message })
+					: call("POST", "intervention/propose", grant, { operation, message });
+			const budget = async () =>
+				((await call("GET", "authority", grant)).body as { authority: { sendsLeft: number } }).authority.sendsLeft;
+			const methods = () =>
+				(JSON.parse(readFileSync(wireLog, "utf8")) as { msg?: { method?: string } }[]).filter(
+					({ msg }) => msg?.method === (operation === "prompt" ? "turn/start" : "turn/steer"),
+				);
+			const events = () => {
+				const log = endoStoreSessionLogV0(root);
+				if (log.state === "unavailable") throw new Error("canonical log unavailable");
+				return log.events;
+			};
+			return { submit, budget, methods, events, asked, status };
+		}
+
+		it.each([
+			...ENDO_WORKBENCH_BARE_COMMANDS_V0.map((command) => [command, command] as const),
+			["attempt", "attempt"],
+			["attempt endo.attempt.fixture", "attempt"],
+		] as const)("refuses browser text %s without dispatch or budget spend", async (message, command) => {
+			const w = await ready();
+			const before = await w.budget();
+			expect(before).toBe(operation === "prompt" ? 3 : 2);
+			const writes = w.methods().length;
+			const dispatchedKind = `codex.${operation}-dispatched`;
+			const recordedWrites = w.events().filter((event) => event.kind === dispatchedKind).length;
+			const answer = await w.submit(message);
+			if (answer.status === 202) {
+				await waitUntil(async () => {
+					const status = await w.status();
+					const view = operation === "prompt" ? status?.command : status?.interventions[0];
+					return view?.state === "accepted" || view?.state === "refused";
+				});
+			}
+			expect({
+				status: answer.status,
+				nativeWrites: w.methods().length - writes,
+				remaining: await w.budget(),
+				asked: w.asked.mock.calls.length,
+			}).toEqual({ status: 400, nativeWrites: 0, remaining: before, asked: 0 });
+			expect(answer.body).toEqual({ error: "terminal-command", command });
+			const recorded = w.events();
+			expect(recorded.filter((event) => event.kind === dispatchedKind)).toHaveLength(recordedWrites);
+			const refused = recorded.filter((event) => event.kind === "codex.workbench-message-refused");
+			expect(refused).toHaveLength(1);
+			expect(refused[0]?.source).toBe("policy-conclusion");
+			expect(refused[0]?.payload).toEqual({
+				command,
+				proposal: operation === "prompt" ? "prompt" : "intervention",
+				reason: "terminal-command",
+			});
+		});
+
+		it("admits ordinary questions containing command words", async () => {
+			const w = await ready();
+			const before = await w.budget();
+			const writes = w.methods().length;
+			expect(
+				(await w.submit("Why did the last revoke not take effect when you tried to control the pair?")).status,
+			).toBe(202);
+			await waitUntil(async () => {
+				const status = await w.status();
+				const view = operation === "prompt" ? status?.command : status?.interventions[0];
+				return view?.state === "accepted" && view.authorizedBy === "session-grant";
+			});
+			expect(w.methods()).toHaveLength(writes + 1);
+			expect(await w.budget()).toBe(before - 1);
+			expect(w.asked).not.toHaveBeenCalled();
+			expect(w.events().find((event) => event.kind === `codex.${operation}-dispatched`)).toMatchObject({
+				payload: { authorityBasis: "session-authority", authorityId: expect.any(String) },
+			});
+		});
 	});
 
 	it("Everyday: one code carries the session authority and Codex sends prompts and interruptions with no terminal question", async () => {

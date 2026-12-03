@@ -1,12 +1,13 @@
 // Studio shell with separate request state for Observe, Compare, Develop, Evolve and Coordinator.
 // Research and Hardware remain explicit planned placeholders.
-import { Fragment, lazy, type ReactElement, Suspense, useEffect, useRef, useState } from "react";
+import { Fragment, lazy, type ReactElement, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { EndoCockpitDevelopSessionRowV0 } from "../../protocol/cockpit-develop.ts";
 import { CompareWorkspace } from "./compare/CompareWorkspace.tsx";
 import { CoordinatorWorkspace } from "./coordinator/CoordinatorWorkspace.tsx";
 import { DevelopWorkspace } from "./develop/DevelopWorkspace.tsx";
 import { useReasoningView } from "./develop/Reasoning.tsx";
 import { EvolveWorkspace } from "./evolve/EvolveWorkspace.tsx";
+import { attachmentDirectory } from "./model/attachment-routing.ts";
 import { candidateValue } from "./model/compare.ts";
 import { NO_FILTERS } from "./model/contract.ts";
 import { sourcesModel } from "./model/detail.ts";
@@ -17,6 +18,7 @@ import { Attention } from "./observe/Attention.tsx";
 import { Banner, readStatusText } from "./observe/Chrome.tsx";
 import type { ObserveHandoff } from "./observe/ConcurrentStreams.tsx";
 import { ObserveWorkspace } from "./observe/ObserveWorkspace.tsx";
+import { type BrokerWorkbench, WorkbenchSlot } from "./supervisor/WorkbenchSlots.tsx";
 import { PanelBoundary } from "./ui/Panel.tsx";
 import { Note } from "./ui/text.tsx";
 import { useCompare } from "./use-compare.ts";
@@ -26,7 +28,6 @@ import { useObserve } from "./use-observe.ts";
 import { useOmp } from "./use-omp.ts";
 import { useProject } from "./use-project.ts";
 import { useRepresentations } from "./use-representations.ts";
-import { useSupervisor } from "./use-supervisor.ts";
 import { useWorkbench } from "./use-workbench.ts";
 import { useWorkspace } from "./use-workspace.ts";
 
@@ -66,12 +67,19 @@ export function App(): ReactElement {
 	const develop = useDevelop(workspace === "develop", observe.streams);
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
-	const workbench = useWorkbench(workspace === "develop", workspace === "coordinator");
-	// Prompts held in this window before anything is asked of the agent. Memory only, bound to the attachment the controls act on.
-	const supervisor = useSupervisor(
-		workbench.state.grant === null ? null : (workbench.state.status?.target ?? null),
-		workbench.propose,
-	);
+	const directory = attachmentDirectory();
+	const routed = directory.kind === "routed";
+	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");
+	const [brokers, setBrokers] = useState<ReadonlyMap<string, BrokerWorkbench>>(() => new Map());
+	const report = useCallback((id: string, wb: BrokerWorkbench | null) => {
+		setBrokers((before) => {
+			if ((before.get(id) ?? null) === wb) return before;
+			const next = new Map(before);
+			if (wb === null) next.delete(id);
+			else next.set(id, wb);
+			return next;
+		});
+	}, []);
 	const workbenchOn = workbench.state.availability === "available";
 	// Words only (DEVELOP-UX-002): what the broker last said this page holds, from the authority route where the broker serves one and from
 	// the status field it replaced otherwise. The broker decides what any request is authorised by; this page only names it.
@@ -88,7 +96,7 @@ export function App(): ReactElement {
 	const launchId = workbench.state.launchId;
 	// The worktree context belongs to the live launch, so it is held here beside the workbench's state: switching workspaces does not drop it,
 	// and losing the grant or changing launch does.
-	const project = useProject(workbench.state.grant, launchId, workspace === "develop");
+	const project = useProject(routed ? null : workbench.state.grant, launchId, workspace === "develop");
 	// When a run ends, the worktree is read once: the agent's changes are then there to see, and the Changes list would otherwise still show
 	// the tree from before the run. One read on the transition, never polling.
 	const run = workbench.state.status?.run ?? null;
@@ -100,7 +108,7 @@ export function App(): ReactElement {
 	}, [run]);
 	// The operator's project and tasks: metadata, held beside the workbench for the same reason as the worktree context. Choosing a task here
 	// sends nothing and changes no session, worktree or status.
-	const tasks = useWorkspace(workbench.state.grant, launchId, workspace === "develop");
+	const tasks = useWorkspace(routed ? null : workbench.state.grant, launchId, workspace === "develop");
 	// A read or change refused for want of a grant: the host has refused THIS page's token (revoked, expired, or replaced because another
 	// page paired). That refusal is the answer, so the page drops its grant and shows the pairing form again; drafts stay. (The host's
 	// status cannot say this: its `paired` means some page holds the grant, which after a replacement is another page.)
@@ -291,13 +299,15 @@ export function App(): ReactElement {
 					title={
 						workspace === "coordinator"
 							? "Coordinator can read the paired workspace's recorded status. It cannot change a task, session, check, approval or grant."
-							: workbenchOn
-								? controlHeld
-									? "This server is a workbench, and this page holds the session authority: the requests it covers are sent without a terminal approval, to one session, and are recorded as authorised by the session authority. Anything it does not cover is approved in the attached terminal."
-									: "This server is a workbench. The page can read and, once paired, ask for a prompt; only the operator in the attached terminal can approve one. It changes no store and runs no command itself."
-								: workspaceHost
-									? "This server is a workspace host. Once paired, the page can read the project's tasks and evidence and change task metadata. It runs no agent and no command, and cannot prompt, steer or stop anything."
-									: "This page only reads. It cannot change a store, steer a runtime or start anything."
+							: routed && workspace === "develop"
+								? "Live attachments · authority is per attachment"
+								: workbenchOn
+									? controlHeld
+										? "This server is a workbench, and this page holds the session authority: the requests it covers are sent without a terminal approval, to one session, and are recorded as authorised by the session authority. Anything it does not cover is approved in the attached terminal."
+										: "This server is a workbench. The page can read and, once paired, ask for a prompt; only the operator in the attached terminal can approve one. It changes no store and runs no command itself."
+									: workspaceHost
+										? "This server is a workspace host. Once paired, the page can read the project's tasks and evidence and change task metadata. It runs no agent and no command, and cannot prompt, steer or stop anything."
+										: "This page only reads. It cannot change a store, steer a runtime or start anything."
 					}
 				>
 					<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
@@ -317,9 +327,11 @@ export function App(): ReactElement {
 						? workspaceHost && workbench.state.grant !== null
 							? "Paired · read-only"
 							: "Read-only"
-						: workbenchOn || workspaceHost
-							? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session authority on" : "paired"}`
-							: "Read-only"}
+						: routed && workspace === "develop"
+							? "Per-attachment authority"
+							: workbenchOn || workspaceHost
+								? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session authority on" : "paired"}`
+								: "Read-only"}
 				</span>
 				<span id="read-status" className="read-status" aria-live="polite">
 					{workspace === "coordinator"
@@ -356,6 +368,11 @@ export function App(): ReactElement {
 				</>
 			) : null}
 			<main id="main" data-studio-ui="ready">
+				{directory.kind === "routed"
+					? directory.entries.map((entry) => (
+							<WorkbenchSlot key={entry.id} entry={entry} active={workspace === "develop"} report={report} />
+						))
+					: null}
 				<PanelBoundary resetKey={`${workspace}:${state.attempts}`}>
 					{workspace === "observe" ? (
 						<ObserveWorkspace
@@ -378,7 +395,7 @@ export function App(): ReactElement {
 					) : workspace === "develop" ? (
 						<DevelopWorkspace
 							streams={develop.streamRows}
-							supervisor={supervisor}
+							routed={directory.kind === "routed" ? { entries: directory.entries, brokers } : null}
 							develop={develop}
 							streamControl={
 								observe.streams !== "per-attachment" || develop.availableStreams.length === 0 ? null : (

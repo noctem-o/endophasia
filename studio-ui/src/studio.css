@@ -10099,3 +10099,29 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 		max-width: 24ch;
 	}
 }
+
+.rail-control-picker {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	color: var(--fg-3);
+	font-size: 11px;
+}
+
+.rail-control-picker select {
+	max-width: clamp(11ch, 15vw, 28ch);
+}
+
+.develop[data-multi-attachment="true"] .review-list {
+	max-height: min(24vh, 236px);
+}
+
+.develop[data-multi-attachment="true"] .rail-item[data-state="terminal-approval"] .rail-state,
+.develop[data-multi-attachment="true"] .rail-item[data-state="operator-action"] .rail-state {
+	color: var(--attention);
+}
+
+.supervisor-no-control {
+	padding: 5px 10px;
+}

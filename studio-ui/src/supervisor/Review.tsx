@@ -15,12 +15,15 @@ const KIND_LABEL: Readonly<Record<ReviewItem["kind"], string>> = {
 	stop: "stop",
 	native: "native approval",
 	staged: "held",
+	receipt: "Stop receipt",
+	outcome: "outcome",
 };
 
 const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour12: false });
 
 /** Who decides, in the fewest words that are still exact — the first thing a person needs from an item. */
 function whoDecides(item: ReviewItem): string {
+	if (item.approval === "evidence") return "Evidence only";
 	if (item.approval === "terminal")
 		return item.kind === "native" ? "Codex decides in the attached terminal" : "Terminal approval required";
 	if (item.approval === "session-grant") return "Session authority sends this";
@@ -29,6 +32,7 @@ function whoDecides(item: ReviewItem): string {
 
 /** What authorises the item, said exactly, so a terminal boundary is never mistaken for something this page can cross. */
 function boundary(item: ReviewItem): string {
+	if (item.approval === "evidence") return "This reports what was observed; it authorises nothing.";
 	if (item.approval === "terminal")
 		return item.kind === "native"
 			? "Codex decides this in the attached terminal, by its own protocol. Studio cannot approve native requests, grant a session approval or widen the policy."
@@ -38,57 +42,37 @@ function boundary(item: ReviewItem): string {
 	return "Held in this window only: nothing is sent until you release it, and releasing it only asks — it approves nothing.";
 }
 
+export interface ReviewEntry extends ReviewItem {
+	source: string;
+	actionable: boolean;
+}
+
 export function ReviewDock({
 	items,
 	open,
 	onToggle,
-	onWithdraw,
-	onDiscard,
-	onRelease,
-	onUnstage,
+	onAct,
 	attachment,
 }: {
-	items: readonly ReviewItem[];
+	items: readonly ReviewEntry[];
 	open: boolean;
 	onToggle(): void;
-	/** Withdraw an intervention still waiting for approval. */
-	onWithdraw(proposalId: string): void;
-	/** Discard the one prompt waiting for approval. */
-	onDiscard(): void;
-	/** Ask to send a held prompt. */
-	onRelease(id: string): void;
-	/** Drop a held prompt without sending anything. */
-	onUnstage(id: string): void;
+	onAct(item: ReviewEntry, action: "apply" | "drop-held"): void;
 	/** The attachment these items belong to, in its own name. */
 	attachment: string | null;
 }): ReactElement | null {
 	const summary = reviewSummary(items);
 	// A request that has just arrived is marked, once, so it is noticed without a modal and without motion.
 	const [fresh, setFresh] = useState(false);
-	const [seen, setSeen] = useState(items.length);
+	const keys = JSON.stringify(items.map((item) => item.id));
+	const [seen, setSeen] = useState(keys);
 	useEffect(() => {
-		if (items.length > seen) setFresh(true);
-		if (items.length !== seen) setSeen(items.length);
-	}, [items.length, seen]);
+		if (keys === seen) return;
+		const previous = new Set<string>(JSON.parse(seen));
+		if ((JSON.parse(keys) as string[]).some((id) => !previous.has(id))) setFresh(true);
+		setSeen(keys);
+	}, [keys, seen]);
 	if (summary === null && !open) return null;
-	const act = (item: ReviewItem) => {
-		switch (item.control?.kind) {
-			case "withdraw":
-				onWithdraw(item.control.id);
-				break;
-			case "discard":
-				onDiscard();
-				break;
-			case "release":
-				onRelease(item.control.id);
-				break;
-			case "unstage":
-				onUnstage(item.control.id);
-				break;
-			default:
-				break;
-		}
-	};
 	const VERB: Readonly<Record<NonNullable<ReviewItem["control"]>["kind"], string>> = {
 		withdraw: "Withdraw",
 		discard: "Withdraw",
@@ -103,7 +87,7 @@ export function ReviewDock({
 			data-open={open ? "true" : "false"}
 			data-fresh={fresh && !open ? "true" : undefined}
 			data-count={items.length}
-			aria-label="Waiting on you"
+			aria-label="Attachment review"
 		>
 			<button
 				type="button"
@@ -129,6 +113,7 @@ export function ReviewDock({
 							className="review-item"
 							data-testid="review-item"
 							data-kind={item.kind}
+							data-source={item.source}
 							data-approval={item.approval}
 							aria-label={`${KIND_LABEL[item.kind]}: ${item.action}`}
 						>
@@ -173,7 +158,13 @@ export function ReviewDock({
 										type="button"
 										className="btn small-btn"
 										data-testid="review-release"
-										onClick={() => onRelease(item.control?.id ?? item.id)}
+										disabled={!item.actionable}
+										title={
+											item.actionable
+												? undefined
+												: "Select this live attachment as the control target first."
+										}
+										onClick={() => onAct(item, "apply")}
 									>
 										Release prompt
 									</button>
@@ -181,7 +172,7 @@ export function ReviewDock({
 										type="button"
 										className="btn quiet small-btn"
 										data-testid="review-unstage"
-										onClick={() => onUnstage(item.control?.id ?? item.id)}
+										onClick={() => onAct(item, "drop-held")}
 									>
 										Discard
 									</button>
@@ -192,7 +183,11 @@ export function ReviewDock({
 									type="button"
 									className="btn small-btn"
 									data-testid={item.control.kind === "withdraw" ? "review-withdraw" : "review-discard"}
-									onClick={() => act(item)}
+									disabled={!item.actionable}
+									title={
+										item.actionable ? undefined : "Select this live attachment as the control target first."
+									}
+									onClick={() => onAct(item, "apply")}
 								>
 									{VERB[item.control.kind]}
 								</button>

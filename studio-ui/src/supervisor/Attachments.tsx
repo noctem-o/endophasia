@@ -8,13 +8,18 @@ import type { ReactElement } from "react";
 import type { Attachment } from "../model/supervisor.ts";
 
 const STATE_WORD: Readonly<Record<Attachment["state"], string>> = {
-	running: "running",
+	running: "working",
 	waiting: "waiting on you",
 	interrupting: "stop requested",
 	interrupted: "interrupted",
 	idle: "idle",
 	disconnected: "disconnected",
 	uncertain: "uncertain",
+	"terminal-approval": "awaiting terminal approval",
+	"operator-action": "awaiting operator action",
+	closed: "closed",
+	unavailable: "unavailable",
+	unknown: "unknown",
 	recorded: "recorded",
 };
 
@@ -47,6 +52,7 @@ export function AttachmentRail({
 	viewed,
 	controlled,
 	onSelect,
+	onControl,
 }: {
 	attachments: readonly Attachment[];
 	/** The attachment whose conversation or recording is on screen. */
@@ -54,9 +60,11 @@ export function AttachmentRail({
 	/** The attachment the controls act on: the live one, or null when this server hosts no agent. */
 	controlled: string | null;
 	onSelect(id: string): void;
+	onControl?(id: string | null): void;
 }): ReactElement | null {
-	if (!railWorth(attachments)) return null;
+	if (!railWorth(attachments) && onControl === undefined) return null;
 	const control = attachments.find((a) => a.id === controlled) ?? null;
+	const reading = attachments.find((a) => a.id === viewed) ?? null;
 	return (
 		<nav className="attachment-rail" data-testid="attachment-rail" data-controls-on={controlled ?? "none"}>
 			<ul className="rail-list" aria-label="Attachments in this window">
@@ -96,7 +104,7 @@ export function AttachmentRail({
 										{a.pending.total}
 									</span>
 								)}
-								{isControlled ? (
+								{isControlled && onControl === undefined ? (
 									<span
 										className="rail-control"
 										aria-hidden="true"
@@ -110,6 +118,27 @@ export function AttachmentRail({
 					);
 				})}
 			</ul>
+			{onControl !== undefined ? (
+				<label className="rail-control-picker">
+					Control
+					<select
+						aria-label="Control target"
+						data-testid="control-target"
+						value={controlled ?? ""}
+						disabled={reading?.kind === "recording"}
+						onChange={(event) => onControl(event.currentTarget.value || null)}
+					>
+						<option value="">None selected</option>
+						{attachments
+							.filter((a) => a.kind === "live")
+							.map((a) => (
+								<option key={a.id} value={a.id} disabled={a.state === "unavailable" || a.state === "closed"}>
+									{a.name}
+								</option>
+							))}
+					</select>
+				</label>
+			) : null}
 			{control === null ? null : (
 				<span className="rail-binding" data-testid="rail-binding">
 					Reading <strong className="mono">{attachments.find((a) => a.id === viewed)?.name ?? "nothing"}</strong> ·

@@ -5,7 +5,16 @@
 //
 // The distinction this file exists to keep: the attachment the operator is READING and the attachment their CONTROLS act on are
 // two different things, and both are always named. Selecting a recording changes what is read; it never moves a control.
-import { controlCovers, harnessDisplayName, type WorkbenchState } from "./workbench.ts";
+import type { LiveRegistration } from "./attachment-routing.ts";
+import {
+	commandWords,
+	controlCovers,
+	harnessDisplayName,
+	interventionWords,
+	REFUSAL_WORDS,
+	runEndWordsFor,
+	type WorkbenchState,
+} from "./workbench.ts";
 import type { ExecutionProtection, WorkbenchInterrupt, WorkbenchMode, WorkbenchStatus } from "./workbench-wire.ts";
 
 /**
@@ -30,6 +39,11 @@ export type AttachmentState =
 	| "idle"
 	| "disconnected"
 	| "uncertain"
+	| "terminal-approval"
+	| "operator-action"
+	| "closed"
+	| "unavailable"
+	| "unknown"
 	| "recorded";
 
 export interface AttachmentPending {
@@ -106,6 +120,51 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 		session: status.session,
 		pending,
 		recorded: null,
+	};
+}
+
+export function registeredAttachment(registration: LiveRegistration, state: WorkbenchState | undefined): Attachment {
+	const live = state === undefined ? null : liveAttachment(state);
+	const availability = registration.availability;
+	const projectedState =
+		availability === "closed"
+			? "closed"
+			: availability === "unavailable" || state?.unreachable
+				? "unavailable"
+				: availability === "unknown" || live === null
+					? "unknown"
+					: live.state === "disconnected"
+						? "unavailable"
+						: live.pending.total > 0
+							? "terminal-approval"
+							: live.state === "uncertain"
+								? "unknown"
+								: live.state;
+	return {
+		project: live?.project ?? null,
+		mode: live?.mode ?? null,
+		protection: live?.protection ?? null,
+		turn: live?.turn ?? null,
+		session: live?.session ?? null,
+		pending:
+			projectedState === "closed" || projectedState === "unavailable" || projectedState === "unknown"
+				? NO_PENDING
+				: (live?.pending ?? NO_PENDING),
+		recorded: null,
+		id: registration.id,
+		name: registration.name,
+		harness: registration.harness,
+		model: live?.model ?? registration.model,
+		kind: "live",
+		state: projectedState,
+		words:
+			projectedState === "closed"
+				? "the broker reported that this attachment closed"
+				: projectedState === "unavailable"
+					? "the broker is unavailable; retained evidence is not current"
+					: projectedState === "unknown"
+						? (live?.words ?? "no current run evidence")
+						: (live?.words ?? "no current run evidence"),
 	};
 }
 
@@ -242,7 +301,7 @@ export function attachmentsOf(
 /** One thing waiting on a person. Not history: an item is here only while it can still be decided. */
 export interface ReviewItem {
 	id: string;
-	kind: "prompt" | "attempt" | "steer" | "queue" | "stop" | "native" | "staged";
+	kind: "prompt" | "attempt" | "steer" | "queue" | "stop" | "native" | "staged" | "receipt" | "outcome";
 	/** What would happen. */
 	action: string;
 	/** Where it would happen. */
@@ -252,7 +311,7 @@ export interface ReviewItem {
 	/** What follows from it. */
 	consequence: string;
 	/** Who can authorise it. A policy that requires the attached terminal says so here. */
-	approval: "terminal" | "session-grant" | "stage";
+	approval: "terminal" | "session-grant" | "stage" | "evidence";
 	expiresAtMs: number | null;
 	digest: string | null;
 	/** The exact text this page holds for it, when it holds one. Nothing is reconstructed. */
@@ -283,6 +342,7 @@ export function reviewItems(
 	liveName: string | null,
 	/** The text this page sent for an intervention, by proposal id (memory only; the broker's view never carries text). */
 	held: Readonly<Record<string, string>> = {},
+	includeOutcomes = false,
 ): ReviewItem[] {
 	const status = state.status;
 	const out: ReviewItem[] = [];
@@ -297,26 +357,39 @@ export function reviewItems(
 				: controlCovers(state.authority, operation));
 		const where = `${status.attachment} · ${sessionName(status.session)}`;
 		const c = status.command;
-		if (c !== null && c.state === "awaiting-approval") {
+		if (
+			c !== null &&
+			(c.state === "awaiting-approval" || (includeOutcomes && (c.state === "refused" || c.state === "unknown")))
+		) {
 			const attempt = c.attempt;
+			const pending = c.state === "awaiting-approval";
 			out.push({
 				id: `prompt:${c.proposalId}`,
-				kind: attempt === null ? "prompt" : "attempt",
-				action:
-					attempt === null
+				kind: pending ? (attempt === null ? "prompt" : "attempt") : "outcome",
+				action: !pending
+					? commandWords(c)
+					: attempt === null
 						? `send a prompt to ${harnessDisplayName(status.harness)}`
 						: `send a prepared attempt's brief to ${harnessDisplayName(status.harness)}`,
 				target: where,
-				scope: `${c.bytes} bytes · single use · expires ${clockWords(c.expiresAtMs)}`,
+				scope: pending
+					? `${c.bytes} bytes · single use · expires ${clockWords(c.expiresAtMs)}`
+					: c.reason === null
+						? "Prompt request"
+						: (REFUSAL_WORDS[c.reason] ?? c.reason),
 				consequence:
 					attempt === null
 						? `the agent reads it as a new turn under ${harnessDisplayName(status.harness)}'s own permission policy`
 						: "one authorisation, recorded; the attempt cannot be sent this way again",
-				approval: covered("prompt") && attempt === null ? "session-grant" : "terminal",
-				expiresAtMs: c.expiresAtMs,
+				approval: !pending
+					? "evidence"
+					: !includeOutcomes && covered("prompt") && attempt === null
+						? "session-grant"
+						: "terminal",
+				expiresAtMs: pending ? c.expiresAtMs : null,
 				digest: c.digestPrefix,
 				text: null,
-				control: { kind: "discard", id: c.proposalId },
+				control: pending ? { kind: "discard", id: c.proposalId } : null,
 				detail: [
 					{ label: "digest", value: c.digestPrefix },
 					...(attempt === null
@@ -329,23 +402,59 @@ export function reviewItems(
 			});
 		}
 		for (const i of status.interventions) {
-			if (i.state !== "awaiting-approval") continue;
+			const pending = i.state === "awaiting-approval";
+			if (!pending && !(includeOutcomes && (i.state === "refused" || i.state === "unknown"))) continue;
 			out.push({
 				id: `intervention:${i.proposalId}`,
-				kind: i.operation,
-				action: interventionAction(i.operation, status.harness),
+				kind: pending ? i.operation : "outcome",
+				action: pending ? interventionAction(i.operation, status.harness) : interventionWords(i, status.harness),
 				target: where,
-				scope:
-					i.bytes === null
+				scope: !pending
+					? i.reason === null
+						? i.operation
+						: (REFUSAL_WORDS[i.reason] ?? i.reason)
+					: i.bytes === null
 						? `no message · single use · expires ${clockWords(i.expiresAtMs)}`
 						: `${i.bytes} bytes · single use · expires ${clockWords(i.expiresAtMs)}`,
 				consequence: interventionConsequence(i.operation, status.harness),
-				approval: covered(i.operation) ? "session-grant" : "terminal",
-				expiresAtMs: i.expiresAtMs,
+				approval: !pending ? "evidence" : !includeOutcomes && covered(i.operation) ? "session-grant" : "terminal",
+				expiresAtMs: pending ? i.expiresAtMs : null,
 				digest: i.digestPrefix,
 				text: held[i.proposalId] ?? null,
-				control: { kind: "withdraw", id: i.proposalId },
+				control: pending ? { kind: "withdraw", id: i.proposalId } : null,
 				detail: [{ label: "digest", value: i.digestPrefix }],
+			});
+		}
+		const receipt = state.interrupt.view;
+		if (includeOutcomes && receipt !== null) {
+			out.push({
+				id: `stop:${receipt.requestId ?? receipt.targetTurnId}`,
+				kind: "receipt",
+				action:
+					receipt.state === "confirmed-interrupted"
+						? "Targeted interruption observed"
+						: receipt.state === "accepted"
+							? "Stop acknowledged; interruption not confirmed"
+							: receipt.state === "unknown"
+								? "Stop outcome unknown"
+								: receipt.state === "refused"
+									? "Stop refused"
+									: "Stop requested",
+				target: where,
+				scope: receipt.reason ?? "Targeted Stop",
+				consequence:
+					receipt.runEnded === "completed" ||
+					receipt.runEnded === "aborted" ||
+					receipt.runEnded === "failed" ||
+					receipt.runEnded === "unclassified"
+						? runEndWordsFor(receipt.runEnded, status.harness)
+						: "No classified run end was observed.",
+				approval: "evidence",
+				expiresAtMs: null,
+				digest: null,
+				text: null,
+				control: null,
+				detail: [{ label: "turn", value: receipt.targetTurnId ?? "not identified" }],
 			});
 		}
 		for (const n of status.codex?.pendingNativeApprovals ?? []) {
@@ -410,11 +519,13 @@ const interventionConsequence = (operation: "steer" | "queue" | "stop", harness:
 /** How many items are waiting, in one line, for the bar that is shown when the surface is folded. */
 export function reviewSummary(items: readonly ReviewItem[]): string | null {
 	if (items.length === 0) return null;
-	const waiting = items.filter((i) => i.kind !== "staged");
+	const waiting = items.filter((i) => i.kind !== "staged" && i.approval !== "evidence");
 	const held = items.filter((i) => i.kind === "staged");
 	const parts: string[] = [];
 	if (waiting.length > 0) parts.push(`${waiting.length} waiting on you: ${kinds(waiting)}`);
 	if (held.length > 0) parts.push(`${held.length} held`);
+	const outcomes = items.length - waiting.length - held.length;
+	if (outcomes > 0) parts.push(`${outcomes} outcome${outcomes === 1 ? "" : "s"}`);
 	return parts.join(" · ");
 }
 
@@ -426,6 +537,8 @@ const KIND_WORD: Readonly<Record<ReviewItem["kind"], string>> = {
 	stop: "a stop",
 	native: "a native approval",
 	staged: "a held prompt",
+	receipt: "a Stop receipt",
+	outcome: "an outcome",
 };
 
 function kinds(items: readonly ReviewItem[]): string {

@@ -6,6 +6,7 @@
 // card claims stops where the evidence stops: acceptance is Pi's reply, consumption is proxy evidence, and a run's end is Pi's report.
 import {
 	type FormEvent,
+	Fragment,
 	type KeyboardEvent,
 	memo,
 	type ReactElement,
@@ -445,7 +446,15 @@ function OpenTurn({
 	);
 }
 
-function InterventionCard({ wb, i }: { wb: Workbench; i: WorkbenchIntervention }): ReactElement {
+function InterventionCard({
+	wb,
+	i,
+	mutate,
+}: {
+	wb: Workbench;
+	i: WorkbenchIntervention;
+	mutate: boolean;
+}): ReactElement {
 	const harness = wb.state.status?.harness;
 	const runtimeName = harnessDisplayName(harness);
 	const isCodex = harness === "codex";
@@ -505,14 +514,16 @@ function InterventionCard({ wb, i }: { wb: Workbench; i: WorkbenchIntervention }
 							Type the approval phrase shown in the attached terminal. A local confirmation, not proof of
 							identity. This page cannot approve it.
 						</p>
-						<button
-							type="button"
-							className="btn small-btn"
-							data-testid="withdraw"
-							onClick={() => void wb.withdraw(i.proposalId)}
-						>
-							Withdraw
-						</button>
+						{mutate ? (
+							<button
+								type="button"
+								className="btn small-btn"
+								data-testid="withdraw"
+								onClick={() => void wb.withdraw(i.proposalId)}
+							>
+								Withdraw
+							</button>
+						) : null}
 					</>
 				) : null}
 				{message && !isCodex && i.state === "accepted" ? (
@@ -547,7 +558,7 @@ function InterventionCard({ wb, i }: { wb: Workbench; i: WorkbenchIntervention }
 								Consumption: <strong>not established</strong>. {i.consumption.reason}
 							</p>
 						)}
-						{i.consumption?.status === "observed" ? null : (
+						{!mutate || i.consumption?.status === "observed" ? null : (
 							<button
 								type="button"
 								className="btn small-btn"
@@ -581,7 +592,15 @@ function InterventionCard({ wb, i }: { wb: Workbench; i: WorkbenchIntervention }
 	);
 }
 
-function Transcript({ wb, reasoning }: { wb: Workbench; reasoning: ReasoningView }): ReactElement {
+function Transcript({
+	wb,
+	reasoning,
+	mutate,
+}: {
+	wb: Workbench;
+	reasoning: ReasoningView;
+	mutate: boolean;
+}): ReactElement {
 	const { state } = wb;
 	const { mode, overrides, set } = reasoning;
 	const rows = rowsOf(state.items);
@@ -591,7 +610,7 @@ function Transcript({ wb, reasoning }: { wb: Workbench; reasoning: ReasoningView
 	let next = 0;
 	const flush = (before: number) => {
 		while (next < cards.length && cards[next]!.afterSeq < before) {
-			out.push(<InterventionCard key={cards[next]!.proposalId} wb={wb} i={cards[next]!} />);
+			out.push(<InterventionCard key={cards[next]!.proposalId} wb={wb} i={cards[next]!} mutate={mutate} />);
 			next += 1;
 		}
 	};
@@ -665,7 +684,7 @@ function Transcript({ wb, reasoning }: { wb: Workbench; reasoning: ReasoningView
 	);
 }
 
-function CommandCard({ wb }: { wb: Workbench }): ReactElement | null {
+function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactElement | null {
 	const c = wb.state.command;
 	if (c === null) return null;
 	const expires = new Date(c.expiresAtMs).toLocaleTimeString([], { hour12: false });
@@ -704,7 +723,8 @@ function CommandCard({ wb }: { wb: Workbench }): ReactElement | null {
 							type="button"
 							className="btn small-btn"
 							data-testid="discard"
-							onClick={() => void wb.discard()}
+							disabled={!mutate}
+							onClick={() => void wb.discard(c.proposalId)}
 						>
 							Withdraw
 						</button>
@@ -741,7 +761,13 @@ function CommandCard({ wb }: { wb: Workbench }): ReactElement | null {
 						clock) · single use. Type the approval phrase shown in the attached terminal. A local confirmation,
 						not proof of identity. This page cannot approve it.
 					</p>
-					<button type="button" className="btn small-btn" data-testid="discard" onClick={() => void wb.discard()}>
+					<button
+						type="button"
+						className="btn small-btn"
+						data-testid="discard"
+						disabled={!mutate}
+						onClick={() => void wb.discard(c.proposalId)}
+					>
 						Withdraw
 					</button>
 				</>
@@ -1044,7 +1070,7 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 	);
 }
 
-function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): boolean }): ReactElement {
+function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): ReactElement {
 	const { draft, setDraft, mode, setMode } = wb;
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -1053,7 +1079,7 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): bool
 	const promptOpen = mode === "prompt" && commandOpen(wb.state.command);
 	// The terminal's own command is not a message: from here it would reach the agent as chat (REVIEW-PILOT-001, run 1).
 	const asCommand = terminalCommandIn(draft);
-	const canStage = mode === "prompt" && asCommand === null && wb.state.status?.target != null;
+	const canStage = mode === "prompt" && asCommand === null && wb.supervisor.canStage;
 	const ok = offer.offered && !sending && !promptOpen && asCommand === null && draft.trim() !== "";
 	const label = MODES.find((m) => m.id === mode)!.label;
 	// Words only: whether a request is authorised by the grant is the broker's decision when it arrives.
@@ -1079,7 +1105,7 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): bool
 	return (
 		<form
 			className="composer"
-			aria-label="Message to agent"
+			aria-label={recipient === undefined ? "Message to agent" : `Message to ${recipient}`}
 			data-mode={mode}
 			onSubmit={(event) => {
 				event.preventDefault();
@@ -1151,9 +1177,10 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): bool
 					data-testid="composer-hint"
 					title={offer.offered ? hint : (offer.reason ?? "")}
 				>
+					{recipient === undefined ? null : <strong data-testid="composer-recipient">To {recipient} · </strong>}
 					{offer.offered ? hint : (offer.reason ?? "")}
 				</p>
-				{onStage === undefined || draft.trim() === "" ? null : (
+				{draft.trim() === "" ? null : (
 					<button
 						type="button"
 						className="btn quiet"
@@ -1161,7 +1188,7 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): bool
 						disabled={!canStage}
 						title="Hold this prompt in the window so it can be read whole and released later. Holding it asks the agent for nothing."
 						onClick={() => {
-							if (!canStage || !onStage(draft)) return;
+							if (!canStage || !wb.supervisor.stage(wb.state.status?.attachment ?? "", draft)) return;
 							setDraft("");
 							field.current?.focus();
 						}}
@@ -1190,7 +1217,7 @@ function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): bool
  * successor. The four outcomes are the runtime's own words and are never rounded up: `accepted` is "stop requested", and only
  * `confirmed-interrupted` — the run observed to end as aborted — is "interrupted".
  */
-function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
+function StopControl({ wb, recipient }: { wb: Workbench; recipient?: string }): ReactElement | null {
 	const { status, grant, authority, interrupt, interruptTarget } = wb.state;
 	const harness = status?.harness;
 	const stopWords = operationWordsFor("stop", harness);
@@ -1241,6 +1268,7 @@ function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
 				}}
 			>
 				{covered ? "Stop" : "Request stop"}
+				{recipient === undefined ? "" : ` ${recipient}`}
 			</button>
 			{/* The clause beside the button, and the whole sentence as the control's description: a disabled control is not a wall of text. */}
 			<span className="dim small stop-short" data-offered={grant !== null && offer.offered}>
@@ -1397,7 +1425,7 @@ export function LiveConversation({
 	arrival,
 	beacon,
 	review,
-	onStage,
+	controls,
 }: {
 	wb: Workbench;
 	project: ProjectApi;
@@ -1415,16 +1443,17 @@ export function LiveConversation({
 	beacon?: ReactNode;
 	/** What is waiting on you, above the conversation: folded to one line until it is opened. */
 	review?: ReactNode;
-	/** Hold the composer's text without sending it. Absent where there is nothing to hold it for. */
-	onStage?(text: string): boolean;
+	controls?: { wb: Workbench; name: string } | null;
 }): ReactElement {
 	const { state } = wb;
+	const operation = controls === undefined ? wb : (controls?.wb ?? null);
+	const recipient = controls?.name;
 	const words = runStripWords(state.status, state.unreachable);
 	const connection = state.status === null || state.unreachable ? "unknown" : state.status.connection;
 	const paired = state.grant !== null;
 	const connected = connection === "connected";
-	const view = project.state.view;
-	const changesOffered = project.state.availability !== "absent";
+	const view = controls === undefined ? project.state.view : "conversation";
+	const changesOffered = controls === undefined && project.state.availability !== "absent";
 	const narrow = useNarrow();
 	const empty =
 		state.items.length === 0 && state.interventions.length === 0 && state.command === null && state.open === null;
@@ -1434,7 +1463,10 @@ export function LiveConversation({
 	const seen = useRef(signature);
 	if (view === "conversation") seen.current = signature;
 	const unseen = view !== "conversation" && signature !== seen.current;
-	const offered = VIEWS.filter((v) => v.id !== "changes" || changesOffered);
+	const offered =
+		controls === undefined
+			? VIEWS.filter((v) => v.id !== "changes" || changesOffered)
+			: VIEWS.filter((v) => v.id === "conversation");
 	// Left and right arrows move between the views, as on any tab list; the view is the operator's choice and is never switched for them.
 	const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -1534,7 +1566,7 @@ export function LiveConversation({
 								{words}
 							</span>
 						</span>
-						<StopControl wb={wb} />
+						{operation === null ? null : <StopControl wb={operation} recipient={recipient} />}
 					</div>
 					<WorktreeBar
 						api={project}
@@ -1553,7 +1585,9 @@ export function LiveConversation({
 						}
 					/>
 				</div>
-				<NextStepStrip wb={wb} workspace={workspace} view={view} onTask={() => project.setView("task")} />
+				{controls === undefined ? (
+					<NextStepStrip wb={wb} workspace={workspace} view={view} onTask={() => project.setView("task")} />
+				) : null}
 				{review}
 				{beacon}
 				<div
@@ -1579,8 +1613,8 @@ export function LiveConversation({
 								Live text: private to the attached process, not recorded, and cleared when the session ends.
 							</p>
 							{state.problem === null ? null : <Note tone="error">{state.problem}</Note>}
-							<Transcript wb={wb} reasoning={reasoning} />
-							<CommandCard wb={wb} />
+							<Transcript wb={wb} reasoning={reasoning} mutate={controls === undefined} />
+							<CommandCard wb={wb} mutate={controls === undefined} />
 						</LiveScroll>
 					)}
 				</div>
@@ -1604,22 +1638,41 @@ export function LiveConversation({
 						/>
 					</div>
 				) : null}
-				<div
-					className="live-view"
-					id="develop-view-task"
-					role="tabpanel"
-					aria-labelledby="develop-tab-task"
-					hidden={view !== "task"}
-				>
-					<TaskPanel
-						workspace={workspace}
-						git={project.state.project}
-						session={connected ? "connected" : "disconnected"}
-						request={(attempt) => <AttemptRequest wb={wb} attempt={attempt} onSettled={workspace.refresh} />}
-					/>
-				</div>
-				<AuthorityStrip wb={wb} />
-				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} onStage={onStage} />}
+				{controls === undefined ? (
+					<div
+						className="live-view"
+						id="develop-view-task"
+						role="tabpanel"
+						aria-labelledby="develop-tab-task"
+						hidden={view !== "task"}
+					>
+						<TaskPanel
+							workspace={workspace}
+							git={project.state.project}
+							session={connected ? "connected" : "disconnected"}
+							request={(attempt) => <AttemptRequest wb={wb} attempt={attempt} onSettled={workspace.refresh} />}
+						/>
+					</div>
+				) : null}
+				{operation === null ? (
+					<p className="small dim supervisor-no-control">Select a live control target to pair, send or stop.</p>
+				) : (
+					<Fragment key={operation.state.status?.target ?? "none"}>
+						<AuthorityStrip wb={operation} />
+						{operation.state.grant === null ? (
+							<Pairing
+								wb={operation}
+								hint={
+									recipient === undefined
+										? undefined
+										: `Enter the code from the attached terminal for ${recipient}. Pairing does not approve anything.`
+								}
+							/>
+						) : (
+							<Composer wb={operation} recipient={recipient} />
+						)}
+					</Fragment>
+				)}
 			</section>
 		</PanelBoundary>
 	);

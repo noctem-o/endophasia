@@ -320,6 +320,7 @@ export class PiInterventionDeskV0 {
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null = null,
 		guardTarget: string | null = null,
+		runEpoch?: string,
 	): Promise<PiInterventionApplyResultV0> {
 		const pending = this.#inFlight.get(proposalId);
 		if (pending !== undefined)
@@ -328,7 +329,7 @@ export class PiInterventionDeskV0 {
 				requestId: result.status === "refused" ? (result.requestId ?? "") : result.requestId,
 				outcome: result.status === "duplicate" ? result.outcome : result.status,
 			}));
-		const run = this.#apply(proposalId, authorizationId, at, guardTarget).finally(() =>
+		const run = this.#apply(proposalId, authorizationId, at, guardTarget, runEpoch).finally(() =>
 			this.#inFlight.delete(proposalId),
 		);
 		this.#inFlight.set(proposalId, run);
@@ -340,6 +341,7 @@ export class PiInterventionDeskV0 {
 		authorizationId: string,
 		at: EndoInterventionPointV0 | null,
 		guardTarget: string | null,
+		runEpoch?: string,
 	): Promise<PiInterventionApplyResultV0> {
 		const sent = this.#requests.get(proposalId);
 		if (sent !== undefined)
@@ -404,7 +406,11 @@ export class PiInterventionDeskV0 {
 		const requestEvent = this.#record("intervention.request", request, [authorization!.eventId]);
 		let disposition: string | null;
 		try {
-			const target = { runner: proposal.runner!, runStartId: proposal.runStartId! };
+			const target = {
+				runner: proposal.runner!,
+				runStartId: proposal.runStartId!,
+				...(runEpoch === undefined ? {} : { runEpoch }),
+			};
 			if (proposal.operation === "stop") {
 				await (guardTarget === null ? this.session.stop(target) : this.session.stopGuarded(target, guardTarget));
 				disposition = null;

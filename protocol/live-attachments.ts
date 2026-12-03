@@ -1,4 +1,4 @@
-import type { EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";
+import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, type EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";
 
 export const ENDO_LIVE_ATTACHMENTS_SCHEMA_V0 = "endo.live-attachments.v0";
 export const ENDO_LIVE_ATTACHMENT_SELECTOR_V0 = /^a1-[a-f0-9]{32}-[a-f0-9]{8}$/;
@@ -39,11 +39,26 @@ export const ENDO_LIVE_ATTACHMENT_REFUSALS_V0 = {
 	"attachment-outcome-unknown": 504,
 	"stale-target": 409,
 	"stale-prompt-target": 409,
+	"stale-run-target": 409,
 	"exact-interrupt-required": 409,
 } as const;
 
+export function endoScopedInterventionRefusalV0(
+	request: EndoCockpitWorkbenchRequestV0,
+): "exact-interrupt-required" | "stale-run-target" | null {
+	if (request.method !== "POST" || request.route.join("/") !== "intervention/propose") return null;
+	const operation = (request.body as { operation?: unknown } | null)?.operation;
+	if (operation === "stop") return "exact-interrupt-required";
+	if (
+		(operation === "steer" || operation === "queue") &&
+		(typeof request.runTarget !== "string" || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(request.runTarget))
+	)
+		return "stale-run-target";
+	return null;
+}
+
 const get =
-	/^(?:status|authority|transcript|interrupt\/target|workspace(?:\/(?:attempts|attention))?|project(?:\/diff)?|prompt\/(?:target|endo\.evidence\.workbench-prompt-[a-f0-9]{32})|(?:interrupt|intervention)\/endo\.evidence\.intervention\.proposal\.[a-f0-9]{64})$/;
+	/^(?:status|authority|transcript|(?:interrupt|intervention)\/target|workspace(?:\/(?:attempts|attention))?|project(?:\/diff)?|prompt\/(?:target|endo\.evidence\.workbench-prompt-[a-f0-9]{32})|(?:interrupt|intervention)\/endo\.evidence\.intervention\.proposal\.[a-f0-9]{64})$/;
 const post =
 	/^(?:pair(?:\/resume)?|prompt\/(?:propose|discard)|attempt\/propose|intervention\/(?:propose|discard|check)|interrupt\/request|session-control\/revoke|workspace\/tasks\/(?:create|update|status|select|link-session|unlink-session))$/;
 

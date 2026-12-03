@@ -22,9 +22,12 @@ import {
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
@@ -220,6 +223,7 @@ interface ActiveInterventionRecord {
 	readonly sessionKey: string;
 	readonly instanceId: string;
 	readonly targetTurnId: string;
+	readonly runEpoch?: number;
 	readonly interrupt: boolean;
 	readonly abort: AbortController;
 	dispatched: boolean;
@@ -606,8 +610,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 						// Abort any awaiting-approval stop/steer targeting the turn that just ended so it never blocks new prompts.
 						if (matchesTurn && rec.view.state === "awaiting-approval") {
 							rec.view.state = "refused";
-							rec.view.reason = "no-active-run";
-							rec.abort.abort("no-active-run");
+							rec.view.reason = rec.runEpoch === undefined ? "no-active-run" : "stale-run-target";
+							rec.abort.abort(rec.view.reason);
 						}
 					}
 				} else if (obs.body.event === "connection-lost" || obs.body.event === "session-detached") {
@@ -794,6 +798,14 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				target: this.#target(),
 				idleGeneration: this.#promptTarget(this.#adapter.promptIdleEpoch),
 			});
+		if (
+			a === "intervention" &&
+			b === "target" &&
+			more.length === 0 &&
+			request.method === "GET" &&
+			request.query === ""
+		)
+			return reply(200, this.#runTarget());
 
 		if (a === "transcript" && b === undefined && request.method === "GET") {
 			const match = /^after=(0|[1-9][0-9]{0,15})$/.exec(request.query);
@@ -836,6 +848,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				return refuse(409, "not-offered");
 			}
 			if (a !== "prompt" && a !== "intervention") return refuse(404, "not-found");
+			const runEpoch = request.runTarget === undefined ? undefined : (this.#adapter.runEpoch ?? undefined);
+			if (
+				a === "intervention" &&
+				request.runTarget !== undefined &&
+				(runEpoch === undefined || request.runTarget !== endoWorkbenchRunPinV0(this.#runTarget()))
+			)
+				return refuse(409, "stale-run-target");
 			const terminal = typeof body?.message === "string" ? endoWorkbenchTerminalCommandInV0(body.message) : null;
 			if (terminal !== null) {
 				try {
@@ -845,7 +864,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			}
 			return a === "prompt"
 				? this.#proposePrompt(grant, body, request.promptTarget)
-				: this.#proposeIntervention(grant, body);
+				: this.#proposeIntervention(grant, body, undefined, runEpoch);
 		}
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "") {
 			return this.#discardPrompt(isRecord(request.body) ? request.body : null);
@@ -1117,6 +1136,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		grant: string,
 		body: Record<string, unknown> | null,
 		interruptTarget?: string,
+		runEpoch?: number,
 	): { status: number; body: unknown } {
 		if (body === null) return refuse(400, "bad-request");
 		const keys = Object.keys(body).sort();
@@ -1227,6 +1247,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			instanceId: this.#adapter.instanceId,
 			targetTurnId,
 			interrupt: interruptTarget !== undefined,
+			...(runEpoch === undefined ? {} : { runEpoch }),
 			abort: new AbortController(),
 			dispatched: false,
 			done: Promise.resolve(),
@@ -1255,7 +1276,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		const runPromise = isStop
 			? this.controller.requestStop(targetTurnId, record.abort.signal, ctxEntry)
-			: this.controller.requestSteer(message as string, targetTurnId, record.abort.signal, ctxEntry);
+			: this.controller.requestSteer(message as string, targetTurnId, record.abort.signal, ctxEntry, runEpoch);
 
 		record.done = runPromise
 			.then((outcome) => {
@@ -1283,7 +1304,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} else if (this.#ended || this.#closing || this.#disposed) {
 					record.view.reason = "session-ended";
 				} else {
-					record.view.reason = mapInterventionRefusalCode(outcome.code);
+					record.view.reason =
+						runEpoch !== undefined &&
+						(record.abort.signal.reason === "stale-run-target" ||
+							outcome.code === "target-turn-mismatch" ||
+							outcome.code === "no-active-run")
+							? "stale-run-target"
+							: mapInterventionRefusalCode(outcome.code);
 				}
 			})
 			.catch(() => {
@@ -1502,6 +1529,23 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					.digest("hex");
 	}
 
+	#runTarget(): EndoWorkbenchRunTargetV0 {
+		const target = this.#target();
+		const run = this.#adapter.activeTurnId;
+		const epoch = this.#adapter.runEpoch;
+		const schemaVersion = ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0;
+		const hash = (value: string | number) =>
+			createHash("sha256")
+				.update(JSON.stringify([schemaVersion, target, value]))
+				.digest("hex");
+		return {
+			schemaVersion,
+			target,
+			runId: run === null || epoch === null ? null : hash(run),
+			idleGeneration: run === null || epoch === null ? null : hash(epoch),
+		};
+	}
+
 	#status(paired: boolean, holder: string | null = null): Record<string, unknown> {
 		const cs = this.controller.status();
 		const connected = cs.connection === "connected" && !this.#ended;
@@ -1543,7 +1587,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// The member a page built before this change still reads (see runtime/contracts/session-authority.ts).
 			sessionControl: endoLegacySessionControlV0(view),
 			command: paired && this.#command !== null ? { ...this.#command.view } : null,
-			interventions: paired ? [...this.#interventions.values()].map((r) => ({ ...r.view })) : [],
+			interventions: paired
+				? [...this.#interventions.values()].map(({ view }) => ({
+						...view,
+						reason: view.reason === "stale-run-target" ? "run-changed" : view.reason,
+					}))
+				: [],
 			transcript: { watermark: this.transcript.watermark, firstSeq: this.transcript.firstSeq },
 			codex: this.#codexInfo(paired),
 		};

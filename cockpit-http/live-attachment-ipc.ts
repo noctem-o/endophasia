@@ -24,7 +24,11 @@ import {
 	type EndoLiveIpcErrorV0,
 	type EndoLiveIpcRegistrationV0,
 } from "../protocol/live-attachment-ipc.ts";
-import { type EndoLiveAttachmentSelectorV0, endoLiveAttachmentRequestClassV0 } from "../protocol/live-attachments.ts";
+import {
+	type EndoLiveAttachmentSelectorV0,
+	endoLiveAttachmentRequestClassV0,
+	endoScopedInterventionRefusalV0,
+} from "../protocol/live-attachments.ts";
 import type { EndoCockpitWorkbenchReplyV0, EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
 import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { EndoLiveIpcChannelV0 } from "./live-attachment-channel.ts";
@@ -352,11 +356,8 @@ export async function joinEndoLiveAttachmentIpcV0(options: {
 						return { status: 409, body: { error: "stale-target" } };
 					if (request.route.join("/") === "prompt/propose" && request.promptTarget === undefined)
 						return { status: 409, body: { error: "stale-prompt-target" } };
-					if (
-						request.route.join("/") === "intervention/propose" &&
-						(request.body as { operation?: unknown } | null)?.operation === "stop"
-					)
-						return { status: 409, body: { error: "exact-interrupt-required" } };
+					const refused = endoScopedInterventionRefusalV0(request);
+					if (refused !== null) return { status: 409, body: { error: refused } };
 				}
 				if (!active || !channel.active) return { status: 503, body: { error: "attachment-unavailable" } };
 				return options.broker.handle(request);

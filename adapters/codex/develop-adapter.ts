@@ -466,9 +466,11 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	}
 
 	get promptIdleEpoch(): number | null {
-		return this.#connected && this.#activeTurn === null && !this.#promptInFlight && !this.#promptUncertain
-			? this.#promptEpoch
-			: null;
+		return this.#activeTurn === null && !this.#promptInFlight && !this.#promptUncertain ? this.runEpoch : null;
+	}
+
+	get runEpoch(): number | null {
+		return this.#connected ? this.#promptEpoch : null;
 	}
 
 	get initializeResult(): CodexInitializeResultV0 | null {
@@ -981,15 +983,19 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		request: EndoDevelopOperationRequestV0,
 		authority: EndoDevelopAuthorityProofV0 | null,
 		options?: EndoDevelopAdmissionOptionsV0,
-		expectedIdleEpoch?: number,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		if (request.kind === "prompt" && expectedIdleEpoch !== undefined && this.promptIdleEpoch !== expectedIdleEpoch)
+		if (
+			expectedEpoch !== undefined &&
+			((request.kind === "prompt" && this.promptIdleEpoch !== expectedEpoch) ||
+				(request.kind === "steer" && this.runEpoch !== expectedEpoch))
+		)
 			return {
 				status: "refused",
-				operation: "prompt",
+				operation: request.kind,
 				stage: "admission",
 				code: "target-turn-mismatch",
-				reason: "The observed idle turn generation changed before dispatch.",
+				reason: "The observed turn generation changed before dispatch.",
 			};
 		const admission = this.admitOperation(request, authority, options);
 		if (!admission.admitted) {

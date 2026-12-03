@@ -45,6 +45,7 @@ import type {
 	EndoInterventionAuthorizationV0,
 	EndoInterventionConsumptionV0,
 	EndoInterventionOperationV0,
+	EndoInterventionPointV0,
 	EndoInterventionProposalV0,
 	EndoInterventionRefusalReasonV0,
 } from "../../protocol/intervention.ts";
@@ -75,7 +76,13 @@ export interface WorkbenchDeskV0 {
 		proposalId: string,
 		provider: ReturnType<typeof localOperatorAuthorityV0>,
 	): EndoInterventionAuthorizationV0;
-	apply(proposalId: string, authorizationId: string): Promise<PiInterventionApplyResultV0>;
+	apply(
+		proposalId: string,
+		authorizationId: string,
+		at?: EndoInterventionPointV0 | null,
+		guardTarget?: string | null,
+		runEpoch?: string,
+	): Promise<PiInterventionApplyResultV0>;
 	applyGuardedStop(proposalId: string, authorizationId: string, target: string): Promise<PiInterventionApplyResultV0>;
 	refuse(proposalId: string, reason: EndoInterventionRefusalReasonV0, detail: string): void;
 	requestOf(proposalId: string): { requestId: string; outcome: { status: string } | null } | null;
@@ -97,6 +104,7 @@ export type WorkbenchInterventionReasonV0 =
 	| EndoInterventionRefusalReasonV0
 	| "approval-timed-out"
 	| "withdrawn"
+	| "stale-run-target"
 	| "target-unavailable"
 	/** A STOP was requested while this still awaited its approval, so it was cancelled unapproved (recorded as not authorized, with that detail). */
 	| "superseded-by-stop";
@@ -175,6 +183,7 @@ interface Command {
 	message: string | null;
 	grant: string;
 	interruptTarget: string | null;
+	runEpoch: string | undefined;
 	session: string;
 	/** The run (by the broker's own count) the request was made in. */
 	run: number;
@@ -430,7 +439,10 @@ export class WorkbenchInterventionsV0 {
 	}
 
 	views(): WorkbenchInterventionViewV0[] {
-		return [...this.#commands.values()].slice(-KEEP).map((c) => this.#view(c));
+		return [...this.#commands.values()].slice(-KEEP).map((c) => {
+			const view = this.#view(c);
+			return view.reason === "stale-run-target" ? { ...view, reason: "run-changed" } : view;
+		});
 	}
 
 	viewOf(proposalId: unknown): WorkbenchInterventionViewV0 | null {
@@ -444,6 +456,7 @@ export class WorkbenchInterventionsV0 {
 		grant: string,
 		body: Record<string, unknown> | null,
 		interruptTarget?: string,
+		runEpoch?: string,
 	): { status: number; body: unknown } {
 		const members = body === null ? [] : Object.keys(body).sort();
 		// A replay nonce names one act of the page. Seen before in this launch: the request already made is the answer and nothing else
@@ -528,6 +541,13 @@ export class WorkbenchInterventionsV0 {
 			this.#h.desk.refuse(proposal.proposalId, "run-changed", "the observed Pi run changed before the proposal");
 			return refuse(409, "stale-turn");
 		}
+		if (
+			runEpoch !== undefined &&
+			(this.#h.session.runEpoch !== runEpoch || proposal.runStartId !== this.#h.session.runStartId)
+		) {
+			this.#h.desk.refuse(proposal.proposalId, "run-changed", "the observed Pi run changed before the proposal");
+			return refuse(409, "stale-run-target");
+		}
 		if (!this.#runOpen) {
 			// The run began before this broker saw its start: count it, so its end is seen.
 			this.#runCount += 1;
@@ -556,6 +576,7 @@ export class WorkbenchInterventionsV0 {
 			message,
 			grant,
 			interruptTarget: interruptTarget ?? null,
+			runEpoch,
 			session: proposal.session,
 			run: this.#runCount,
 			abort,
@@ -777,6 +798,13 @@ export class WorkbenchInterventionsV0 {
 			return settle("session-ended", "the session was closing or had ended", "session-ended");
 		if (!endoSameRunnerAuthorityV0(c.proposal.runner, this.#h.session.controlRunner))
 			return settle("runner-changed", "the identified Pi runner changed before approval", "runner-changed");
+		if (
+			c.runEpoch !== undefined &&
+			(!this.#h.session.runActive ||
+				c.runEpoch !== this.#h.session.runEpoch ||
+				c.proposal.runStartId !== this.#h.session.runStartId)
+		)
+			return settle("stale-run-target", "the observed Pi run changed before approval", "run-changed");
 		if (!this.#h.session.runActive)
 			return settle("no-active-run", "the observed Pi run ended before approval", "no-active-run");
 		if (c.proposal.runStartId !== this.#h.session.runStartId)
@@ -835,7 +863,9 @@ export class WorkbenchInterventionsV0 {
 		try {
 			result = await (c.interruptTarget !== null
 				? desk.applyGuardedStop(id, authorization.authorizationId, c.interruptTarget)
-				: desk.apply(id, authorization.authorizationId));
+				: c.runEpoch === undefined
+					? desk.apply(id, authorization.authorizationId)
+					: desk.apply(id, authorization.authorizationId, null, null, c.runEpoch));
 		} catch {
 			result = null;
 		}
@@ -858,7 +888,14 @@ export class WorkbenchInterventionsV0 {
 				result.reason === "runner-changed" ||
 				result.reason === "run-changed"
 			)
-				c.view = { ...c.view, state: "refused", reason: result.reason };
+				c.view = {
+					...c.view,
+					state: "refused",
+					reason:
+						c.runEpoch !== undefined && (result.reason === "run-changed" || result.reason === "no-active-run")
+							? "stale-run-target"
+							: result.reason,
+				};
 			else c.view = { ...c.view, state: "unknown" };
 		} else {
 			const known = desk.requestOf(id);

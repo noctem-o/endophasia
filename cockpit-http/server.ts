@@ -69,6 +69,8 @@ import {
 } from "../protocol/protected-experiment-observation.ts";
 import {
 	ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0,
+	ENDO_WORKBENCH_RUN_TARGET_HEADER_V0,
+	ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchV0,
 } from "../protocol/workbench-http.ts";
@@ -812,6 +814,8 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 					return send(response, 200, '{"available":false,"schemaVersion":"endo.workbench-status.v0"}\n');
 				return sendRefusal(response, "not-found");
 			}
+			if (!scoped && segments.length === 5 && segments[3] === "intervention" && segments[4] === "target")
+				return sendRefusal(response, "not-found");
 			if (rawQuery.length > MAX_QUERY_CHARS) return sendRefusal(response, "bad-request");
 			const grants = request.headers["x-endo-grant"];
 			if (rawHeaderCount(request, "x-endo-grant") > 1) return sendRefusal(response, "bad-request");
@@ -831,11 +835,15 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			)
 				return sendRefusal(response, "bad-request");
 			const promptTarget = scoped ? request.headers[ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0] : undefined;
+			const runTarget = scoped ? request.headers[ENDO_WORKBENCH_RUN_TARGET_HEADER_V0] : undefined;
 			if (
 				scoped &&
 				(rawHeaderCount(request, ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0) > 1 ||
+					rawHeaderCount(request, ENDO_WORKBENCH_RUN_TARGET_HEADER_V0) > 1 ||
 					(promptTarget !== undefined &&
-						(typeof promptTarget !== "string" || !/^[a-f0-9]{64}$/.test(promptTarget))))
+						(typeof promptTarget !== "string" || !/^[a-f0-9]{64}$/.test(promptTarget))) ||
+					(runTarget !== undefined &&
+						(typeof runTarget !== "string" || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(runTarget))))
 			)
 				return sendRefusal(response, "bad-request");
 			const client = new AbortController();
@@ -850,6 +858,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 				retention: retention ?? null,
 				body,
 				...(typeof promptTarget === "string" ? { promptTarget } : {}),
+				...(typeof runTarget === "string" ? { runTarget } : {}),
 				...(target !== undefined || request.headers["sec-fetch-site"] !== undefined
 					? { target: target ?? null }
 					: {}),

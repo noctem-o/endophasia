@@ -207,17 +207,18 @@ export class CodexLiveControllerV0 {
 		targetTurnId: string,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedRunEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		return this.#requestGoverned({ kind: "steer", message, targetTurnId }, signal, context);
+		return this.#requestGoverned({ kind: "steer", message, targetTurnId }, signal, context, expectedRunEpoch);
 	}
 
 	#requestGoverned(
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
-		expectedIdleEpoch?: number,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context, expectedIdleEpoch));
+		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context, expectedEpoch));
 		this.#approvalQueue = task.catch(() => {});
 		return task;
 	}
@@ -226,15 +227,18 @@ export class CodexLiveControllerV0 {
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
-		expectedIdleEpoch?: number,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		if (expectedIdleEpoch !== undefined && this.adapter.promptIdleEpoch !== expectedIdleEpoch)
+		if (
+			expectedEpoch !== undefined &&
+			(request.kind === "prompt" ? this.adapter.promptIdleEpoch : this.adapter.runEpoch) !== expectedEpoch
+		)
 			return {
 				status: "refused",
-				operation: "prompt",
+				operation: request.kind,
 				stage: "admission",
 				code: "target-turn-mismatch",
-				reason: "The observed idle turn generation changed before approval.",
+				reason: "The observed turn generation changed before approval.",
 			};
 		const d = this.adapter.describe();
 		const s = this.adapter.snapshot();
@@ -377,7 +381,7 @@ export class CodexLiveControllerV0 {
 				request,
 				proof,
 				{ mode: "production", nowMs: authorizedAtMs },
-				expectedIdleEpoch,
+				expectedEpoch,
 			);
 		} finally {
 			signal?.removeEventListener("abort", onExternalAbort);

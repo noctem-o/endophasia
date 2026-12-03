@@ -78,9 +78,12 @@ import {
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
 	type EndoScopedWorkbenchPromptRefusalV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0 } from "../../runtime/contracts/canonical-json.ts";
@@ -148,6 +151,7 @@ export interface WorkbenchSessionV0 {
 	/** A run is open, by the live lifecycle. */
 	readonly runActive: boolean;
 	readonly promptIdleEpoch?: string | null;
+	readonly runEpoch?: string | null;
 	prompt(message: string, target?: PiControlTargetV0): Promise<string>;
 	recordWorkbench(
 		kind: EndoWorkbenchKindV0,
@@ -664,6 +668,19 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			: sha256(JSON.stringify([ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, this.#target(), epoch]));
 	}
 
+	#runTarget(): EndoWorkbenchRunTargetV0 {
+		const target = this.#target();
+		const run = this.#o.session.runStartId;
+		const epoch = this.#o.session.runEpoch ?? null;
+		const schemaVersion = ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0;
+		return {
+			schemaVersion,
+			target,
+			runId: run === null || epoch === null ? null : sha256(JSON.stringify([schemaVersion, target, run])),
+			idleGeneration: run === null || epoch === null ? null : sha256(JSON.stringify([schemaVersion, target, epoch])),
+		};
+	}
+
 	/**
 	 * `paired`: the request carried the grant. Status needs no grant, so what it says of the prompt in flight is only its state: which work
 	 * attempt and task it carries is told to the paired page alone (as the attempts themselves are, behind the grant).
@@ -955,9 +972,16 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#interventions !== null && a === "intervention" && b !== undefined) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (request.query === "" && more.length === 0) {
+				if (request.method === "GET" && b === "target") return reply(200, this.#runTarget());
 				if (request.method === "POST" && b === "propose") {
 					const grant = request.grant as string;
-					const answer = this.#interventions.propose(grant, body);
+					const runEpoch = request.runTarget === undefined ? undefined : (this.#o.session.runEpoch ?? undefined);
+					if (
+						request.runTarget !== undefined &&
+						(runEpoch === undefined || request.runTarget !== endoWorkbenchRunPinV0(this.#runTarget()))
+					)
+						return refuse(409, "stale-run-target");
+					const answer = this.#interventions.propose(grant, body, undefined, runEpoch);
 					const receipt = isRecord(answer.body) ? answer.body.proposalId : undefined;
 					if (typeof receipt === "string") {
 						this.#interventionReceipts.set(receipt, grant);

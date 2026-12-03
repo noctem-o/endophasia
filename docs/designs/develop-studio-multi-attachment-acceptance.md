@@ -2,8 +2,9 @@
 
 Baseline: `57f84faddd019c99cb02feca73fdea21fa26351c`. Rows refer to runtime revision
 `d1a361111fb37244b7a2d388436dd0c4223f9d28`, tested on Arch Linux with Node 22.19.0, and the compatibility recheck
-below on `4e2713b02f516865257c2d460e6c42a17c1e90a3`. The matrix commit adds documentation; it does not change the
-tested runtime. The dependent Studio tranche owns the joined browser experience.
+below on `4e2713b02f516865257c2d460e6c42a17c1e90a3`. MA10 and MA17 include the active-run fence verified at
+`e1a70ce5c57d7cb75189e55abc5b7de3c5965489`. The matrix commit adds documentation; it does not change the tested
+runtime. The dependent Studio tranche owns the joined browser experience.
 
 Evidence levels: L1 static review; L2 unit; L3 synthetic integration (including real process boundaries); L4 real browser
 fixture; L5 installed harness with synthetic endpoint; L6 installed harness with real inference; L7 sustained operator
@@ -34,14 +35,14 @@ use. No L6/L7 work was attempted. L5 package smoke covers the existing installed
 | MA07 | PASS | L3, HTTP-1 and PROC: Everyday Pi sends while Strict Codex asks for the terminal phrase and can separately authorize exact Stop. Pi's fixture seeds capability; installed simultaneous coexistence was not run. |
 | MA08 | NOT RUN | Joined UI read/control selection is owned by the Studio tranche. Broker routing is covered under MA09 and MA17. |
 | MA09 | PASS | L3, HTTP-1 and PROC: routed prompts start the intended runs; the in-process fixture checks sibling canaries did not cross. |
-| MA10 | PARTIAL | L3, HTTP-1/PROC/CODEX: Pi steer works and the Strict Codex summary does not offer queue. An end-to-end joined queue success/refusal matrix was not run. |
+| MA10 | PASS | L3, HTTP-1/PROC/CODEX at the run-fence revision: pinned Pi steer succeeds, pinned Pi Queue produces one native `follow_up` acknowledgement, and Codex refuses Queue even with a fresh pin. Codex steer capability was explicitly admitted only in the synthetic broker test. Queue acceptance is not consumption; no installed-provider steer or Queue result is claimed. |
 | MA11 | PARTIAL | L3, HTTP-1 verifies a stale idle epoch fails both before admission and after terminal approval. The held-draft UI and release after retarget are Studio-tranche tests. |
 | MA12 | PASS | L3, PROC/LEGACY: the paired Codex target alone shows the native approval; joined native decision route is refused; standalone PTY exercises terminal decisions and pending independence. |
 | MA13 | PASS | L3, HTTP-1 and PROC: target turn from Codex exact-stop route is the one confirmed interrupted; duplicate requests dispatch once in the broker fixture. |
-| MA14 | PASS | L3, PROC and HTTP-1: issue Pi steer only after Codex reports confirmed interruption, then observe the Pi canary and idle. No wall-clock inference about event ordering. |
+| MA14 | PASS | L3, PROC and HTTP-1: for the sibling-progress witness, issue the pinned Pi steer after Codex reports confirmed interruption, then observe the Pi canary and idle. No wall-clock inference about event ordering. |
 | MA15 | PASS | L3, CODEX: simulated normal completion while Stop is pending is not confirmed as interruption. This specific race was tested at the broker. |
 | MA16 | PASS | L3, HTTP-2 and IPC-3/4: dropped or late mutation replies are unknown and never replayed; reordered replies remain correlated. |
-| MA17 | PASS | L3, HTTP-1/2, PROC and IPC-2: stale run/idle targets are refused; replaced or restarted brokers do not inherit selector, target or retention. At the compatibility revision, both adapters refuse an idle target that changes during approval; the Pi scoped receipt remains precise without expanding the legacy event enum. |
+| MA17 | PASS | L3, HTTP-1/2, PROC, CODEX and IPC-2: stale run/idle targets are refused; replaced or restarted brokers do not inherit selector, target or retention. At the run-fence revision, replace Pi's observed run in separate processes and refuse missing, old and mixed run pins without disturbing Codex's pending native approval. Both broker fixtures also replace the run during steer approval, then verify a refused receipt and no native steer. This is broker-observed fencing, not a new atomic Pi RPC. |
 | MA18 | PARTIAL | L3, HTTP-1 and PROC show connection authority ends locally; LEGACY verifies broker-local revocation and Codex budget flags. Simultaneous joined expiry and budget-boundary cases were not isolated from the existing lifecycle regression coverage. |
 | MA19 | PASS | L3, HTTP-2, PROC and IPC-3: a failed or retired target refuses its own requests while a sibling remains reachable. |
 | MA20 | PASS | L3, IPC-2 and PROC: stale socket is not taken over; a fresh registry refuses the old selector; explicit replacement does not resume old pairing. |
@@ -72,4 +73,10 @@ skips or failures):
 
 ```sh
 npm test -- --maxWorkers=2 tests/endo-cockpit-live-attachments.test.ts tests/endo-cockpit-http-lifecycle.test.ts tests/develop-attempt-execution.test.ts
+```
+
+Run-fence reproduction on the supported Node floor, with synthetic executables and real local process boundaries:
+
+```sh
+npm test -- --maxWorkers=2 tests/endo-cockpit-live-attachments.test.ts tests/endo-live-attachment-ipc.test.ts tests/endo-multi-attachment-process.test.ts tests/codex-workbench-broker.test.ts tests/develop-ux-002-session-control.test.ts tests/endo-workbench-interventions.test.ts tests/endo-workbench-interventions-live.test.ts tests/endo-cockpit-http-lifecycle.test.ts tests/develop-attempt-execution.test.ts
 ```

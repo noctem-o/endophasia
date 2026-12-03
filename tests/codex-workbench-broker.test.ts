@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
-import { buildCodexNativeApprovalDecisionV0 } from "../adapters/codex/controller.ts";
+import { buildCodexNativeApprovalDecisionV0, CodexLiveControllerV0 } from "../adapters/codex/controller.ts";
 import { CodexDevelopAdapterV0, type CodexNativeApprovalHandlerV0 } from "../adapters/codex/develop-adapter.ts";
 import {
 	CodexLiveTranscriptV0,
@@ -22,6 +22,7 @@ import { codexSessionCommand } from "../cli/codex.ts";
 import { developCommand } from "../cli/harness.ts";
 import { launchEndoCockpitV0 } from "../cockpit-http/host.ts";
 import { ENDO_WORKBENCH_BARE_COMMANDS_V0 } from "../protocol/workbench.ts";
+import { type EndoWorkbenchRunTargetV0, endoWorkbenchRunPinV0 } from "../protocol/workbench-http.ts";
 import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { acquireEndoEventStoreWriterLockV0 } from "../storage/writer-lock.ts";
 import { presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
@@ -847,6 +848,70 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 			expect(dispatched.mock.calls.filter(([request]) => request.kind === "stop")).toEqual([]);
 		} finally {
 			unsubscribe();
+		}
+	});
+
+	it("refuses scoped Codex steer if the observed run is replaced while approval is pending", async () => {
+		const asked = Promise.withResolvers<void>();
+		const approve = Promise.withResolvers<void>();
+		const wireLog = join(makeTempDir("endo-codex-steer-fence-"), "wire.json");
+		const { adapter, broker } = await createCodexBroker({
+			scenario: "slow-turn",
+			admitSteer: true,
+			wireLog,
+			approver: async () => {
+				asked.resolve();
+				await approve.promise;
+				return { approved: true, mechanism: "terminal-phrase" };
+			},
+		});
+		const terminal = new CodexLiveControllerV0({
+			adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		try {
+			const { grant } = (
+				await broker.handle({
+					method: "POST",
+					route: ["pair"],
+					query: "",
+					grant: null,
+					body: { code: broker.issuePairingCode().code },
+				})
+			).body as { grant: string };
+			const call = (method: "GET" | "POST", route: string[], body: unknown = null, runTarget?: string) =>
+				broker.handle({ method, route, query: "", grant, body, ...(runTarget === undefined ? {} : { runTarget }) });
+			const first = await terminal.requestPrompt("First fixture turn");
+			expect(first.status).toBe("accepted");
+			const turn = adapter.activeTurnId!;
+			const target = (await call("GET", ["intervention", "target"])).body as EndoWorkbenchRunTargetV0;
+			const pending = await call(
+				"POST",
+				["intervention", "propose"],
+				{ operation: "steer", message: "STALE_CODEX_STEER" },
+				endoWorkbenchRunPinV0(target)!,
+			);
+			expect(pending.status).toBe(202);
+			const { proposalId } = pending.body as { proposalId: string };
+			await asked.promise;
+			const settled = adapter.waitForTurnCompletion(turn, 5_000);
+			expect((await terminal.requestStop(turn)).status).toBe("accepted");
+			expect(await settled).toBe("interrupted");
+			expect((await terminal.requestPrompt("Replacement fixture turn")).status).toBe("accepted");
+			expect(adapter.activeTurnId).not.toBe(turn);
+			approve.resolve();
+			await expect
+				.poll(async () => (await call("GET", ["intervention", proposalId])).body)
+				.toMatchObject({ state: "refused", reason: "stale-run-target" });
+			expect(readWorkbenchStatus((await call("GET", ["status"])).body)?.interventions).toContainEqual(
+				expect.objectContaining({ proposalId, state: "refused", reason: "run-changed" }),
+			);
+			const methods = (JSON.parse(readFileSync(wireLog, "utf8")) as { msg?: { method?: string } }[]).map(
+				({ msg }) => msg?.method,
+			);
+			expect(methods).not.toContain("turn/steer");
+		} finally {
+			approve.resolve();
 		}
 	});
 

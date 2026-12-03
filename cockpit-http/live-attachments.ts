@@ -11,6 +11,7 @@ import {
 	type EndoLiveAttachmentsV0,
 	type EndoLiveAttachmentV0,
 	endoLiveAttachmentRequestClassV0,
+	endoScopedInterventionRefusalV0,
 } from "../protocol/live-attachments.ts";
 import type {
 	EndoCockpitWorkbenchReplyV0,
@@ -252,8 +253,8 @@ export class EndoLiveAttachmentRegistryV0 {
 			(typeof request.promptTarget !== "string" || !TARGET.test(request.promptTarget))
 		)
 			return refuse("stale-prompt-target");
-		if (request.route.join("/") === "intervention/propose" && record(request.body)?.operation === "stop")
-			return refuse("exact-interrupt-required");
+		const interventionRefusal = endoScopedInterventionRefusalV0(request);
+		if (interventionRefusal !== null) return refuse(interventionRefusal);
 		let dispatched = false;
 		const outcome = await this.#run(entry, signal, async (pending) => {
 			const status = statusOf(entry, await entry.broker.handle({ ...PROBE, route: ["status"] }));

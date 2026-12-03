@@ -45,7 +45,6 @@ import {
 	PROFILE_WORDS,
 	protectionWords,
 	REFUSAL_WORDS,
-	ROUTED_INTERVENTION_GAP,
 	runEndWordsFor,
 	runStripWords,
 	terminalCommandIn,
@@ -1087,14 +1086,19 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
 	const id = useId();
-	const statusOffer =
-		wb.scoped && mode !== "prompt"
-			? { offered: false, reason: ROUTED_INTERVENTION_GAP }
-			: (wb.state.status?.offers[mode] ?? { offered: false, reason: "Not read yet." });
-	const offer =
-		wb.scoped && mode === "prompt" && statusOffer.offered && wb.state.promptGeneration === null
-			? { offered: false, reason: "No current idle target. Read this session before requesting a prompt." }
-			: statusOffer;
+	const offerFor = (operation: typeof mode) => {
+		const offer = wb.state.status?.offers[operation] ?? { offered: false, reason: "Not read yet." };
+		if (!wb.scoped || !offer.offered) return offer;
+		if (operation === "prompt" && wb.state.promptGeneration === null)
+			return { offered: false, reason: "No current idle target. Read this session before requesting a prompt." };
+		if (operation !== "prompt" && wb.state.runPin === null)
+			return {
+				offered: false,
+				reason: "No observed active run. Read this session before requesting an intervention.",
+			};
+		return offer;
+	};
+	const offer = offerFor(mode);
 	const promptOpen = mode === "prompt" && commandOpen(wb.state.command);
 	// The terminal's own command is not a message: from here it would reach the agent as chat (REVIEW-PILOT-001, run 1).
 	const asCommand = terminalCommandIn(draft);
@@ -1139,7 +1143,6 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 				ref={field}
 				rows={2}
 				value={draft}
-				readOnly={wb.scoped && mode !== "prompt"}
 				aria-describedby={`${id}-hint`}
 				data-testid="composer"
 				placeholder={
@@ -1176,11 +1179,7 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 							className="mode"
 							data-mode={m.id}
 							data-selected={mode === m.id}
-							data-offered={
-								(!wb.scoped || m.id === "prompt") && wb.state.status?.offers[m.id]?.offered === true
-									? "yes"
-									: "no"
-							}
+							data-offered={offerFor(m.id).offered ? "yes" : "no"}
 							title={m.gist}
 						>
 							<input

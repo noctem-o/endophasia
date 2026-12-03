@@ -9,7 +9,6 @@ import {
 	anyOpen,
 	initialWorkbench,
 	interruptReceiptToRead,
-	ROUTED_INTERVENTION_GAP,
 	reduceWorkbench,
 	WorkbenchReadGeneration,
 	type WorkbenchState,
@@ -139,7 +138,15 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 		async (
 			request: Extract<
 				WorkbenchRequest,
-				{ kind: "authority" | "resume-pairing" | "interrupt-target" | "interrupt-view" | "prompt-target" }
+				{
+					kind:
+						| "authority"
+						| "resume-pairing"
+						| "interrupt-target"
+						| "interrupt-view"
+						| "prompt-target"
+						| "run-target";
+				}
 			>,
 		) => {
 			const epoch = generation.current.current;
@@ -152,7 +159,8 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 				abort.signal.aborted ||
 				reply.kind === "failure" ||
 				epoch !== generation.current.current ||
-				(request.kind === "prompt-target" && mutation !== mutationEpoch.current) ||
+				((request.kind === "prompt-target" || request.kind === "run-target") &&
+					mutation !== mutationEpoch.current) ||
 				pinned !== latest.current.status?.target ||
 				held !== latest.current.grant
 			)
@@ -217,7 +225,11 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 			) {
 				const requestId = interruptReceiptToRead(latest.current);
 				if (requestId !== null) await readSupplement({ kind: "interrupt-view", requestId });
-				if (status.record.run === "active") await readSupplement({ kind: "interrupt-target" });
+				if (status.record.run === "active") {
+					await readSupplement({ kind: "interrupt-target" });
+					if (selector !== undefined && (status.record.offers.steer.offered || status.record.offers.queue.offered))
+						await readSupplement({ kind: "run-target" });
+				}
 				if (selector !== undefined && status.record.run === "idle") await readSupplement({ kind: "prompt-target" });
 				let after = status.record.launchId === latest.current.launchId ? latest.current.watermark : 0;
 				const from = after;
@@ -350,19 +362,20 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 				return reply;
 			},
 			intervene: async (operation: InterventionOperation, message: string | null) => {
-				if (selector !== undefined)
-					return {
-						kind: "failure",
-						status: 409,
-						code: "not-offered",
-						message: ROUTED_INTERVENTION_GAP,
-						retrySeconds: null,
-					} as const;
-				const reply = await send({ kind: "intervene", operation, message, nonce: nonce() }, target);
+				const reply = await send(
+					{
+						kind: "intervene",
+						operation,
+						message,
+						nonce: nonce(),
+						...(state.runPin === null ? {} : { runPin: state.runPin }),
+					},
+					target,
+				);
 				if (reply.kind === "intervention") {
 					if (message !== null) setSentText((now) => ({ ...now, [reply.record.proposalId]: message }));
-					void read();
 				}
+				if (reply.kind === "intervention" || selector !== undefined) void read();
 				return reply;
 			},
 			withdraw: async (proposalId: string) => {

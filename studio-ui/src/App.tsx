@@ -378,7 +378,12 @@ export function App(): ReactElement {
 			<main id="main" data-studio-ui="ready">
 				{directory.kind === "routed"
 					? directory.entries.map((entry) => (
-							<WorkbenchSlot key={entry.selector} entry={entry} active={liveDevelop} report={report} />
+							<WorkbenchSlot
+								key={entry.selector}
+								selector={entry.selector}
+								active={liveDevelop && entry.broker === "available"}
+								report={report}
+							/>
 						))
 					: null}
 				<PanelBoundary resetKey={`${workspace}:${state.attempts}`}>

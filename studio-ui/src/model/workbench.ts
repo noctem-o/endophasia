@@ -3,6 +3,7 @@
 // only. Nothing is inferred: a state is what the broker reported; a lost broker is "unreachable", never "ended".
 
 import type { ActivityDescriptor } from "../../../protocol/private-activity.ts";
+import { endoWorkbenchRunPinV0 } from "../../../protocol/workbench-http.ts";
 import type {
 	InterventionOperation,
 	InterventionState,
@@ -57,6 +58,7 @@ export interface WorkbenchState {
 	authority: WorkbenchAuthority | null;
 	interruptTarget: string | null;
 	promptGeneration: string | null;
+	runPin: string | null;
 	notice: {
 		operation: WorkbenchRequest["kind"];
 		failure: Extract<WorkbenchReply, { kind: "failure" }>;
@@ -96,6 +98,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	authority: null,
 	interruptTarget: null,
 	promptGeneration: null,
+	runPin: null,
 	notice: null,
 	interrupt: { view: null, at: null, pending: false },
 	busy: false,
@@ -208,9 +211,6 @@ export function terminalCommandWords(found: { command: TerminalCommand }): strin
 export const commandOpen = (c: WorkbenchCommand | null): boolean =>
 	c !== null && (c.state === "awaiting-approval" || c.state === "dispatching");
 
-export const ROUTED_INTERVENTION_GAP =
-	"Unavailable for joined attachments: the route cannot verify the exact run the page observed. Use the attached terminal.";
-
 /** An intervention still moving: waiting for the terminal, being sent, or sent and waiting for Pi. */
 export const interventionOpen = (i: WorkbenchIntervention): boolean =>
 	i.state === "awaiting-approval" || i.state === "dispatching" || i.state === "sent";
@@ -285,6 +285,7 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 				authority: null,
 				interruptTarget: null,
 				promptGeneration: null,
+				runPin: null,
 				...emptyTranscript,
 			};
 		case "reply":
@@ -324,6 +325,10 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				interruptTarget:
 					gone || status.run !== "active" || base.status?.run !== "active" ? null : base.interruptTarget,
 				promptGeneration: gone || status.run !== "idle" ? null : base.promptGeneration,
+				runPin:
+					gone || status.run !== "active" || status.codex?.activeTurnId !== base.status?.codex?.activeTurnId
+						? null
+						: base.runPin,
 				// A run that started after this page's interruption is a different run: the interruption's outcome is history and the strip
 				// goes back to naming the control for the run that is open now.
 				interrupt:
@@ -357,6 +362,10 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			return state.grant === null || state.status?.target !== reply.record.target || state.status.run !== "idle"
 				? state
 				: { ...state, promptGeneration: reply.record.idleGeneration };
+		case "run-target":
+			return state.grant === null || state.status?.target !== reply.record.target || state.status.run !== "active"
+				? state
+				: { ...state, runPin: endoWorkbenchRunPinV0(reply.record) };
 		case "interrupt":
 			return { ...state, interrupt: { view: reply.record, at, pending: false } };
 		case "host": {
@@ -438,7 +447,14 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			};
 		}
 		case "grant":
-			return { ...state, ...emptyTranscript, grant: reply.record.grant, promptGeneration: null, problem: null };
+			return {
+				...state,
+				...emptyTranscript,
+				grant: reply.record.grant,
+				promptGeneration: null,
+				runPin: null,
+				problem: null,
+			};
 		case "command":
 			return { ...state, command: reply.record, problem: null };
 		case "intervention": {
@@ -457,6 +473,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				...(unpaired ? emptyTranscript : {}),
 				grant: unpaired ? null : state.grant,
 				promptGeneration: unpaired ? null : state.promptGeneration,
+				runPin: unpaired || reply.code === "stale-run-target" ? null : state.runPin,
 				problem: reply.message,
 				unreachable:
 					(reply.status === 0 && reply.code === "") ||

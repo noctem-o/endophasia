@@ -2,7 +2,7 @@
 // nothing of it runs here. These checks cover every field the workbench renderers read. A body that does not match is refused whole,
 // and a failure becomes fixed text: no response body, grant or transcript text ever reaches a message.
 import type { ActivityDescriptor, PrivateActivity } from "../../../protocol/private-activity.ts";
-import type { EndoWorkbenchPromptTargetV0 } from "../../../protocol/workbench-http.ts";
+import type { EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 } from "../../../protocol/workbench-http.ts";
 import { type Check, count, eitherNull, list, obj, one, shape } from "./compare-wire.ts";
 
 import { isPrivateActivity, validActivityDescriptor } from "./private-activity-wire.ts";
@@ -585,7 +585,8 @@ export type WorkbenchRequest =
 	| { kind: "attempt"; attemptId: string }
 	| { kind: "command"; proposalId: string }
 	| { kind: "discard"; proposalId: string }
-	| { kind: "intervene"; operation: InterventionOperation; message: string | null; nonce: string }
+	| { kind: "run-target" }
+	| { kind: "intervene"; operation: InterventionOperation; message: string | null; nonce: string; runPin?: string }
 	/** Give up this page's session control. It can only reduce what the page may do; nothing here asks for more. */
 	| { kind: "relinquish" }
 	| { kind: "withdraw"; proposalId: string }
@@ -606,6 +607,7 @@ export type WorkbenchReply =
 	| { kind: "grant"; record: { grant: string; expiresAtMs: number } }
 	| { kind: "command"; record: WorkbenchCommand }
 	| { kind: "prompt-target"; record: EndoWorkbenchPromptTargetV0 }
+	| { kind: "run-target"; record: EndoWorkbenchRunTargetV0 }
 	| { kind: "intervention"; record: WorkbenchIntervention }
 	| { kind: "authority"; record: WorkbenchAuthority }
 	| { kind: "interrupt-target"; record: WorkbenchInterruptTarget }
@@ -798,6 +800,7 @@ const FIXED: Record<string, string> = {
 		"The broker's reply was lost after forwarding. Check this attachment before asking again.",
 	"stale-target": "The selected attachment or runner changed. Refresh and review the live target before asking again.",
 	"stale-prompt-target": "The original idle target is no longer current. This prompt was not sent.",
+	"stale-run-target": "The observed run is no longer current. This intervention was not sent.",
 	"exact-interrupt-required": "This route requires an exact native run for Stop. Nothing was interrupted.",
 	"pairing-refused":
 		"That pairing code was not accepted. Type `pair` in the terminal that started this server for a new one.",

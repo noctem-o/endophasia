@@ -491,7 +491,11 @@ export function reviewItems(
 			out.push({
 				id: `notice:${notice.id}`,
 				kind: "outcome",
-				action: unknown ? "Request outcome unknown" : "Request refused",
+				action: unknown
+					? "Request outcome unknown"
+					: failure.code === "stale-run-target"
+						? "Observed run changed"
+						: "Request refused",
 				target: where,
 				scope: failure.message,
 				consequence: unknown

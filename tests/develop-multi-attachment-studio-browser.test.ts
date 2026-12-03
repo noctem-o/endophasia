@@ -7,6 +7,7 @@ import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
+import { type EndoWorkbenchRunTargetV0, endoWorkbenchRunPinV0 } from "../protocol/workbench-http.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
@@ -338,6 +339,9 @@ suite("routed attachment Studio in Chromium", () => {
 		owned.push(() => late.resolve());
 		let dropReply = false;
 		let proposals = 0;
+		let interventions = 0;
+		let observedRunPin: string | null = null;
+		let staleRunRefusal: { hadObservedPin: boolean; status: number } | null = null;
 		const p = registry.register({
 			attachmentId: "pi.default",
 			displayLabel: "Fixture Pi",
@@ -345,9 +349,17 @@ suite("routed attachment Studio in Chromium", () => {
 			launchId: pi.broker.launchId,
 			broker: {
 				async handle(request) {
-					const isPrompt = request.method === "POST" && request.route.join("/") === "prompt/propose";
+					const path = request.route.join("/");
+					const isPrompt = request.method === "POST" && path === "prompt/propose";
 					if (isPrompt) proposals += 1;
+					const isIntervention = request.method === "POST" && path === "intervention/propose";
+					const hadObservedPin = observedRunPin !== null && request.runTarget === observedRunPin;
+					if (isIntervention) interventions += 1;
 					const reply = await pi.broker.handle(request);
+					if (path === "intervention/target" && reply.status === 200)
+						observedRunPin = endoWorkbenchRunPinV0(reply.body as EndoWorkbenchRunTargetV0);
+					if (isIntervention && (reply.body as { error?: string }).error === "stale-run-target")
+						staleRunRefusal = { hadObservedPin, status: reply.status };
 					if (isPrompt && dropReply) await late.promise;
 					return reply;
 				},
@@ -370,6 +382,18 @@ suite("routed attachment Studio in Chromium", () => {
 			readBudget: { duty: 1, burstMs: 1e6 },
 		});
 		const page = await openDevelop(server.baseUrl);
+		const renderErrors: string[] = [];
+		browser.onEvent((method, params) => {
+			if (method !== "Runtime.consoleAPICalled" || params.type !== "error" || !Array.isArray(params.args)) return;
+			for (const arg of params.args as { description?: string; value?: string }[]) {
+				const detail = arg.description ?? arg.value ?? "";
+				const code =
+					/Minified React error #\d+|Maximum update depth exceeded|Cannot read properties of (?:null|undefined) \(reading '[A-Za-z]+'\)|Invalid time value/.exec(
+						detail,
+					);
+				if (code !== null) renderErrors.push(code[0]);
+			}
+		});
 		await page.waitFor(`${exists(rail(p.selector))}?.dataset.state === 'idle' &&
 			${exists(rail(c.selector))}?.dataset.state === 'idle'`);
 		expect(await page.eval<boolean>(`!${exists(composer)} && !${exists("[data-testid=pair-code]")}`)).toBe(true);
@@ -403,6 +427,64 @@ suite("routed attachment Studio in Chromium", () => {
 		expect(pi.approved).toEqual([]);
 		expect(codex.approved).toEqual([]);
 
+		await page.click("[data-testid=follow]:checked");
+		await page.click("[data-testid=mode-steer]");
+		const staleText = "Synthetic steer must not cross into the successor run.";
+		await fill(page, composer, staleText);
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.waitFor(exists(`${workbenchRefresh}:enabled`));
+		const settled = pi.session.waitForSettled(5_000);
+		await pi.session.stop();
+		expect(await settled).toBe(true);
+		expect(await pi.session.prompt("Synthetic successor Pi run.")).toBe("started");
+		const rpcCount = (type: string) =>
+			readFileSync(piLog, "utf8")
+				.split("\n")
+				.filter((line) => line === type).length;
+		const codexMutations = () =>
+			(JSON.parse(readFileSync(codexLog, "utf8")) as { msg?: { method?: string } }[]).filter((entry) =>
+				["turn/start", "turn/steer", "turn/interrupt"].includes(entry.msg?.method ?? ""),
+			).length;
+		const piSteers = rpcCount("steer");
+		const codexBaseline = codexMutations();
+		await page.click("[data-testid=send]");
+		await page.waitFor(
+			`[...document.querySelectorAll(${JSON.stringify(refusal)})].some(
+				item => item.textContent.includes("Observed run changed") && item.textContent.includes("This intervention was not sent"))`,
+		);
+		expect(staleRunRefusal).toEqual({ hadObservedPin: true, status: 409 });
+		expect(interventions).toBe(1);
+		expect(rpcCount("steer")).toBe(piSteers);
+		expect(codexMutations()).toBe(codexBaseline);
+		expect(pi.session.runActive).toBe(true);
+		expect(await page.eval<string>(`${exists(composer)}.value`)).toBe(staleText);
+		await page.click("[data-testid=mode-queue]");
+		const beforeQueue = rpcCount("follow_up");
+		await sendPrompt(page, "Synthetic queue applies only to the current Pi run.");
+		await expect.poll(() => rpcCount("follow_up")).toBe(beforeQueue + 1);
+		expect(interventions).toBe(2);
+		expect(codexMutations()).toBe(codexBaseline);
+		await page.click("[data-testid=mode-prompt]");
+		await page.click("[data-testid=follow]:not(:checked)");
+
+		const sibling = await page.eval<{
+			state: string;
+			selectable: boolean;
+			live: boolean;
+			panelFailed: boolean;
+		}>(`(() => ({
+			state: ${exists(rail(c.selector))}?.dataset.state,
+			selectable: Boolean(${exists(`${controlTarget} option[value="${c.selector}"]:enabled`)}),
+			live: Boolean(${exists(`${rail(p.selector)}[data-viewed=true]`)}),
+			panelFailed: document.querySelector("main")?.textContent.includes("This panel could not be displayed."),
+		}))()`);
+		expect({ ...sibling, renderErrors }).toEqual({
+			state: "idle",
+			selectable: true,
+			live: true,
+			panelFailed: false,
+			renderErrors: [],
+		});
 		await control(page, c.selector);
 		expect(pi.broker.revokeSessionControl()).toBe(true);
 		await control(page, p.selector);
@@ -669,6 +751,12 @@ suite("Studio over independently joined CLI processes", () => {
 		await capture("01-two-active", 1);
 
 		await control(page, c);
+		await page.click("[data-testid=mode-queue]");
+		await fill(page, composer, "Synthetic queue must stay unavailable for Codex.");
+		expect(await page.text("[data-testid=composer-hint]")).toContain("no Pi-equivalent follow-up queue");
+		expect(await page.eval<boolean>("document.querySelector('[data-testid=send]').disabled")).toBe(true);
+		await fill(page, composer, "");
+		await page.click("[data-testid=mode-prompt]");
 		await page.waitFor(exists("[data-testid=stop]:enabled"));
 		const requested = await page.eval<string>(`${exists("[data-testid=stop]")}.dataset.turn`);
 		await page.eval(`(() => {
@@ -689,30 +777,10 @@ suite("Studio over independently joined CLI processes", () => {
 			wire.filter((event) => event.msg?.method === "turn/interrupt").map((event) => event.msg?.params?.turnId),
 		).toEqual([requested]);
 		await control(page, p);
-		for (const mode of ["steer", "queue"]) {
-			await page.click(`[data-testid=mode-${mode}]`);
-			await page.waitFor(exists("[data-testid=send]:disabled"));
-			expect(await page.text("[data-testid=composer-hint]")).toContain("cannot verify the exact run");
-		}
-		await page.click("[data-testid=mode-prompt]");
-		const fixtureProgress = await page.eval<number>(`(async () => {
-			const scope = new URL(${JSON.stringify(`./api/v0/attachments/${p}/workbench/`)}, document.baseURI);
-			const request = (path, options) => fetch(new URL(path, scope), { redirect: "error", ...options });
-			const retained = await request("pair/resume", {
-				method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-			});
-			if (!retained.ok || retained.status === 204) return retained.status;
-			const { grant } = await retained.json();
-			const status = await (await request("status", { headers: { "X-Endo-Grant": grant } })).json();
-			if (status.run !== "active") return 0;
-			return (await request("intervention/propose", {
-				method: "POST",
-				headers: { "Content-Type": "application/json", "X-Endo-Grant": grant, "X-Endo-Target": status.target },
-				body: JSON.stringify({ operation: "steer", message: "Synthetic Pi progress after Codex Stop.", nonce: crypto.randomUUID() }),
-			})).status;
-		})()`);
-		expect(fixtureProgress, "test-only scoped request releases the deterministic Pi progress barrier").toBe(202);
+		await page.click("[data-testid=mode-steer]");
+		await sendPrompt(page, "Synthetic Pi progress after Codex Stop.");
 		await page.waitFor(`${exists(".live-scroll")}.textContent.includes("Synthetic Pi progress after Codex Stop.")`);
+		await page.click("[data-testid=mode-prompt]");
 		await page.waitFor(exists(`${rail(p)}[data-state=idle]`));
 		await page.click("[data-testid=review-dock-head]");
 		await page.waitFor(exists(`[data-kind=receipt][data-source="${c}"]`));
@@ -743,7 +811,7 @@ suite("Studio over independently joined CLI processes", () => {
 		const beforeLive = discoveryCount();
 		await page.click(rail(p));
 		await page.waitFor(exists(`${rail(p)}[data-viewed=true]`));
-	await expect.poll(discoveryCount).toBeGreaterThan(beforeLive);
+		await expect.poll(discoveryCount).toBeGreaterThan(beforeLive);
 		await page.click("button[data-workspace=observe]");
 		await page.waitFor(`!${exists("[data-testid=develop]")}`);
 		await still();

@@ -7,7 +7,9 @@ import {
 } from "../../../protocol/live-attachments.ts";
 import {
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
 	type EndoWorkbenchPromptTargetV0,
+	type EndoWorkbenchRunTargetV0,
 } from "../../../protocol/workbench-http.ts";
 
 export type LiveRegistration = EndoLiveAttachmentV0;
@@ -36,6 +38,26 @@ export function readPromptTarget(value: unknown): EndoWorkbenchPromptTargetV0 | 
 		(value.idleGeneration === null ||
 			(typeof value.idleGeneration === "string" && /^[a-f0-9]{64}$/.test(value.idleGeneration)))
 		? { schemaVersion: value.schemaVersion, target: value.target, idleGeneration: value.idleGeneration }
+		: null;
+}
+
+export function readRunTarget(value: unknown): EndoWorkbenchRunTargetV0 | null {
+	return record(value) &&
+		Object.keys(value).length === 4 &&
+		value.schemaVersion === ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0 &&
+		typeof value.target === "string" &&
+		/^[a-f0-9]{64}$/.test(value.target) &&
+		((value.runId === null && value.idleGeneration === null) ||
+			(typeof value.runId === "string" &&
+				/^[a-f0-9]{64}$/.test(value.runId) &&
+				typeof value.idleGeneration === "string" &&
+				/^[a-f0-9]{64}$/.test(value.idleGeneration)))
+		? {
+				schemaVersion: value.schemaVersion,
+				target: value.target,
+				runId: value.runId,
+				idleGeneration: value.idleGeneration,
+			}
 		: null;
 }
 

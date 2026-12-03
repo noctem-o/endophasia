@@ -2,8 +2,7 @@
 // what each of them is doing, which one is being read, and which one the controls act on.
 //
 // It is a view switch and nothing else. Selecting an attachment changes what is read; it sends nothing, approves nothing and moves
-// no control. The live attachment keeps reading while a recording is shown, so an approval that arrives there is still counted
-// here — and nothing an operator decides in one attachment is ever applied to another.
+// no control. On the legacy path the live workbench keeps reading during playback; joined attachments keep only their last observation.
 import type { ReactElement } from "react";
 import type { Attachment } from "../model/supervisor.ts";
 

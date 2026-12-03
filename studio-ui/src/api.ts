@@ -12,7 +12,11 @@ import { isEndoCockpitPublicIdV0 } from "../../protocol/cockpit-fields.ts";
 import type { EndoLiveAttachmentSelectorV0 } from "../../protocol/live-attachments.ts";
 import type { EndoObserveRepresentationSceneV0 } from "../../protocol/observe-representation.ts";
 import type { EndoOmpSessionV0 } from "../../protocol/omp-observation.ts";
-import { ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0 } from "../../protocol/workbench-http.ts";
+import {
+	ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0,
+	ENDO_WORKBENCH_RUN_TARGET_HEADER_V0,
+	ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0,
+} from "../../protocol/workbench-http.ts";
 import {
 	type CoordinatorCoordinationReply,
 	type CoordinatorOperationsReply,
@@ -21,7 +25,7 @@ import {
 	readCoordinatorOperations,
 	readCoordinatorStatus,
 } from "./coordinator/read.ts";
-import { readAttachmentDirectory, readPromptTarget, workbenchPath } from "./model/attachment-routing.ts";
+import { readAttachmentDirectory, readPromptTarget, readRunTarget, workbenchPath } from "./model/attachment-routing.ts";
 import { type AttemptsReply, readAttempts } from "./model/attempts-wire.ts";
 import { type AttentionReply, readAttention } from "./model/attention-wire.ts";
 import type { CompareRequest } from "./model/compare.ts";
@@ -302,7 +306,7 @@ export async function fetchOmp(request: OmpRequest, cancel: AbortSignal): Promis
 }
 
 /**
- * The workbench routes: one fixed prefix, a closed list, GET or POST. The grant (held in the page's memory, never in a URL, a cookie or
+ * The workbench routes: fixed legacy and selector-scoped prefixes, a closed list, GET or POST. The grant (held in the page's memory, never in a URL, a cookie or
  * storage) goes in one header; a command is a JSON POST, which the browser sends with its own Origin. A request is built here from
  * validated pieces, never from a display value.
  */
@@ -324,6 +328,7 @@ export async function fetchWorkbench(
 	let route = "status";
 	let body: string | null = null;
 	let idleGeneration: string | undefined;
+	let runPin: string | undefined;
 	if (request.kind === "transcript") {
 		if (!Number.isSafeInteger(request.after) || request.after < 0) return bad("Invalid transcript position.");
 		route = `transcript${request.after === 0 ? "" : `?after=${request.after}`}`;
@@ -345,6 +350,9 @@ export async function fetchWorkbench(
 		body = JSON.stringify({ message: request.message, nonce: request.nonce });
 	} else if (request.kind === "prompt-target") {
 		route = "prompt/target";
+	} else if (request.kind === "run-target") {
+		if (selector === undefined) return bad("A run target belongs to one joined attachment.");
+		route = "intervention/target";
 	} else if (request.kind === "relinquish") {
 		route = "session-control/revoke";
 		body = "{}";
@@ -355,6 +363,12 @@ export async function fetchWorkbench(
 	} else if (request.kind === "intervene") {
 		const stop = request.operation === "stop";
 		if (stop !== (request.message === null)) return bad("Steer and queue need a message; stop carries none.");
+		if (selector !== undefined) {
+			if (stop) return workbenchFailure(409, { error: "exact-interrupt-required" }, null);
+			runPin = request.runPin;
+			if (runPin === undefined || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(runPin))
+				return workbenchFailure(409, { error: "stale-run-target" }, null);
+		}
 		route = "intervention/propose";
 		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
 		body = JSON.stringify(
@@ -401,6 +415,7 @@ export async function fetchWorkbench(
 				...(grant === null ? {} : { "X-Endo-Grant": grant }),
 				...(target == null ? {} : { "X-Endo-Target": target }),
 				...(idleGeneration === undefined ? {} : { [ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0]: idleGeneration }),
+				...(runPin === undefined ? {} : { [ENDO_WORKBENCH_RUN_TARGET_HEADER_V0]: runPin }),
 				...(body === null ? {} : { "Content-Type": "application/json" }),
 			},
 			...(body === null ? {} : { body }),
@@ -442,6 +457,9 @@ export async function fetchWorkbench(
 		} else if (request.kind === "prompt-target") {
 			const record = readPromptTarget(json);
 			if (record !== null) return { kind: "prompt-target", record };
+		} else if (request.kind === "run-target") {
+			const record = readRunTarget(json);
+			if (record !== null) return { kind: "run-target", record };
 		} else if (request.kind === "interrupt" || request.kind === "interrupt-view") {
 			const record = readWorkbenchInterrupt(json);
 			if (record !== null) return { kind: "interrupt", record };

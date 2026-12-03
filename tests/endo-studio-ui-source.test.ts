@@ -164,12 +164,16 @@ describe("the frontend's source", () => {
 		expect(operationsProtocol).not.toMatch(
 			/\b(import\(|require\(|fetch\(|process\.\w|Date\.now\(|Math\.random\()|from "node:/,
 		);
-		for (const [file, typeImport] of [
-			["live-attachments.ts", "./workbench-http.ts"],
-			["workbench-http.ts", "./workbench.ts"],
-		]) {
+		for (const [file, directImport] of [
+			["live-attachments.ts", { typeOnly: false, specifier: "./workbench-http.ts" }],
+			["workbench-http.ts", { typeOnly: true, specifier: "./workbench.ts" }],
+		] as const) {
 			const protocol = code(readFileSync(new URL(`../protocol/${file}`, import.meta.url), "utf8"));
-			expect(specifiers(protocol), file).toEqual([{ typeOnly: true, specifier: typeImport }]);
+			expect(specifiers(protocol), file).toEqual([directImport]);
+			if (file === "live-attachments.ts")
+				expect(protocol).toContain(
+					'import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, type EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";',
+				);
 			expect(protocol, file).not.toMatch(
 				/\b(?:import\s*\(|require\s*\(|fetch\b|process\b|Date\.now\b|Math\.random\b|setTimeout\b|setInterval\b|requestAnimationFrame\b|window\b|document\b|crypto\b)|from "node:/,
 			);
@@ -188,10 +192,11 @@ describe("the frontend's source", () => {
 		);
 		expect(liveImports).toEqual([
 			"api.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
-			"api.ts: ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0 from ../../protocol/workbench-http.ts",
+			"api.ts: ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0 from ../../protocol/workbench-http.ts",
 			"model/attachment-routing.ts: ENDO_LIVE_ATTACHMENT_OPERATIONS_V0, ENDO_LIVE_ATTACHMENT_SELECTOR_V0, ENDO_LIVE_ATTACHMENTS_SCHEMA_V0, type EndoLiveAttachmentSelectorV0, type EndoLiveAttachmentV0 from ../../../protocol/live-attachments.ts",
-			"model/attachment-routing.ts: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, type EndoWorkbenchPromptTargetV0 from ../../../protocol/workbench-http.ts",
-			"model/workbench-wire.ts: type EndoWorkbenchPromptTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/attachment-routing.ts: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0, type EndoWorkbenchPromptTargetV0, type EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/workbench-wire.ts: type EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/workbench.ts: endoWorkbenchRunPinV0 from ../../../protocol/workbench-http.ts",
 			"use-workbench.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
 		]);
 		expect(liveSpecifiers).toHaveLength(liveImports.length);
@@ -367,6 +372,9 @@ describe("the frontend's source", () => {
 				.map(([name]) => name),
 		).toEqual(["api.ts", "model/attachment-routing.ts"]);
 		expect(api.match(/\bworkbenchPath\b/g)).toHaveLength(2);
+		expect(api).toContain(
+			'import { readAttachmentDirectory, readPromptTarget, readRunTarget, workbenchPath } from "./model/attachment-routing.ts";',
+		);
 		// The authority is a READ, so the page displays what the broker says instead of deciding from `status`; the interruption is one
 		// operator act against a named run, whose body names no message, mode, scope or lifetime, and which only ever reduces activity.
 		expect(api.match(/credentials: "same-origin"/g)).toHaveLength(1);
@@ -388,6 +396,7 @@ describe("the frontend's source", () => {
 			'route = "pair/resume";',
 			'route = "prompt/propose";',
 			'route = "prompt/target";',
+			'route = "intervention/target";',
 			'route = "session-control/revoke";',
 			'route = "attempt/propose";',
 			'route = "intervention/propose";',
@@ -409,6 +418,23 @@ describe("the frontend's source", () => {
 		expect(workbench).toMatch(
 			/if \(!\/\^endo\\\.evidence\\\.workbench-prompt-\[0-9a-f\]\{32\}\$\/\.test\(request\.proposalId\)\)\s*return bad\("[^"]+"\);\s*if \(request\.kind === "command"\) route = `prompt\//,
 		);
+		expect(workbench).toMatch(
+			/if \(selector === undefined\) return bad\("[^"]+"\);\s*route = "intervention\/target";/,
+		);
+		expect(workbench).toMatch(
+			/if \(selector !== undefined\) \{\s*if \(stop\) return workbenchFailure\(409, \{ error: "exact-interrupt-required" \}, null\);\s*runPin = request\.runPin;\s*if \(runPin === undefined \|\| !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0\.test\(runPin\)\)\s*return workbenchFailure\(409, \{ error: "stale-run-target" \}, null\);\s*\}\s*route = "intervention\/propose";/,
+		);
+		expect(
+			workbench
+				.split("\n")
+				.filter((line) => /\brunPin\b/.test(line))
+				.map((line) => line.trim()),
+		).toEqual([
+			"let runPin: string | undefined;",
+			"runPin = request.runPin;",
+			"if (runPin === undefined || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(runPin))",
+			"...(runPin === undefined ? {} : { [ENDO_WORKBENCH_RUN_TARGET_HEADER_V0]: runPin }),",
+		]);
 		const directory = api.slice(
 			api.indexOf("export async function fetchAttachmentDirectory"),
 			api.indexOf("export async function fetchProject"),
@@ -537,7 +563,7 @@ describe("the frontend's source", () => {
 		expect(sources["App.tsx"]).toContain('const liveDevelop = workspace === "develop" && routedView === "live";');
 		expect(sources["App.tsx"]).toContain("const directory = useAttachmentDirectory(liveDevelop);");
 		expect(sources["App.tsx"]).toMatch(
-			/<WorkbenchSlot\s+key=\{entry\.selector\}\s+entry=\{entry\}\s+active=\{liveDevelop\}/,
+			/<WorkbenchSlot\s+key=\{entry\.selector\}\s+selector=\{entry\.selector\}\s+active=\{liveDevelop && entry\.broker === "available"\}/,
 		);
 		expect(sources["App.tsx"]).toContain("onRoutedView={setRoutedView}");
 		expect(sources["develop/DevelopWorkspace.tsx"]).toContain(
@@ -546,9 +572,7 @@ describe("the frontend's source", () => {
 		expect(sources["develop/DevelopWorkspace.tsx"]).toMatch(
 			/onRecorded=\{\(\) => \{\s*omp\.choose\(null\);\s*setSessionView\("recorded"\);/,
 		);
-		expect(sources["supervisor/WorkbenchSlots.tsx"]).toContain(
-			'useWorkbench(active && entry.broker === "available", false, entry.selector)',
-		);
+		expect(sources["supervisor/WorkbenchSlots.tsx"]).toContain("useWorkbench(active, false, selector)");
 		for (const [name, text] of Object.entries(sources)) {
 			if (!["api.ts", "use-attachment-directory.ts"].includes(name))
 				expect(text, name).not.toMatch(/\bfetchAttachmentDirectory\b/);

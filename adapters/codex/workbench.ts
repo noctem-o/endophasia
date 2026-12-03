@@ -460,17 +460,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					approved: true,
 					mechanism: "session-authority",
 					authorityId: covered.authorityId,
-					...(ctx!.interrupt
-						? {
-								permitsDispatch: () => {
-									const allowed =
-										this.#granted(grant) &&
-										this.#authority.permitsAuthorizedDispatch(grant, covered.authorityId);
-									if (!allowed) ctx!.record.grantLost = true;
-									return allowed;
-								},
-							}
-						: {}),
+					permitsDispatch: () => {
+						const allowed =
+							this.#granted(grant) && this.#authority.permitsAuthorizedDispatch(grant, covered.authorityId);
+						if (!allowed) ctx!.record.grantLost = true;
+						return allowed;
+					},
 				};
 			}
 			if (ctx?.interrupt === true) {
@@ -536,6 +531,16 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				ctx.record.view.approved = true;
 				ctx.record.view.authorizedBy = "terminal";
 				ctx.record.view.state = "dispatching";
+				const grant = ctx.record.grant;
+				if (grant !== null)
+					return {
+						...decision,
+						permitsDispatch: () => {
+							const allowed = this.#granted(grant);
+							if (!allowed) ctx.record.grantLost = true;
+							return allowed;
+						},
+					};
 			}
 			return decision;
 		};
@@ -676,6 +681,16 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	revokePairing(): void {
 		this.#pairing.revoke();
 		this.#abortPageRequests("grant-revoked");
+	}
+
+	revokeStudioJoin(): void {
+		this.revokeSessionControl();
+		this.revokePairing();
+		this.#pairing.clear();
+		this.#retention = null;
+		this.#pairedTarget = null;
+		this.#codeTarget = null;
+		this.transcript.clear();
 	}
 
 	/** End the live session view: immediately drop all private transcript text, revoke grants, and abort pending requests. */

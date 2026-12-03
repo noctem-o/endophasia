@@ -598,6 +598,19 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		return this.#authority.revoke("revoked-on-terminal");
 	}
 
+	revokeStudioJoin(): void {
+		this.revokeSessionControl();
+		this.#pairing.clear();
+		this.#retention = null;
+		this.#codeTarget = null;
+		this.#pairedTarget = null;
+		this.#interventionReceipts.clear();
+		this.#interrupts.clear();
+		if (this.#command?.grant != null) this.#command.abort.abort();
+		this.#interventions?.beginClose();
+		this.transcript.clear();
+	}
+
 	get #exactInterrupt(): boolean {
 		return this.#o.interventions?.exactWorkbenchInterrupt === true;
 	}

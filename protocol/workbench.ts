@@ -78,11 +78,11 @@ export const ENDO_WORKBENCH_SCHEMA_V0 = "endo.workbench.v0";
 export const ENDO_WORKBENCH_AUTHORITY_SCHEMA_V0 = "endo.workbench-authority.v0";
 
 /** The workbench terminal's own commands that take no argument (DEVELOP-UX-002 adds `control` and `revoke`). */
-export const ENDO_WORKBENCH_BARE_COMMANDS_V0 = ["pair", "control", "revoke"] as const;
+export const ENDO_WORKBENCH_BARE_COMMANDS_V0 = ["pair", "control", "revoke", "unjoin"] as const;
 export type EndoWorkbenchTerminalCommandV0 = (typeof ENDO_WORKBENCH_BARE_COMMANDS_V0)[number] | "attempt";
 
 /**
- * The workbench terminal's own command, when a message's whole text is one: `pair`, `control`, `revoke`, or `attempt` alone or with an
+ * The workbench terminal's own command, when a message's whole text is one: `pair`, `control`, `revoke`, `unjoin`, or `attempt` alone or with an
  * attempt id. A message
  * like that typed into the page's composer reaches the agent as chat, not as the command: it sends no attempt's brief and records no
  * authorisation (REVIEW-PILOT-001, run 1). The page refuses to ask for it, and the terminal warns when asked to approve one anyway. Plain

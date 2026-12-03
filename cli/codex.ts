@@ -24,6 +24,7 @@ import { CodexDevelopAdapterV0, type CodexNativeApprovalHandlerV0 } from "../ada
 import { validateCodexSandboxModeV0 } from "../adapters/codex/isolated-home.ts";
 import { CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0 } from "../adapters/codex/native-approvals.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
+import type { EndoJoinedAttachmentV0 } from "../cockpit-http/live-attachment-ipc.ts";
 import { ENDO_PROJECT_ID_PATTERN_V0 } from "../protocol/develop-tasks.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import {
@@ -51,6 +52,7 @@ const VALUE_FLAGS = new Set([
 	"--protection",
 	"--authority-lifetime",
 	"--authority-max-sends",
+	"--join",
 ]);
 const BOOL_FLAGS = new Set(["--ephemeral", "--workbench"]);
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
@@ -102,6 +104,8 @@ function parseFlags(args: readonly string[]): { flags: Map<string, string>; bool
 		if (VALUE_FLAGS.has(token)) {
 			const val = args[i + 1];
 			if (val === undefined) throw new TypeError(`flag ${token} requires a value`);
+			if (token === "--join" && (val === "" || val.startsWith("--") || flags.has(token)))
+				throw new TypeError("--join needs one directory");
 			flags.set(token, val);
 			i += 1;
 			continue;
@@ -115,6 +119,7 @@ function parseFlags(args: readonly string[]): { flags: Map<string, string>; bool
 export async function codexCheckCommand(argv: readonly string[]): Promise<void> {
 	const taken = takeEndoRootV0(argv, 0, VALUE_FLAGS);
 	const { flags, booleans } = parseFlags(taken.rest);
+	if (flags.has("--join")) throw new TypeError("--join requires a Codex workbench session");
 	if (booleans.has("--workbench") || flags.has("--project") || flags.has("--confirm") || flags.has("--mode")) {
 		throw new TypeError("--workbench, --project, --confirm and --mode belong to `endo codex session --workbench`");
 	}
@@ -161,6 +166,8 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const taken = takeEndoRootV0(argv, 0, VALUE_FLAGS);
 	const { flags, booleans } = parseFlags(taken.rest);
 	const workbench = booleans.has("--workbench");
+	const joinDirectory = flags.get("--join");
+	if (joinDirectory !== undefined && !workbench) throw new TypeError("--join requires --workbench");
 	const projectId = flags.get("--project");
 	const confirmFlag = flags.get("--confirm");
 	const modeFlag = flags.get("--mode");
@@ -214,6 +221,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 		throw new TypeError(ENDO_CODEX_SESSION_USAGE_V0);
 	}
 	requireWorkbenchTerminalV0();
+	if (joinDirectory !== undefined) (await import("./studio-join.ts")).checkEndoWorkbenchJoinV0(joinDirectory);
 	const projectScope = realpathSync(resolve(cwdRaw));
 	const attachmentId = flags.get("--attachment") ?? "codex.default";
 	const executable = flags.get("--executable");
@@ -237,6 +245,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 		return runCodexWorkbenchSession({
 			...args,
 			...(projectId === undefined ? {} : { projectId }),
+			...(joinDirectory === undefined ? {} : { joinDirectory }),
 			confirm: (confirmFlag as "phrase" | "short" | undefined) ?? "phrase",
 			mode: interactionMode as "everyday" | "strict",
 			profile: protectionProfile as "none" | "workspace" | "restricted",
@@ -465,6 +474,7 @@ interface CodexSessionLaunchArgsV0 {
 
 export interface CodexWorkbenchLaunchArgsV0 extends CodexSessionLaunchArgsV0 {
 	readonly projectId?: string;
+	readonly joinDirectory?: string;
 	readonly confirm: "phrase" | "short";
 	/** The interaction mode and protection profile the command line chose (never inferred here). */
 	readonly mode: "everyday" | "strict";
@@ -491,8 +501,8 @@ async function withCodexWriter(
  */
 export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0): Promise<void> {
 	const { endoStudioUiDirectoryV0 } = await import("./studio.ts");
-	const uiDirectory = endoStudioUiDirectoryV0();
-	if (uiDirectory === null) {
+	const uiDirectory = args.joinDirectory === undefined ? endoStudioUiDirectoryV0() : null;
+	if (args.joinDirectory === undefined && uiDirectory === null) {
 		throw new Error(
 			"the Studio page has not been built for this installation (run `npm run build:studio-ui` in a checkout)",
 		);
@@ -502,7 +512,7 @@ export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0)
 
 async function runCodexWorkbenchWithWriter(
 	args: CodexWorkbenchLaunchArgsV0,
-	uiDirectory: string,
+	uiDirectory: string | null,
 	writer: EndoEventStoreWriterV0,
 ): Promise<void> {
 	const write = (text: string) => process.stderr.write(text);
@@ -570,6 +580,8 @@ async function runCodexWorkbenchWithWriter(
 	let adapter: CodexDevelopAdapterV0 | null = null;
 	let broker: InstanceType<typeof CodexWorkbenchBrokerV0> | null = null;
 	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>> | null = null;
+	let joined: EndoJoinedAttachmentV0 | undefined;
+	let joinActive = false;
 	let stopSub: (() => void) | null = null;
 	const revokeControl = () => {
 		if (broker === null) return;
@@ -626,6 +638,10 @@ async function runCodexWorkbenchWithWriter(
 						).trim();
 						if (answer === "revoke") {
 							revokeControl();
+							return { kind: "preempted" as const };
+						}
+						if (answer === "unjoin" && joinActive) {
+							await joined?.close();
 							return { kind: "preempted" as const };
 						}
 						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
@@ -729,6 +745,10 @@ async function runCodexWorkbenchWithWriter(
 								revokeControl();
 								return { approved: false, reason: "not-authorized" };
 							}
+							if (answer === "unjoin" && joinActive) {
+								await joined?.close();
+								return { approved: false, reason: "not-authorized" };
+							}
 							if (answer === ctx.prompt.requiredPhrase) {
 								return { approved: true, mechanism: "terminal-phrase" };
 							}
@@ -757,24 +777,53 @@ async function runCodexWorkbenchWithWriter(
 			if (obs.body.kind === "lifecycle" && obs.body.event === "connection-lost") {
 				const detail = obs.body.detail ? sanitizeTerminalField(obs.body.detail, 256) : "connection lost";
 				write(`\nworkbench: Codex connection lost (${detail}). Private transcript cleared.\n`);
+				void joined?.close("unavailable");
 			}
 		});
 
 		const opened = await adapter.open(writer);
-		launched = await launchEndoCockpitV0({
-			root: args.root,
-			uiDirectory,
-			workbench: broker,
-			start: "develop",
-			onKey: (key) => {
-				if (key.created) write(`workbench: created the cockpit's own digest key ${key.path}\n`);
-			},
-			onError: () => write("workbench: an internal error occurred (the request was refused)\n"),
-		});
-		const aliases = cockpitAliasesV0(loadOrCreateEndoDigestKeyV0(launched.key.path));
-		aliasOf = (id) => aliases.id(id);
+		if (args.joinDirectory !== undefined) {
+			const { joinEndoWorkbenchStudioV0 } = await import("./studio-join.ts");
+			joined = await joinEndoWorkbenchStudioV0({
+				directory: args.joinDirectory,
+				identity: {
+					attachmentId: args.attachmentId,
+					launchId: broker.launchId,
+					harness: "codex",
+					model: opened.effectivePolicy.model,
+					root: args.root,
+				},
+				broker,
+				onAlias: (alias) => {
+					aliasOf = alias;
+				},
+				onDetach: () => {
+					joinActive = false;
+					broker?.revokeStudioJoin();
+					write("workbench: detached from Studio; browser pairing ended. No automatic rejoin.\n");
+				},
+			});
+			joinActive = true;
+		} else {
+			launched = await launchEndoCockpitV0({
+				root: args.root,
+				uiDirectory: uiDirectory!,
+				workbench: broker,
+				start: "develop",
+				onKey: (key) => {
+					if (key.created) write(`workbench: created the cockpit's own digest key ${key.path}\n`);
+				},
+				onError: () => write("workbench: an internal error occurred (the request was refused)\n"),
+			});
+			const aliases = cockpitAliasesV0(loadOrCreateEndoDigestKeyV0(launched.key.path));
+			aliasOf = (id) => aliases.id(id);
+		}
 
 		const showCode = (control = false): void => {
+			if (args.joinDirectory !== undefined && !joinActive) {
+				write("workbench: not joined; relaunch with --join to pair again\n");
+				return;
+			}
 			const issued = broker!.issuePairingCode({ control });
 			if (issued.authority !== null)
 				write(
@@ -798,12 +847,16 @@ async function runCodexWorkbenchWithWriter(
 				`sandbox=${JSON.stringify(opened.effectivePolicy.sandbox)}, approvalPolicy=${JSON.stringify(opened.effectivePolicy.approvalPolicy)}, ` +
 				`reviewer=${String(opened.effectivePolicy.approvalsReviewer)})\n`,
 		);
-		write(
-			"workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
-				"It lets a page READ and ask; you, here, approve every send unless this terminal has granted that page session authority, " +
-				"and always approve every native Codex request.\n",
-		);
-		write(`workbench: ${launched.server.baseUrl}/\n`);
+		if (launched !== null) {
+			write(
+				"workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
+					"It lets a page READ and ask; you, here, approve every send unless this terminal has granted that page session authority, " +
+					"and always approve every native Codex request.\n",
+			);
+			write(`workbench: ${launched.server.baseUrl}/\n`);
+		} else {
+			write(`workbench: joined Studio as ${args.attachmentId}; type unjoin to detach\n`);
+		}
 		if (args.confirm === "short") {
 			write(
 				"workbench: --confirm short: prompts and stops may be approved by their 4-character code here (native Codex approvals still require ALLOW ONCE).\n",
@@ -854,6 +907,10 @@ async function runCodexWorkbenchWithWriter(
 				revokeControl();
 				continue;
 			}
+			if (line === "unjoin" && joinActive) {
+				await joined?.close();
+				continue;
+			}
 			if (line === "status") {
 				write(`${JSON.stringify(broker.controller.status(), null, 2)}\n`);
 				continue;
@@ -886,6 +943,7 @@ async function runCodexWorkbenchWithWriter(
 		stopSub?.();
 		broker?.beginClose();
 		if (!rlClosed) rl.close();
+		await joined?.close();
 		await launched?.server.close().catch(() => {});
 		await broker?.dispose();
 		if (adapter !== null) {

@@ -246,8 +246,22 @@ suite("the head of the work", () => {
 		);
 		await page.waitFor("window.scrollY >= document.documentElement.scrollHeight - innerHeight - 1");
 		await page.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
-		const strip = await box(page, "[data-testid=run-strip]");
-		expect(strip?.top).toBe(0);
+		const witness = await page.eval<{ stripTop: number | null }>(`(() => {
+			const strip = document.querySelector("[data-testid=run-strip]")?.getBoundingClientRect();
+			const root = document.documentElement;
+			return {
+				scene: "Instrument, legacy live workbench, after scroll-to-bottom",
+				viewportWidth: innerWidth,
+				viewportHeight: innerHeight,
+				dpr: devicePixelRatio,
+				stripTop: strip?.top ?? null,
+				documentOverflow: Math.max(0, root.scrollWidth - innerWidth),
+				stripOverflow: strip === undefined ? null : Math.max(0, -strip.left, strip.right - innerWidth),
+				scrollY,
+				maxScrollY: Math.max(0, root.scrollHeight - innerHeight),
+			};
+		})()`);
+		expect(witness.stripTop, `Phone run-strip geometry (CSS px): ${JSON.stringify(witness)}`).toBe(0);
 		expect(await page.eval<boolean>("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
 	});
 });

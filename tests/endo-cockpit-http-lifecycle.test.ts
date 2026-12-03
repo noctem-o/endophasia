@@ -205,6 +205,7 @@ describe("source boundary", () => {
 				"../runtime/contracts/keyed-digest.ts",
 				"../storage/digest-key.ts",
 				"./server.ts",
+				"./studio-ui-source.ts",
 				"./studio-ui.ts",
 				"node:fs",
 				"node:path",

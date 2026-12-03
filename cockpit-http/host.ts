@@ -24,6 +24,7 @@ import type { EndoDigestKeyV0 } from "../runtime/contracts/keyed-digest.ts";
 import { endoDigestKeyPathV0, loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
 import { type EndoCockpitServerV0, startEndoCockpitServerV0 } from "./server.ts";
 import { loadEndoStudioUiFilesV0 } from "./studio-ui.ts";
+import { endoCheckoutStudioUiStampV0 } from "./studio-ui-source.ts";
 
 /** The dedicated cockpit key file: beside the installation key, so it follows the same location rules. */
 export function defaultEndoCockpitKeyFileV0(): string {
@@ -177,7 +178,7 @@ const exists = (path: string): boolean => {
  * failure of the last step, which the server guarantees leaves none either, leaves at most the key file).
  */
 export async function launchEndoCockpitV0(options: EndoCockpitLaunchOptionsV0): Promise<EndoCockpitLaunchedV0> {
-	const ui = loadEndoStudioUiFilesV0(options.uiDirectory);
+	const ui = loadEndoStudioUiFilesV0(options.uiDirectory, endoCheckoutStudioUiStampV0(options.uiDirectory));
 	const keyFile = resolve(options.keyFile ?? defaultEndoCockpitKeyFileV0());
 	// Where each lies. A place that cannot be established (a link that loops) is refused: the checks below are what keep Studio from
 	// writing the store it reads or using the installation key, and they are not skipped for a path they cannot judge.

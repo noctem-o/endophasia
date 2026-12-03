@@ -78,6 +78,7 @@ import {
 } from "../../protocol/workbench.ts";
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
 	readEndoWorkbenchInterruptRequestV0,
@@ -146,6 +147,7 @@ export interface WorkbenchSessionV0 {
 	readonly live: boolean;
 	/** A run is open, by the live lifecycle. */
 	readonly runActive: boolean;
+	readonly promptIdleEpoch?: string | null;
 	prompt(message: string, target?: PiControlTargetV0): Promise<string>;
 	recordWorkbench(
 		kind: EndoWorkbenchKindV0,
@@ -332,6 +334,7 @@ interface Proposal {
 	runner: EndoRunnerAuthorityV0;
 	/** The page grant it was requested under, or null when the operator requested it on the attached terminal itself. */
 	grant: string | null;
+	idleEpoch: string | null;
 	/** The work attempt whose brief this is, as checked when it was requested; null for a typed prompt. */
 	attempt: DevelopAttemptCandidateV0 | null;
 	/** Why the attempt could not be bound at the moment of sending, when it could not. For the terminal's own account. */
@@ -642,6 +645,12 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			.digest("hex");
 	}
 
+	#promptTarget(epoch: string | null): string | null {
+		return epoch === null
+			? null
+			: sha256(JSON.stringify([ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, this.#target(), epoch]));
+	}
+
 	/**
 	 * `paired`: the request carried the grant. Status needs no grant, so what it says of the prompt in flight is only its state: which work
 	 * attempt and task it carries is told to the paired page alone (as the attempts themselves are, behind the grant).
@@ -895,8 +904,18 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				? reply(200, this.#status(true, request.grant))
 				: refuse(409, "no-session-control");
 		}
+		if (a === "prompt" && b === "target" && more.length === 0 && request.method === "GET" && request.query === "")
+			return reply(200, {
+				schemaVersion: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+				target: this.#target(),
+				idleGeneration: this.#promptTarget(this.#o.session.promptIdleEpoch ?? null),
+			});
 		if (a === "prompt" && b === "propose" && more.length === 0 && request.method === "POST" && request.query === "")
-			return this.#propose(request.grant as string, isRecord(request.body) ? request.body : null);
+			return this.#propose(
+				request.grant as string,
+				isRecord(request.body) ? request.body : null,
+				request.promptTarget,
+			);
 		if (a === "attempt" && b === "propose" && more.length === 0 && request.method === "POST" && request.query === "")
 			return this.#proposeAttempt(request.grant as string, isRecord(request.body) ? request.body : null);
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "")
@@ -1014,7 +1033,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		});
 	}
 
-	#propose(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	#propose(grant: string, body: Record<string, unknown> | null, expected?: string): { status: number; body: unknown } {
 		const members = body === null ? "" : Object.keys(body).sort().join();
 		if (body === null || (members !== "message" && members !== "message,nonce") || typeof body.message !== "string")
 			return refuse(400, "bad-request");
@@ -1035,8 +1054,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		)
 			return refuse(400, "bad-request");
 		const offer = this.#promptOffer();
+		const epoch = expected === undefined ? null : (this.#o.session.promptIdleEpoch ?? null);
+		if (expected !== undefined && this.#promptTarget(epoch) !== expected) return refuse(409, "stale-prompt-target");
 		if (!offer.offered) return refuse(409, "not-offered");
-		const opened = this.#open(grant, message, null, nonce as string | null);
+		const opened = this.#open(grant, message, null, nonce as string | null, epoch);
 		return opened === null ? refuse(503, "not-recording") : reply(202, opened.view);
 	}
 
@@ -1104,6 +1125,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		message: string,
 		attempt: DevelopAttemptCandidateV0 | null,
 		nonce: string | null = null,
+		idleEpoch: string | null = null,
 	): Proposal | null {
 		const session = this.#o.session;
 		const runner = this.#runner();
@@ -1164,6 +1186,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			attachment: this.#o.attachment,
 			runner,
 			grant,
+			idleEpoch,
 			attempt,
 			attemptRefusal: null,
 			attemptBound: false,
@@ -1311,13 +1334,20 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		// The gate is checked again at the moment of sending: what was true when it was proposed may not be.
 		const approvedAtMs = this.#now();
 		if (approvedAtMs >= p.view.expiresAtMs) return settle("authorization-expired", authorized.id);
-		const gate = (): "session-ended" | "runner-changed" | "not-authorized" | "run-active" | null => {
+		const gate = ():
+			| "session-ended"
+			| "runner-changed"
+			| "not-authorized"
+			| "run-active"
+			| "stale-prompt-target"
+			| null => {
 			// Withdrawn (by the page before approval, or by closing): never sent, whatever else holds.
 			if (p.abort.signal.aborted) return "not-authorized";
 			const lost = runnerRefusal();
 			if (lost !== null) return lost;
 			// A page's request needs its grant still held; a request the operator made on the terminal needs none.
 			if (p.grant !== null && !this.#granted(p.grant)) return "not-authorized";
+			if (p.idleEpoch !== null && p.idleEpoch !== session.promptIdleEpoch) return "stale-prompt-target";
 			if (session.runActive) return "run-active";
 			return null;
 		};
@@ -1459,7 +1489,11 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (this.#afterRun?.binding.proposalId === p.view.proposalId && !this.#afterRun.started) this.#afterRun = null;
 		};
 		try {
-			const disposition = await session.prompt(text, { runner: p.runner, runStartId: null });
+			const disposition = await session.prompt(text, {
+				runner: p.runner,
+				runStartId: null,
+				...(p.idleEpoch === null ? {} : { idleEpoch: p.idleEpoch }),
+			});
 			if (!(ENDO_WORKBENCH_DISPOSITIONS_V0 as readonly string[]).includes(disposition)) {
 				// Pi answered, in a form this version does not know: not an acceptance, and not a refusal either.
 				p.view = { ...p.view, state: "unknown" };
@@ -1481,7 +1515,14 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// already written: the work may have started, so the outcome is unknown, never "not sent".
 			if (error instanceof PiControlTargetChangedErrorV0) {
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
-				settle(error.reason === "run-changed" ? "run-active" : error.reason, dispatched.id);
+				settle(
+					error.reason === "run-changed"
+						? p.idleEpoch === null
+							? "run-active"
+							: "stale-prompt-target"
+						: error.reason,
+					dispatched.id,
+				);
 			} else if (error instanceof PiRpcRefusalV0) {
 				// Pi refused it: no run follows this send.
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;

@@ -120,6 +120,7 @@ export const ENDO_WORKBENCH_REFUSAL_REASONS_V0 = [
 	"session-ended",
 	"runner-changed",
 	"run-active",
+	"stale-prompt-target",
 	"capability-unavailable",
 	"duplicate",
 	"runtime-refused",

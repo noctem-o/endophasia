@@ -21,6 +21,7 @@ import {
 } from "../../protocol/workbench.ts";
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
@@ -282,6 +283,8 @@ function mapPromptRefusalCode(code: string | undefined): string {
 			return "session-ended";
 		case "run-active":
 			return "run-active";
+		case "target-turn-mismatch":
+			return "stale-prompt-target";
 		case "capability-unavailable":
 		case "unsupported-operation":
 		case "stale-evidence":
@@ -770,6 +773,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (holder === null || !this.#granted(holder)) return refuse(401, "grant-required");
 		const grant = holder;
 
+		if (a === "prompt" && b === "target" && more.length === 0 && request.method === "GET" && request.query === "")
+			return reply(200, {
+				schemaVersion: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+				target: this.#target(),
+				idleGeneration: this.#promptTarget(this.#adapter.promptIdleEpoch),
+			});
+
 		if (a === "transcript" && b === undefined && request.method === "GET") {
 			const match = /^after=(0|[1-9][0-9]{0,15})$/.exec(request.query);
 			if (request.query !== "" && match === null) return refuse(400, "bad-request");
@@ -818,7 +828,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} catch {}
 				return reply(400, { error: "terminal-command", command: terminal.command });
 			}
-			return a === "prompt" ? this.#proposePrompt(grant, body) : this.#proposeIntervention(grant, body);
+			return a === "prompt"
+				? this.#proposePrompt(grant, body, request.promptTarget)
+				: this.#proposeIntervention(grant, body);
 		}
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "") {
 			return this.#discardPrompt(isRecord(request.body) ? request.body : null);
@@ -866,7 +878,11 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	// Prompt proposal & lifecycle
 	// -------------------------------------------------------------------------------------------------------------
 
-	#proposePrompt(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	#proposePrompt(
+		grant: string,
+		body: Record<string, unknown> | null,
+		expected?: string,
+	): { status: number; body: unknown } {
 		const members = body === null ? "" : Object.keys(body).sort().join();
 		if (body === null || (members !== "message" && members !== "message,nonce") || typeof body.message !== "string") {
 			return refuse(400, "bad-request");
@@ -888,6 +904,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return refuse(400, "bad-request");
 		}
 		const offer = this.#promptOffer();
+		const epoch = expected === undefined ? null : this.#adapter.promptIdleEpoch;
+		if (expected !== undefined && this.#promptTarget(epoch) !== expected) return refuse(409, "stale-prompt-target");
 		if (!offer.offered) return refuse(409, "not-offered");
 
 		const status = this.controller.status();
@@ -937,7 +955,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		};
 
 		void this.controller
-			.requestPrompt(message, record.abort.signal, ctxEntry)
+			.requestPrompt(message, record.abort.signal, ctxEntry, epoch ?? undefined)
 			.then((outcome) => {
 				if (outcome.status === "accepted") {
 					record.view.state = "accepted";
@@ -1459,6 +1477,14 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				]),
 			)
 			.digest("hex");
+	}
+
+	#promptTarget(epoch: number | null): string | null {
+		return epoch === null
+			? null
+			: createHash("sha256")
+					.update(JSON.stringify([ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, this.#target(), epoch]))
+					.digest("hex");
 	}
 
 	#status(paired: boolean, holder: string | null = null): Record<string, unknown> {

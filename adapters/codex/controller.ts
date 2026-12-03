@@ -183,8 +183,13 @@ export class CodexLiveControllerV0 {
 	}
 
 	/** Request operator terminal approval and dispatch a prompt (`turn/start`). */
-	requestPrompt(message: string, signal?: AbortSignal, context?: unknown): Promise<EndoDevelopDispatchOutcomeV0> {
-		return this.#requestGoverned({ kind: "prompt", message }, signal, context);
+	requestPrompt(
+		message: string,
+		signal?: AbortSignal,
+		context?: unknown,
+		expectedIdleEpoch?: number,
+	): Promise<EndoDevelopDispatchOutcomeV0> {
+		return this.#requestGoverned({ kind: "prompt", message }, signal, context, expectedIdleEpoch);
 	}
 
 	/** Request operator terminal approval and dispatch a targeted interruption (`turn/interrupt`). */
@@ -206,8 +211,9 @@ export class CodexLiveControllerV0 {
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedIdleEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context));
+		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context, expectedIdleEpoch));
 		this.#approvalQueue = task.catch(() => {});
 		return task;
 	}
@@ -216,7 +222,16 @@ export class CodexLiveControllerV0 {
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedIdleEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
+		if (expectedIdleEpoch !== undefined && this.adapter.promptIdleEpoch !== expectedIdleEpoch)
+			return {
+				status: "refused",
+				operation: "prompt",
+				stage: "admission",
+				code: "target-turn-mismatch",
+				reason: "The observed idle turn generation changed before approval.",
+			};
 		const d = this.adapter.describe();
 		const s = this.adapter.snapshot();
 		const sessionKey = endoAdapterSessionKeyV0(d.session);
@@ -354,7 +369,12 @@ export class CodexLiveControllerV0 {
 				};
 			}
 			// TOCTOU re-verification happens inside adapter.dispatch() against live descriptor & snapshot.
-			return await this.adapter.dispatch(request, proof, { mode: "production", nowMs: authorizedAtMs });
+			return await this.adapter.dispatch(
+				request,
+				proof,
+				{ mode: "production", nowMs: authorizedAtMs },
+				expectedIdleEpoch,
+			);
 		} finally {
 			signal?.removeEventListener("abort", onExternalAbort);
 		}

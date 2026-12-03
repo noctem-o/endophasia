@@ -179,9 +179,11 @@ describe("source boundary", () => {
 				"./candidates.ts",
 				"./comparison.ts",
 				"./develop.ts",
+				"./live-attachments.ts",
 				"./workspace-host.ts",
 				"../adapters/git/revision-observer.ts",
 				"../protocol/workbench-http.ts",
+				"../protocol/live-attachments.ts",
 				// The OMP, Representation Explorer and Protected Experiment closed records and observer interfaces: the server reads no file itself.
 				"../protocol/observe-representation.ts",
 				"../protocol/omp-observation.ts",

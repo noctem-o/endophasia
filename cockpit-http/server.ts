@@ -48,6 +48,11 @@ import {
 	readEndoCockpitTimelineV0,
 } from "../cockpit/index.ts";
 import {
+	ENDO_LIVE_ATTACHMENT_COOKIE_V0,
+	ENDO_LIVE_ATTACHMENT_REFUSALS_V0,
+	ENDO_LIVE_ATTACHMENT_SELECTOR_V0,
+} from "../protocol/live-attachments.ts";
+import {
 	ENDO_OBSERVE_REPRESENTATION_SELECTOR_PATTERN_V0,
 	ENDO_OBSERVE_REPRESENTATIONS_ABSENT_V0,
 	type EndoObserveRepresentationObserverV0,
@@ -62,7 +67,11 @@ import {
 	ENDO_EVOLVE_PROTECTED_EXPERIMENTS_ABSENT_V0,
 	type EndoEvolveProtectedExperimentsObserverV0,
 } from "../protocol/protected-experiment-observation.ts";
-import type { EndoCockpitWorkbenchReplyV0, EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import {
+	ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0,
+	type EndoCockpitWorkbenchReplyV0,
+	type EndoCockpitWorkbenchV0,
+} from "../protocol/workbench-http.ts";
 import { readEndoCockpitCompareCandidatesV0, readEndoCockpitSelectedComparisonV0 } from "./candidates.ts";
 import {
 	EndoCockpitComparisonRefusalV0,
@@ -70,6 +79,7 @@ import {
 	readEndoCockpitComparisonV0,
 } from "./comparison.ts";
 import { readEndoCockpitDevelopSessionsV0, readEndoCockpitDevelopSessionV0 } from "./develop.ts";
+import { ENDO_LIVE_ATTACHMENT_MAX_REPLY_BYTES_V0, type EndoLiveAttachmentRegistryV0 } from "./live-attachments.ts";
 import { EndoWorkspaceHostV0 } from "./workspace-host.ts";
 
 const LOOPBACK = "127.0.0.1";
@@ -184,6 +194,7 @@ export interface EndoCockpitServerOptionsV0 {
 	onError?: (error: unknown) => void;
 	/** The host's command surface (see `EndoCockpitWorkbenchV0`). Absent for a read-only server. */
 	workbench?: EndoCockpitWorkbenchV0;
+	liveAttachments?: EndoLiveAttachmentRegistryV0;
 	/**
 	 * An observer of Oh My Pi's saved sessions in a directory the OPERATOR named (`endo studio --omp-sessions`). Read-only, metadata only
 	 * (protocol/omp-observation.ts); the server reaches no file itself. Absent: the OMP routes answer one constant.
@@ -242,16 +253,17 @@ export const RETENTION_COOKIE = "endo_wa";
 const RETENTION_VALUE = /^[A-Za-z0-9_-]{43}$/;
 
 /** The single valid retention value the request carried, or null. Malformed, oversized or duplicated: null, never a guess. */
-function retentionOf(request: IncomingMessage): string | null {
+function retentionOf(request: IncomingMessage, name: string): string | null | undefined {
 	const raw = request.headers.cookie;
-	if (typeof raw !== "string" || raw.length > 4096) return null;
+	if (raw === undefined) return null;
+	if (typeof raw !== "string" || raw.length > 4096) return undefined;
 	let retained: string | null = null;
 	for (const part of raw.split(";")) {
 		const at = part.indexOf("=");
 		if (at === -1) continue;
-		if (part.slice(0, at).trim() !== RETENTION_COOKIE) continue;
+		if (part.slice(0, at).trim() !== name) continue;
 		const value = part.slice(at + 1).trim();
-		if (retained !== null || !RETENTION_VALUE.test(value)) return null;
+		if (retained !== null || !RETENTION_VALUE.test(value)) return undefined;
 		retained = value;
 	}
 	return retained;
@@ -352,6 +364,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 	}
 
 	const workbench = options.workbench;
+	const liveAttachments = options.liveAttachments;
 	const capability = randomBytes(32).toString("base64url");
 	const capabilityBytes = Buffer.from(capability);
 	let balance = burstMs;
@@ -389,7 +402,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		const site = request.headers["sec-fetch-site"];
 		if (site !== undefined && site !== "same-origin" && site !== "none") return refuse("forbidden");
 		// Read-only, no body: HEAD would still run the whole read, so it is refused with the rest.
-		const post = request.method === "POST" && workbench !== undefined;
+		const post = request.method === "POST" && (workbench !== undefined || liveAttachments !== undefined);
 		if (request.method !== "GET" && !post) return refuse("method-not-allowed");
 		const length = request.headers["content-length"];
 		if (post) {
@@ -744,10 +757,16 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		send(response, REFUSALS[refusal], `{"error":"${refusal}"}\n`);
 
 	/** A bounded body, as UTF-8 JSON. The connection is closed on anything else. */
-	const readJson = (request: IncomingMessage): Promise<unknown> =>
+	const readJson = (request: IncomingMessage, signal?: AbortSignal): Promise<unknown> =>
 		new Promise((resolve, reject) => {
 			const chunks: Buffer[] = [];
 			let size = 0;
+			const aborted = () => request.destroy();
+			signal?.addEventListener("abort", aborted, { once: true });
+			request.once("close", () => {
+				signal?.removeEventListener("abort", aborted);
+				reject(new Refused("bad-request"));
+			});
 			request.on("data", (chunk: Buffer) => {
 				size += chunk.length;
 				if (size > MAX_WORKBENCH_BODY) {
@@ -772,9 +791,11 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		segments: string[],
 		rawQuery: string,
 		method: "GET" | "POST",
+		selector?: string,
 	): Promise<void> => {
+		const scoped = selector !== undefined && liveAttachments !== undefined;
 		try {
-			if (workbench === undefined) {
+			if (!scoped && workbench === undefined) {
 				// A read-only server has no workbench, and says so with one constant answer, so a page can ask quietly (a 404 would be
 				// logged by every browser as a failed request). Nothing else under this prefix exists here.
 				if (method === "GET" && segments.length === 4 && segments[3] === "status" && rawQuery === "")
@@ -785,25 +806,69 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			const grants = request.headers["x-endo-grant"];
 			if (rawHeaderCount(request, "x-endo-grant") > 1) return sendRefusal(response, "bad-request");
 			if (rawHeaderCount(request, "cookie") > 1) return sendRefusal(response, "bad-request");
-			const retention = retentionOf(request);
+			const cookieName = scoped ? ENDO_LIVE_ATTACHMENT_COOKIE_V0 : RETENTION_COOKIE;
+			const retention = retentionOf(request, cookieName);
+			if (
+				scoped &&
+				(retention === undefined ||
+					(grants !== undefined && (typeof grants !== "string" || !RETENTION_VALUE.test(grants))))
+			)
+				return sendRefusal(response, "bad-request");
 			const target = request.headers["x-endo-target"];
 			if (
 				rawHeaderCount(request, "x-endo-target") > 1 ||
 				(target !== undefined && (typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target)))
 			)
 				return sendRefusal(response, "bad-request");
-			const body = method === "POST" ? await readJson(request) : null;
+			const promptTarget = scoped ? request.headers[ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0] : undefined;
+			if (
+				scoped &&
+				(rawHeaderCount(request, ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0) > 1 ||
+					(promptTarget !== undefined &&
+						(typeof promptTarget !== "string" || !/^[a-f0-9]{64}$/.test(promptTarget))))
+			)
+				return sendRefusal(response, "bad-request");
+			const client = new AbortController();
+			if (scoped) response.once("close", () => client.abort());
+			const signal = scoped ? AbortSignal.any([client.signal, AbortSignal.timeout(10_000)]) : undefined;
+			const body = method === "POST" ? await readJson(request, signal) : null;
 			const workbenchRequest = {
 				method,
-				route: segments.slice(3),
+				route: segments.slice(scoped ? 5 : 3),
 				query: rawQuery,
 				grant: typeof grants === "string" ? grants : null,
-				retention,
+				retention: retention ?? null,
 				body,
+				...(typeof promptTarget === "string" ? { promptTarget } : {}),
 				...(target !== undefined || request.headers["sec-fetch-site"] !== undefined
 					? { target: target ?? null }
 					: {}),
 			};
+			if (scoped) {
+				const answer = await liveAttachments.dispatch(selector, workbenchRequest, signal!);
+				if (response.destroyed) return;
+				let text: string;
+				try {
+					if (!WORKBENCH_STATUSES.includes(answer.status) && answer.status !== 410 && answer.status !== 504)
+						throw new TypeError("invalid scoped response status");
+					text = answer.status === 204 ? "" : canonicalEndoJsonV0(answer.body as never);
+					if (Buffer.byteLength(text) > ENDO_LIVE_ATTACHMENT_MAX_REPLY_BYTES_V0)
+						throw new TypeError("scoped response too large");
+				} catch {
+					const code = method === "POST" ? "attachment-outcome-unknown" : "attachment-unavailable";
+					return send(response, ENDO_LIVE_ATTACHMENT_REFUSALS_V0[code], `{"error":"${code}"}\n`);
+				}
+				const cookie =
+					method === "POST" &&
+					workbenchRequest.route.join("/") === "pair" &&
+					answer.status === 200 &&
+					answer.retention !== undefined &&
+					RETENTION_VALUE.test(answer.retention)
+						? `${cookieName}=${answer.retention}; Path=/${capability}/api/v0/attachments/${selector}/workbench/; HttpOnly; SameSite=Strict`
+						: undefined;
+				send(response, answer.status, text, undefined, cookie);
+				return;
+			}
 			const coordinatorRoute = workbenchRequest.route.join("/");
 			const coordinator =
 				coordinatorRoute === "workspace/coordinator" ||
@@ -825,7 +890,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 									return { worktree, commonDir, commit, clean: dirty.length === 0 };
 								},
 							})
-						: await workbench.handle(workbenchRequest);
+						: await workbench!.handle(workbenchRequest);
 			} finally {
 				if (chargedFrom !== null) balance -= performance.now() - chargedFrom;
 			}
@@ -840,7 +905,9 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 					: `${RETENTION_COOKIE}=${answer.retention}; Path=/${capability}/; HttpOnly; SameSite=Strict`,
 			);
 		} catch (error) {
+			if (response.destroyed) return;
 			if (error instanceof Refused) return sendRefusal(response, error.refusal);
+			if (scoped) return sendRefusal(response, "internal-error");
 			try {
 				options.onError?.(error);
 			} catch {
@@ -850,9 +917,41 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 		}
 	};
 
+	const discover = async (response: ServerResponse): Promise<void> => {
+		const client = new AbortController();
+		response.once("close", () => client.abort());
+		try {
+			const result = await liveAttachments!.discover(client.signal);
+			if (!response.destroyed) send(response, 200, canonicalEndoJsonV0(result as never));
+		} catch {
+			if (!response.destroyed) sendRefusal(response, "internal-error");
+		}
+	};
+
 	const handle = (request: IncomingMessage, response: ServerResponse): void => {
 		try {
 			const { segments, rawQuery, method } = guard(request);
+			if (
+				liveAttachments !== undefined &&
+				segments[0] === "api" &&
+				segments[1] === "v0" &&
+				segments[2] === "attachments"
+			) {
+				if (segments.length === 3) {
+					if (method !== "GET") refuse("method-not-allowed");
+					if (rawQuery !== "") refuse("bad-request");
+					void discover(response);
+					return;
+				}
+				if (segments[4] !== "workbench" || segments.length < 6) refuse("not-found");
+				const selector = segments[3]!;
+				if (!ENDO_LIVE_ATTACHMENT_SELECTOR_V0.test(selector)) {
+					send(response, ENDO_LIVE_ATTACHMENT_REFUSALS_V0["invalid-selector"], '{"error":"invalid-selector"}\n');
+					return;
+				}
+				void handleWorkbench(request, response, segments, rawQuery, method, selector);
+				return;
+			}
 			if (segments[0] === "api" && segments[1] === "v0" && segments[2] === "workbench") {
 				void handleWorkbench(request, response, segments, rawQuery, method);
 				return;

@@ -815,6 +815,16 @@ function runApprovalTurn(turnId) {
 			},
 		};
 		send(req);
+		if (scenarios.has("native-approval-external-cancel")) {
+			afterIdleTrigger(() => {
+				if (pendingServerReqId !== reqId) return;
+				const finish = pendingServerResolve;
+				pendingServerReqId = null;
+				pendingServerResolve = null;
+				send({ method: "serverRequest/resolved", params: { threadId, requestId: reqId } });
+				finish?.({ result: { decision: "cancel" } });
+			});
+		}
 		if (scenarios.has("duplicate-server-req")) {
 			send(req);
 		}

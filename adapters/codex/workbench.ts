@@ -442,9 +442,6 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// authority's own: a Codex `turn/interrupt` is an `interrupt`, never a fourth kind of prompt.
 			const covered =
 				ctx !== null &&
-				(prompt.operation !== "prompt" ||
-					ctx.fullMessage === null ||
-					endoWorkbenchTerminalCommandInV0(ctx.fullMessage) === null) &&
 				(prompt.operation !== "stop" || ctx.interrupt === true) &&
 				ctx.record.grant !== null &&
 				this.#granted(ctx.record.grant)
@@ -805,25 +802,23 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				? reply(200, this.#status(true, grant))
 				: refuse(409, "no-session-control");
 		}
-		// Prepared-attempt execution is explicitly out of scope for Codex in v0.
-		if (
-			a === "attempt" &&
-			b === "propose" &&
-			more.length === 0 &&
-			request.method === "POST" &&
-			request.query === ""
-		) {
-			if (
-				!isRecord(request.body) ||
-				Object.keys(request.body).join() !== "attemptId" ||
-				typeof request.body.attemptId !== "string"
-			) {
-				return refuse(400, "bad-request");
+		if (b === "propose" && more.length === 0 && request.method === "POST" && request.query === "") {
+			const body = isRecord(request.body) ? request.body : null;
+			// Prepared-attempt execution is explicitly out of scope for Codex in v0.
+			if (a === "attempt") {
+				if (body === null || Object.keys(body).join() !== "attemptId" || typeof body.attemptId !== "string")
+					return refuse(400, "bad-request");
+				return refuse(409, "not-offered");
 			}
-			return refuse(409, "not-offered");
-		}
-		if (a === "prompt" && b === "propose" && more.length === 0 && request.method === "POST" && request.query === "") {
-			return this.#proposePrompt(grant, isRecord(request.body) ? request.body : null);
+			if (a !== "prompt" && a !== "intervention") return refuse(404, "not-found");
+			const terminal = typeof body?.message === "string" ? endoWorkbenchTerminalCommandInV0(body.message) : null;
+			if (terminal !== null) {
+				try {
+					this.#adapter.recordWorkbenchCommandRefusal(a, terminal.command);
+				} catch {}
+				return reply(400, { error: "terminal-command", command: terminal.command });
+			}
+			return a === "prompt" ? this.#proposePrompt(grant, body) : this.#proposeIntervention(grant, body);
 		}
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "") {
 			return this.#discardPrompt(isRecord(request.body) ? request.body : null);
@@ -857,7 +852,6 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		}
 		if (a === "intervention" && b !== undefined && more.length === 0 && request.query === "") {
 			const body = isRecord(request.body) ? request.body : null;
-			if (request.method === "POST" && b === "propose") return this.#proposeIntervention(grant, body);
 			if (request.method === "POST" && b === "discard") return this.#discardIntervention(body);
 			if (request.method === "POST" && b === "check") return refuse(409, "not-offered");
 			if (request.method === "GET") {

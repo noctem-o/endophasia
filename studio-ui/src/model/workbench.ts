@@ -9,7 +9,9 @@ import type {
 	OpenMessage,
 	ReasoningRelay,
 	TranscriptItem,
+	WorkbenchAuthority,
 	WorkbenchCommand,
+	WorkbenchInterrupt,
 	WorkbenchIntervention,
 	WorkbenchReply,
 	WorkbenchStatus,
@@ -47,6 +49,14 @@ export interface WorkbenchState {
 	command: WorkbenchCommand | null;
 	/** Every intervention the broker holds for this launch, as it last reported them (a reply to a request is merged in by id). */
 	interventions: WorkbenchIntervention[];
+	/**
+	 * What this page holds: the mode in effect, what bounds the agent, and the standing session authority with its basis and any
+	 * configured budget. Its own route, because `status` is gated by exact shape (docs/designs/develop-control-plane-everyday.md §0).
+	 */
+	authority: WorkbenchAuthority | null;
+	interruptTarget: string | null;
+	/** The last interruption this page requested, and whether one is in flight. `accepted` is not `confirmed-interrupted`. */
+	interrupt: { view: WorkbenchInterrupt | null; at: Date | null; pending: boolean };
 	busy: boolean;
 	problem: string | null;
 	/** The last attempt did not reach the broker at all. It says nothing about whether the session ended. */
@@ -76,6 +86,9 @@ export const initialWorkbench = (): WorkbenchState => ({
 	reasoning: null,
 	command: null,
 	interventions: [],
+	authority: null,
+	interruptTarget: null,
+	interrupt: { view: null, at: null, pending: false },
 	busy: false,
 	problem: null,
 	unreachable: false,
@@ -95,6 +108,12 @@ export class WorkbenchReadGeneration {
 	}
 	beginRead() {
 		return { kind: "read", epoch: this.current, pair: this.#pair } as const;
+	}
+	acceptResume(epoch: number, held: WorkbenchState): boolean {
+		if (epoch !== this.current || this.#pair !== null || held.grant !== null || held.status?.paired !== true)
+			return false;
+		this.current += 1;
+		return true;
 	}
 	invalidate(): void {
 		this.#pair = null;
@@ -139,6 +158,9 @@ export type WorkbenchAction =
 	| { type: "started" }
 	| { type: "finished" }
 	| { type: "reply"; reply: WorkbenchReply; at: Date }
+	| { type: "interrupt-started" }
+	| { type: "interrupt-failed"; targetTurnId: string; unknown: boolean }
+	| { type: "interrupt-dismissed" }
 	| { type: "follow"; on: boolean }
 	| { type: "view"; view: "live" | "recorded" }
 	| { type: "unpair" };
@@ -163,9 +185,9 @@ export function terminalCommandIn(text: string): { command: TerminalCommand; arg
 /** Why the composer will not ask for a message that is a terminal command: where that command goes instead. */
 export function terminalCommandWords(found: { command: TerminalCommand }): string {
 	if (found.command === "revoke")
-		return 'This is the workbench terminal\'s `revoke` command, not a message. Sent from here it would go to the agent as chat and revoke nothing. To end session control from this page, use "Give up session control" above; or type `revoke` at the attached terminal.';
+		return 'This is the workbench terminal\'s `revoke` command, not a message. Sent from here it would go to the agent as chat and revoke nothing. To end session authority from this page, use "Give up session authority" above; or type `revoke` at the attached terminal.';
 	if (found.command === "control")
-		return "This is the workbench terminal's `control` command, not a message. Sent from here it would go to the agent as chat and grant nothing. Session control is granted only at the attached terminal: type it there.";
+		return "This is the workbench terminal's `control` command, not a message. Sent from here it would go to the agent as chat and grant nothing. Session authority is granted only at the attached terminal: type it there.";
 	return found.command === "pair"
 		? "This is the workbench terminal's `pair` command, not a message. Sent from here it would go to the agent as chat. Type it at the attached terminal."
 		: "This is the workbench terminal's `attempt` command, not a message. Sent from here it would go to the agent as chat: it would not send the attempt's brief, and nothing would record it as the attempt. Type it at the attached terminal, or use \"Request sending … to Pi\" under the attempt in Task.";
@@ -182,7 +204,16 @@ export const checkRunning = (i: WorkbenchIntervention): boolean => i.consumption
 export const anyOpen = (s: WorkbenchState): boolean =>
 	commandOpen(s.command) ||
 	s.interventions.some((i) => interventionOpen(i) || checkRunning(i)) ||
+	(interruptReceiptToRead(s) !== null && (s.status?.run === "active" || s.interrupt.view?.state === "pending")) ||
 	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0;
+export function interruptReceiptToRead(s: WorkbenchState): string | null {
+	const v = s.interrupt.view;
+	return v !== null &&
+		v.runEnded === null &&
+		(v.state === "pending" || v.state === "accepted" || v.state === "unknown")
+		? v.requestId
+		: null;
+}
 /** The STOP in flight, if any. */
 export const stopInFlight = (s: WorkbenchState): WorkbenchIntervention | null =>
 	s.interventions.find((i) => i.operation === "stop" && interventionOpen(i)) ?? null;
@@ -203,12 +234,35 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 			return { ...state, busy: true };
 		case "finished":
 			return { ...state, busy: false };
+		case "interrupt-started":
+			return { ...state, interrupt: { view: null, at: null, pending: true } };
+		case "interrupt-failed":
+			return {
+				...state,
+				interrupt: {
+					...state.interrupt,
+					pending: false,
+					view: action.unknown
+						? {
+								schemaVersion: "endo.workbench-authority.v0",
+								requestId: null,
+								targetTurnId: action.targetTurnId,
+								state: "unknown",
+								reason: null,
+								authorizedBy: null,
+								runEnded: null,
+							}
+						: null,
+				},
+			};
+		case "interrupt-dismissed":
+			return { ...state, interrupt: { view: null, at: null, pending: false } };
 		case "follow":
 			return { ...state, follow: action.on };
 		case "view":
 			return { ...state, view: action.view };
 		case "unpair":
-			return { ...state, grant: null, ...emptyTranscript };
+			return { ...state, grant: null, authority: null, interruptTarget: null, ...emptyTranscript };
 		case "reply":
 			return apply(state, action.reply, action.at);
 	}
@@ -241,10 +295,41 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				grant: gone ? null : base.grant,
 				command: status.command,
 				interventions: status.interventions,
+				// A different launch has a different authority; the next read of its own route replaces it.
+				authority: fresh ? null : base.authority,
+				interruptTarget:
+					gone || status.run !== "active" || base.status?.run !== "active" ? null : base.interruptTarget,
+				// A run that started after this page's interruption is a different run: the interruption's outcome is history and the strip
+				// goes back to naming the control for the run that is open now.
+				interrupt:
+					fresh || (base.status !== null && base.status.run !== "active" && status.run === "active")
+						? { view: null, at: null, pending: false }
+						: base.interrupt,
 				problem: null,
 				unreachable: false,
 			};
 		}
+		case "authority": {
+			// The authority names its launch: one read from a previous launch is not this launch's authority.
+			if (state.launchId !== null && reply.record.launchId !== state.launchId) return state;
+			// A page that no longer holds the authority cannot be what an interruption under it was for; the next request says so itself.
+			return { ...state, authority: reply.record };
+		}
+		case "interrupt-target": {
+			if (state.status?.target !== reply.record.target) return state;
+			const target = reply.record.targetTurnId;
+			const previous = state.interrupt.view;
+			return {
+				...state,
+				interruptTarget: target,
+				interrupt:
+					target !== null && previous !== null && previous.targetTurnId !== target
+						? { view: null, at: null, pending: false }
+						: state.interrupt,
+			};
+		}
+		case "interrupt":
+			return { ...state, interrupt: { view: reply.record, at, pending: false } };
 		case "host": {
 			const host = reply.record;
 			// A different launch is a different process: nothing held from the old one belongs to it.
@@ -381,18 +466,41 @@ function describe(status: WorkbenchStatus): string {
 }
 
 /**
- * Whether this page holds session control that covers an operation, as the broker last said. It only decides WORDS (a button says
- * "Send", a hint says nobody will be asked): the broker decides, per request, whether a request is authorised, and a request it does not
- * cover simply waits for the terminal.
+ * Whether this page's standing session authority covers an operation, as the broker last said on its own route. It only decides WORDS
+ * (a button says "Send", a hint says nobody will be asked): the broker decides, per request, whether a request is authorised, and a
+ * request it does not cover simply waits for the terminal. `stop` is the historical name of `interrupt`.
  */
-export function controlCovers(status: WorkbenchStatus | null, operation: "prompt" | InterventionOperation): boolean {
-	const c = status?.sessionControl;
-	return c !== undefined && c.state === "active" && c.holder && c.operations.includes(operation);
+export function controlCovers(
+	authority: WorkbenchAuthority | null,
+	operation: "prompt" | InterventionOperation,
+): boolean {
+	const a = authority?.authority;
+	if (a === undefined || a.state !== "active" || !a.holder) return false;
+	return a.operations.includes(operation === "stop" ? "interrupt" : operation);
+}
+
+/** What bounds the agent, in the page's words, from the authority's own record: the profile asked for, never the observed level. */
+export const PROFILE_WORDS: Readonly<Record<"none" | "workspace" | "restricted", string>> = {
+	none: "no configured boundary",
+	workspace: "workspace boundary",
+	restricted: "restricted profile",
+};
+
+/**
+ * The protection's observed state, in one clause beside the profile the operator asked for. A boundary is only ever called enforced when
+ * it was observed as enforced, and an unenforced launch is not called a failure when it asked for no profile: nothing was promised.
+ */
+export function protectionWords(authority: WorkbenchAuthority | null): string {
+	const p = authority?.protection;
+	if (p === undefined) return "protection not reported";
+	if (p.state === "enforced") return `enforced at ${p.level}${p.mechanism === null ? "" : ` (${p.mechanism})`}`;
+	if (p.state === "not-enforced") return "not enforced";
+	return "unknown";
 }
 
 /** Which step of a request's chain authorised it, in words that never call a grant-authorised send a typed approval. */
 export function authorisedStepWords(by: "terminal" | "session-grant" | null): string {
-	return by === "session-grant" ? "authorised by the session grant" : "approved in the terminal";
+	return by === "session-grant" ? "authorised by the session authority" : "approved in the terminal";
 }
 
 export const CONTROL_END_WORDS: Readonly<Record<string, string>> = {
@@ -405,6 +513,7 @@ export const CONTROL_END_WORDS: Readonly<Record<string, string>> = {
 	"runner-changed": "the identified runner is not the one it was granted for",
 	"workspace-changed": "the workspace is not the one it was granted for",
 	"protection-lost": "the agent's execution boundary is no longer observed as enforced",
+	"policy-changed": "the launch's policy changed",
 	closing: "the session is closing",
 };
 
@@ -414,10 +523,10 @@ export const MODE_WORDS: Readonly<Record<"everyday" | "protected" | "strict", st
 	strict: "Strict",
 };
 
-/** The prompt's state line. A send a session grant authorised is never worded as approved by the operator. */
+/** The prompt's state line. A send a session authority authorised is never worded as approved by the operator. */
 export function commandWords(c: { state: string; authorizedBy: "terminal" | "session-grant" | null }): string {
 	if (c.state === "dispatching" && c.authorizedBy === "session-grant")
-		return "Authorised by the session grant. Sending to the runtime";
+		return "Authorised by the session authority. Sending to the runtime";
 	return COMMAND_WORDS[c.state] ?? c.state;
 }
 
@@ -508,7 +617,7 @@ export function interventionWords(i: WorkbenchIntervention, harness: "pi" | "cod
 			return "Requested. Waiting for you to approve it in the attached terminal";
 		case "dispatching":
 			return i.authorizedBy === "session-grant"
-				? `Authorised by the session grant. Being sent to ${name}`
+				? `Authorised by the session authority. Being sent to ${name}`
 				: `Approved in the terminal. Being sent to ${name}`;
 		case "sent":
 			return i.operation === "stop"

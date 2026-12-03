@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import type { EndoExecutionProtectionStatusV0 } from "../runtime/contracts/execution-protection.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
@@ -17,6 +18,16 @@ import { OTHER_KEY } from "./cockpit-keyed.ts";
 import { cleanGitFixtures, demoRepo, haveGit } from "./git-fixtures.ts";
 import { developStore } from "./studio-develop-fixtures.ts";
 import { Approval, FakeDesk, FakeSession, textMessage } from "./workbench-fixtures.ts";
+
+/** A STAND-IN execution boundary, reported as enforced: it makes a session authority issuable. It confines nothing. */
+const ENFORCED: EndoExecutionProtectionStatusV0 = {
+	state: "enforced",
+	level: "workspace",
+	mechanism: "test-stand-in.v0",
+	session: "endo.session.pi.fake-session-1",
+	workspaceRoot: "/work/project",
+	limitations: [],
+};
 
 const executable = findBrowser();
 const scratch = mkdtempSync(join(tmpdir(), "endo-field-browser-"));
@@ -86,6 +97,13 @@ async function live(
 		approver: approval.approver,
 		interventions: desk,
 		project: source,
+		// Interruption is its own operation and only a session authority covers it: the page may offer STOP here because this launch
+		// grants one over interruption and nothing else. Prompt, steer and queue still wait for the terminal.
+		control: {
+			mode: "strict",
+			workspaceRoot: "/work/project",
+			protection: { observe: () => ENFORCED },
+		},
 	});
 	const server = await serve(developStore(), { ui, workbench: broker, readBudget: { duty: 1, burstMs: 1e6 } });
 	if (options.empty !== true) {
@@ -103,7 +121,7 @@ async function live(
 		await page.waitFor("document.querySelector('#develop-live')");
 	}
 	if (options.pair !== false) {
-		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
+		await fill(page, "[data-testid=pair-code]", broker.issuePairingCode({ control: true }).code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor("document.querySelector('[data-testid=composer]')");
 	}

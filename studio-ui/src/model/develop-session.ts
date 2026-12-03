@@ -302,7 +302,7 @@ const CODEX_CONTROLLER = "codex-live-controller";
 
 /**
  * One live Codex App Server session, projected into `EndoDevelopSessionV0`.
- * Preserves Codex's native boundaries explicitly: Strict-only `codex-live-controller`, `queue` and `resume`
+ * Preserves Codex's native boundaries explicitly: the governed `codex-live-controller`, `queue` and `resume`
  * unsupported (never faked to look like Pi), and honest connection/ownership standing.
  */
 export function presentLiveCodex(

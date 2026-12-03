@@ -314,7 +314,10 @@ suite("Concurrent Studio Observe", () => {
 			await page.goto(`${server.baseUrl}/`);
 			await page.waitFor("document.querySelectorAll('.stream-select button').length === 2");
 			expect(await page.text("#stream-discovery")).toContain("torn-tail");
-			expect(await page.text("#stream-discovery")).toContain("Stale");
+			// Recency is stated as recency: a closed, complete history is not made to look invalid by its age (DEFICIENCIES.md, the
+			// operator read an earlier "Stale" label as "outdated" and avoided valid evidence).
+			expect(await page.text("#stream-discovery")).toContain("newest event");
+			expect(await page.text("#stream-discovery")).not.toContain("Stale");
 			expect(await page.eval("document.querySelector('#stream-timeline') === null")).toBe(true);
 			await page.click(".stream-select li:nth-child(2) button");
 			await page.waitFor("document.querySelector('.stream-events li') !== null");

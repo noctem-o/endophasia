@@ -1981,7 +1981,7 @@ table.fields thead th {
 }
 
 /* The launch's mode and this page's standing, above the input (DEVELOP-UX-002). Attention marks a requested mode that is not in effect;
-   session control this page holds is said in words and weight, not in a hue. No fill, no motion: it is a statement, not a control. */
+   session authority this page holds is said in words and weight, not in a hue. No fill, no motion: it is a statement, not a control. */
 .authority {
 	padding: 4px 8px;
 	margin: 0 0 8px;
@@ -9280,47 +9280,6 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 	}
 }
 
-/* Codex read-only native approval banner: restrained amber hairline plate, no bright buttons, OLED-friendly. */
-.codex-approval-banner {
-	margin: 0 14px 10px;
-	padding: 10px 12px;
-	border: 1px solid var(--line);
-	border-left: 3px solid var(--attention);
-	border-radius: var(--radius);
-	background: var(--surface-2);
-	display: grid;
-	gap: 6px;
-}
-
-.codex-approval-head {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 8px;
-}
-
-.codex-approval-list {
-	display: grid;
-	gap: 6px;
-}
-
-.codex-approval-item {
-	display: grid;
-	gap: 3px;
-}
-
-.codex-approval-summary {
-	padding: 6px 8px;
-	border-radius: var(--radius);
-	background: var(--surface-1);
-	border: 1px solid var(--line-subtle);
-	overflow-x: auto;
-	white-space: pre-wrap;
-	word-break: break-word;
-	max-height: 7.5rem;
-	overflow-y: auto;
-}
-
 /* Coordinator read-only coordination views (E2-F): restrained dark instrument surfaces, minimal vertical chrome. */
 .coordinator-coord-banner {
 	display: flex;
@@ -9731,5 +9690,412 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 @media (max-width: 800px) {
 	.observe-streams {
 		grid-template-columns: 1fr;
+	}
+}
+
+/* -------------------------------------------------------------------------------------------------------------------------------
+   The supervisor: one persistent line that says what this window holds, and one folded surface for what is waiting on a person.
+
+   Both are quiet by construction. The rail is a single row of the attachment's own name, what it runs under, and what it is doing;
+   selection is ivory (never a hue), state is a small shape, and colour is spent only where a person has to act. The review surface
+   is one line until it is opened, so the conversation keeps the space it needs; when opened it lists decisions, not history.
+   Neither adds a modal, an animation, or a badge wall. */
+
+.supervisor-line {
+	position: sticky;
+	top: 0;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 30px;
+	margin-bottom: -4px;
+	padding: 0 2px;
+	background: var(--surface-0);
+	border-bottom: 1px solid var(--line-subtle);
+}
+
+.supervisor-picker {
+	flex: none;
+	margin-left: auto;
+}
+
+.attachment-rail {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.rail-list {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	scrollbar-width: thin;
+	flex: 0 1 auto;
+}
+
+.rail-item {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 34ch;
+	padding: 3px 8px;
+	border: 1px solid transparent;
+	border-radius: var(--radius);
+	background: none;
+	color: var(--fg-3);
+	font: inherit;
+	font-size: 11.5px;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background var(--quick) var(--ease),
+		border-color var(--quick) var(--ease),
+		color var(--quick) var(--ease);
+}
+
+.rail-item:hover {
+	background: var(--surface-2);
+	color: var(--fg-2);
+}
+
+.rail-item:focus-visible {
+	outline: 2px solid var(--select);
+	outline-offset: 1px;
+}
+
+.rail-item[data-viewed="true"] {
+	background: var(--surface-2);
+	border-color: var(--line);
+	color: var(--fg-1);
+	box-shadow: inset 0 -1px 0 var(--select);
+}
+
+.rail-name {
+	color: inherit;
+	max-width: 16ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.rail-facts {
+	max-width: 30ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--fg-4);
+	font-size: 11px;
+}
+
+.rail-state {
+	color: var(--fg-3);
+	font-size: 10.5px;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+
+.rail-item[data-state="waiting"] .rail-state {
+	color: var(--attention);
+}
+
+.rail-item[data-state="disconnected"] .rail-state,
+.rail-item[data-state="uncertain"] .rail-state {
+	color: var(--na);
+}
+
+.rail-mark {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	border: 1px solid currentColor;
+	color: var(--fg-4);
+}
+
+.rail-mark[data-state="running"] {
+	background: var(--obs);
+	border-color: var(--obs);
+}
+
+.rail-mark[data-state="waiting"] {
+	background: var(--attention);
+	border-color: var(--attention);
+}
+
+.rail-mark[data-state="interrupting"],
+.rail-mark[data-state="interrupted"] {
+	background: linear-gradient(90deg, var(--rep) 50%, transparent 50%);
+	border-color: var(--rep);
+}
+
+.rail-mark[data-state="idle"] {
+	background: none;
+	border-color: var(--fg-4);
+}
+
+.rail-mark[data-state="disconnected"],
+.rail-mark[data-state="uncertain"] {
+	border-style: dashed;
+	border-color: var(--na);
+}
+
+.rail-mark[data-state="recorded"] {
+	border-radius: 1px;
+	border-color: var(--fg-4);
+}
+
+.rail-pending {
+	flex: none;
+	min-width: 16px;
+	height: 15px;
+	padding: 0 4px;
+	border-radius: 999px;
+	background: rgb(230 179 82 / 0.18);
+	color: var(--attention);
+	font-family: var(--mono);
+	font-size: 10px;
+	line-height: 15px;
+	text-align: center;
+	font-variant-numeric: tabular-nums;
+}
+
+.rail-control {
+	flex: none;
+	padding: 0 4px;
+	border: 1px solid var(--line-strong);
+	border-radius: 3px;
+	color: var(--select);
+	font-size: 9px;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+}
+
+.rail-binding {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+	padding-right: 2px;
+	color: var(--fg-4);
+	font-size: 11px;
+	white-space: nowrap;
+}
+
+.rail-binding strong {
+	color: var(--fg-2);
+	font-weight: 400;
+}
+
+.supervisor-picker .develop-stream-picker {
+	gap: 6px;
+	padding: 0;
+	flex: none;
+}
+
+.supervisor-picker .develop-stream-picker select {
+	max-width: 15ch;
+}
+
+.supervisor-picker .develop-stream-picker small {
+	display: none;
+}
+
+.review-dock {
+	margin: 0 0 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-plate);
+	background: var(--surface-1);
+	box-shadow: var(--lift);
+}
+
+.review-dock[data-fresh="true"] {
+	border-color: color-mix(in oklab, var(--attention) 45%, var(--line));
+}
+
+.review-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 5px 10px;
+	border: 0;
+	border-radius: var(--radius-plate);
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.review-head:hover {
+	background: var(--surface-2);
+}
+
+.review-head:focus-visible {
+	outline: 2px solid var(--select);
+	outline-offset: -2px;
+}
+
+.review-title {
+	flex: 1;
+	font-weight: 600;
+}
+
+.review-dock[data-count="0"] .review-title {
+	font-weight: 400;
+	color: var(--fg-3);
+}
+
+.review-toggle {
+	color: var(--fg-3);
+	font-size: 10.5px;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+}
+
+.review-list {
+	display: grid;
+	gap: 6px;
+	max-height: min(34vh, 300px);
+	margin: 0;
+	padding: 0 10px 10px;
+	overflow-y: auto;
+	list-style: none;
+	scrollbar-width: thin;
+}
+
+.review-item {
+	display: grid;
+	gap: 4px;
+	padding: 8px 10px;
+	border-left: 2px solid var(--line-strong);
+	border-radius: var(--radius);
+	background: var(--surface-2);
+}
+
+.review-item[data-kind="staged"] {
+	border-left-color: var(--fg-4);
+	border-left-style: dashed;
+}
+
+.review-item-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+}
+
+.review-expiry {
+	margin-left: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.review-text {
+	max-height: 12em;
+	margin: 2px 0;
+	padding: 6px 8px;
+	overflow-y: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface-0);
+	font-family: var(--mono);
+	font-size: 11.5px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.review-scope {
+	color: var(--fg-3);
+	font-variant-numeric: tabular-nums;
+}
+
+.review-consequence {
+	font-style: normal;
+}
+
+.review-boundary {
+	padding-top: 4px;
+	border-top: 1px dashed var(--line);
+	color: var(--fg-3);
+}
+
+.review-why {
+	display: grid;
+	gap: 2px;
+}
+
+.review-why > summary {
+	cursor: pointer;
+	color: var(--fg-3);
+	font-size: 11px;
+}
+
+.review-why > summary:hover {
+	color: var(--fg-2);
+}
+
+.review-detail-facts {
+	display: grid;
+	gap: 2px;
+	margin: 4px 0 0;
+	font-size: 11px;
+}
+
+.review-detail-facts > div {
+	display: flex;
+	gap: 8px;
+}
+
+.review-detail-facts dt {
+	min-width: 8ch;
+	color: var(--fg-4);
+}
+
+.review-detail-facts dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.review-detail summary {
+	cursor: pointer;
+}
+
+.review-detail dl {
+	display: grid;
+	gap: 2px;
+	margin: 4px 0 0;
+}
+
+.review-detail dl > div {
+	display: flex;
+	gap: 8px;
+}
+
+.review-detail dt {
+	min-width: 6ch;
+	color: var(--fg-4);
+}
+
+.review-detail dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 1023px) {
+	.rail-facts,
+	.rail-binding {
+		display: none;
+	}
+
+	.rail-item {
+		max-width: 24ch;
 	}
 }

@@ -41,20 +41,21 @@ import {
 	MODE_WORDS,
 	OPERATION_WORDS,
 	operationWordsFor,
+	PROFILE_WORDS,
+	protectionWords,
 	REFUSAL_WORDS,
 	runEndWordsFor,
 	runStripWords,
-	stopInFlight,
 	terminalCommandIn,
 	terminalCommandWords,
 } from "../model/workbench.ts";
 import type {
-	CodexStatusInfo,
 	CodexUsageSummary,
 	MessagePart,
 	OpenMessage,
 	TranscriptItem,
 	TranscriptMessage,
+	WorkbenchInterrupt,
 	WorkbenchIntervention,
 } from "../model/workbench-wire.ts";
 import { ConnectionGlyph } from "../ui/marks.tsx";
@@ -170,7 +171,7 @@ const CONTROL_WORDS: Readonly<Record<keyof ActivityDescriptor["providerControls"
 };
 
 /**
- * What the source said about its activity reports. Words only: the offers above, session control and execution protection decide what
+ * What the source said about its activity reports. Words only: the offers above, session authority and execution protection decide what
  * this page may request, and none of them reads this.
  */
 function ActivityDescriptorView({ descriptor }: { descriptor: ActivityDescriptor | null }): ReactElement | null {
@@ -832,59 +833,19 @@ const MODE_HINT: Readonly<Record<(typeof MODES)[number]["id"], string>> = {
 	queue: `${OPERATION_WORDS.queue.delivery} It is only requested here; you approve it in the attached terminal, and it may use the model and cost money. Its text is also kept in this store's interventions folder (as endo steer does), outside the event log, even if you decline it. Ctrl+Enter requests it.`,
 };
 
-/** The same delivery, said for a request this page's session control covers: nobody is asked, and it is recorded as such. */
+/** The same delivery, said for a request this page's session authority covers: nobody is asked, and it is recorded as such. */
 const COVERED_HINT: Readonly<Record<(typeof MODES)[number]["id"], string>> = {
 	prompt:
-		"Sends a NEW prompt: it starts a run and is not an intervention. This page holds session control, so it is sent at once, without a terminal approval, and recorded as authorised by the session grant. It may use the model and cost money. Ctrl+Enter sends it.",
-	steer: `${OPERATION_WORDS.steer.delivery} This page holds session control, so it is sent at once, without a terminal approval, and recorded as authorised by the session grant. It may use the model and cost money. Its text is also kept in this store's interventions folder (as endo steer does), outside the event log. Ctrl+Enter sends it.`,
-	queue: `${OPERATION_WORDS.queue.delivery} This page holds session control, so it is sent at once, without a terminal approval, and recorded as authorised by the session grant. It may use the model and cost money. Its text is also kept in this store's interventions folder (as endo steer does), outside the event log. Ctrl+Enter sends it.`,
+		"Sends a NEW prompt: it starts a run and is not an intervention. This page holds session authority, so it is sent at once, without a terminal approval, and recorded as authorised by the session authority. It may use the model and cost money. Ctrl+Enter sends it.",
+	steer: `${OPERATION_WORDS.steer.delivery} This page holds session authority, so it is sent at once, without a terminal approval, and recorded as authorised by the session authority. It may use the model and cost money. Its text is also kept in this store's interventions folder (as endo steer does), outside the event log. Ctrl+Enter sends it.`,
+	queue: `${OPERATION_WORDS.queue.delivery} This page holds session authority, so it is sent at once, without a terminal approval, and recorded as authorised by the session authority. It may use the model and cost money. Its text is also kept in this store's interventions folder (as endo steer does), outside the event log. Ctrl+Enter sends it.`,
 };
 
 /**
  * The launch's mode and this page's standing, above the input: which mode was asked for and which is in effect, why a requested mode is
- * not, whether session control is on, what it permits, where and until when. It displays what the broker said. It asks for nothing:
+ * not, whether session authority is on, what it permits, where and until when. It displays what the broker said. It asks for nothing:
  * the only control here REDUCES what this page may do, and a new grant is a code from the terminal, typed below like any pairing code.
  */
-/** Read-only display of pending native Codex approvals. Never offers an Approve/Allow button in the browser. */
-function CodexNativeApprovals({ codex }: { codex: CodexStatusInfo | undefined }): ReactElement | null {
-	if (codex === undefined || codex.pendingNativeApprovals.length === 0) return null;
-	return (
-		<section
-			className="codex-approval-banner"
-			data-testid="codex-native-approvals"
-			aria-label="Pending native Codex approvals"
-			aria-live="polite"
-		>
-			<div className="codex-approval-head">
-				<span className="chip-ref">Terminal action required</span>
-				<strong>
-					{codex.pendingNativeApprovals.length === 1
-						? "1 native Codex approval waiting on the attached terminal"
-						: `${codex.pendingNativeApprovals.length} native Codex approvals waiting on the attached terminal`}
-				</strong>
-			</div>
-			<ul className="plain codex-approval-list">
-				{codex.pendingNativeApprovals.map((req) => (
-					<li key={req.requestId} className="codex-approval-item" data-testid="codex-native-approval-item">
-						<p className="small">
-							<span className="mono">{req.approvalKind}</span> <span className="dim">({req.nativeMethod})</span>{" "}
-							· scope: <span>one-time only (Endophasia does not allow session or policy broadening)</span>
-						</p>
-						<p className="codex-approval-summary">
-							<code>{req.summary}</code>
-						</p>
-					</li>
-				))}
-			</ul>
-			<p className="dim small">
-				Resolve on the attached terminal (<span className="mono">ALLOW ONCE</span>,{" "}
-				<span className="mono">CANCEL</span>, or decline). This page is read-only and cannot approve native Codex
-				requests.
-			</p>
-		</section>
-	);
-}
-
 function formatTokenCount(n: number | null | undefined): string {
 	return n === null || n === undefined ? "unavailable" : n.toLocaleString("en-US");
 }
@@ -937,23 +898,62 @@ function CodexUsageFacts({
 	);
 }
 
+/**
+ * What governs the next request and what bounds the agent, in the broker's own words, from `GET authority`.
+ *
+ * The two are independent and are drawn independently: `mode` is the authority to SEND (Everyday when a standing session authority
+ * covers it; otherwise Strict, and the reason says why), and `protection` is what bounds the agent's effects, which is a profile the
+ * operator asked for plus the state the attached process observed. A profile is never called enforced unless it was observed enforced.
+ */
 function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
-	const { status, grant } = wb.state;
+	const { status, grant, authority } = wb.state;
 	if (status === null || status.connection !== "connected") return null;
-	const { mode, protection, sessionControl: control, codex } = status;
 	const isCodex = status.harness === "codex";
-	const until =
-		control.expiresAtMs === null ? "" : new Date(control.expiresAtMs).toLocaleTimeString([], { hour12: false });
-	const held = control.state === "active" && control.holder && grant !== null;
+	const codex = status.codex;
+	// The authority's own route is the only place the mode in effect and the standing authority are readable; an older broker that does
+	// not serve it leaves the panel with what `status` honestly says, and says so.
+	const view = authority;
+	if (view === null) {
+		return (
+			<section
+				className="authority"
+				data-testid="authority"
+				data-requested={status.mode.requested}
+				data-effective={status.mode.effective}
+				data-control="off"
+				aria-label="Mode and session authority"
+			>
+				<p className="authority-line">
+					<span className="chip-ref" data-testid="authority-mode">
+						Mode: {MODE_WORDS[status.mode.effective]}
+					</span>{" "}
+					<span data-testid="authority-control">
+						Every prompt, steer, queue and stop is approved in the attached terminal.
+					</span>
+				</p>
+			</section>
+		);
+	}
+	const { mode, protection } = view;
+	const a = view.authority;
+	const until = a.endsAtMs === null ? "" : new Date(a.endsAtMs).toLocaleTimeString([], { hour12: false });
+	const held = a.state === "active" && a.holder && grant !== null;
 	const fallback = mode.effective !== mode.requested;
+	// No configured budget is said as exactly that: an authority with no end and no send count is not drawn as a countdown.
+	const budget =
+		a.endsAtMs === null && a.sendsLeft === null
+			? "no configured budget"
+			: `${a.endsAtMs === null ? "no time limit" : `until ${until} (browser clock)`}${a.sendsLeft === null ? "" : ` · ${a.sendsLeft} sends left`}`;
 	return (
 		<section
 			className="authority"
 			data-testid="authority"
 			data-requested={mode.requested}
 			data-effective={mode.effective}
-			data-control={held ? "held" : control.state === "active" ? "other" : "off"}
-			aria-label="Mode and session control"
+			data-control={held ? "held" : a.state === "active" ? "other" : "off"}
+			data-protection={protection.state}
+			data-profile={protection.profile}
+			aria-label="Mode and session authority"
 		>
 			<p className="authority-line">
 				<span className="chip-ref" data-testid="authority-mode">
@@ -970,18 +970,31 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 				) : null}
 				{held ? (
 					<strong data-testid="authority-control">
-						Session control on · {control.operations.join(", ")} · until {until} (browser clock) ·{" "}
-						{control.sendsLeft} sends left
+						Session authority on · {a.operations.join(", ")} · {budget}
 					</strong>
 				) : (
 					<span data-testid="authority-control">
-						{isCodex
-							? "Strict-only: every prompt, turn interruption and native Codex approval is confirmed on the attached terminal."
-							: mode.effective === "strict"
-								? "Every prompt, steer, queue and stop is approved in the attached terminal."
-								: control.state === "active"
-									? `Session control is held by another page until ${until} (browser clock). This page can read and ask.`
-									: `Session control off${control.ended === null ? "" : ` (the last grant ended: ${CONTROL_END_WORDS[control.ended] ?? control.ended})`}. Every request waits for the terminal.`}
+						{a.state === "active"
+							? "A different page holds session authority. Sends from this page require terminal approval."
+							: mode.requested === "strict" && a.ended === null
+								? "Sends require approval in the attached terminal."
+								: `Session authority off${a.ended === null ? "" : ` (it ended: ${CONTROL_END_WORDS[a.ended] ?? a.ended})`}. Every request waits for the terminal.`}
+					</span>
+				)}{" "}
+				{isCodex ? (
+					<span className="dim small">· Native Codex approvals are always one-time and terminal-only.</span>
+				) : null}
+				{/* Said on the line only when it is a warning: an enforced boundary is the expected case, and its mechanism is in the
+				    disclosure beside the limitations. An unenforced one is what the operator must know before trusting a covered send. */}
+				{protection.state === "enforced" ? null : (
+					<span
+						className="dim authority-protection"
+						data-testid="authority-protection"
+						title={protection.limitations.join(" ")}
+					>
+						{"· "}
+						{protection.profile === "none" ? "" : `${PROFILE_WORDS[protection.profile]} · `}
+						{protectionWords(view)}
 					</span>
 				)}
 				{held ? (
@@ -991,16 +1004,17 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 						data-testid="authority-relinquish"
 						onClick={() => void wb.relinquish()}
 					>
-						Give up session control
+						Give up session authority
 					</button>
 				) : null}
 			</p>
 			{held ? (
 				<p className="dim small" data-testid="authority-scope">
-					In <span className="mono">{control.workspaceRoot}</span>, for this session only. Covered requests are
-					sent without asking in the terminal and are recorded as authorised by the session grant. It cannot be
-					renewed or widened from this page; a reload ends it. Sending an attempt is still approved in the
-					terminal.
+					In <span className="mono">{a.workspaceRoot}</span>, for this session only, established by{" "}
+					{a.basis === null ? "the operator" : a.basis.replace(/-/g, " ")}. Covered requests are sent without
+					asking in the terminal and are recorded as authorised by the session authority, never as a typed
+					approval. It cannot be renewed or widened from this page; a reload keeps it for this browser, and pairing
+					another browser ends it. Sending an attempt is still approved in the terminal.
 				</p>
 			) : null}
 			{fallback ? (
@@ -1008,27 +1022,29 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 					{MODE_WORDS[mode.requested]} was requested and is not in effect: {mode.reason ?? "no reason was given"}
 				</p>
 			) : null}
-			{fallback && protection.limitations.length > 1 ? (
-				<details className="dim small">
-					<summary>What else the attached process observed</summary>
+			{/* What the process observed about the boundary, shown where it is a warning. An unobserved boundary is said on the line; its
+			    limitations stay behind this disclosure, one line, and only where there is something wrong to read. */}
+			{held && protection.state !== "enforced" && protection.limitations.length > 0 ? (
+				<details className="dim small" data-testid="authority-limitations">
+					<summary>What the attached process observed about what bounds the agent</summary>
 					<ul>
-						{protection.limitations.slice(1).map((line) => (
+						{protection.limitations.map((line) => (
 							<li key={line}>{line}</li>
 						))}
 					</ul>
 				</details>
 			) : null}
-			{mode.effective !== "strict" && !held && grant !== null ? (
+			{mode.requested === "everyday" && !held && grant !== null ? (
 				<Pairing
 					wb={wb}
-					hint="For session control, type `control` in the attached terminal: it says what the code grants, and shows it. Entering a code here pairs this page again; only a code the terminal marked carries control."
+					hint="For session authority, type `control` in the attached terminal. It says whether authority is available and what the code covers. Entering a code here pairs this page again."
 				/>
 			) : null}
 		</section>
 	);
 }
 
-function Composer({ wb }: { wb: Workbench }): ReactElement {
+function Composer({ wb, onStage }: { wb: Workbench; onStage?(text: string): boolean }): ReactElement {
 	const { draft, setDraft, mode, setMode } = wb;
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -1037,11 +1053,12 @@ function Composer({ wb }: { wb: Workbench }): ReactElement {
 	const promptOpen = mode === "prompt" && commandOpen(wb.state.command);
 	// The terminal's own command is not a message: from here it would reach the agent as chat (REVIEW-PILOT-001, run 1).
 	const asCommand = terminalCommandIn(draft);
+	const canStage = mode === "prompt" && asCommand === null && wb.state.status?.target != null;
 	const ok = offer.offered && !sending && !promptOpen && asCommand === null && draft.trim() !== "";
 	const label = MODES.find((m) => m.id === mode)!.label;
 	// Words only: whether a request is authorised by the grant is the broker's decision when it arrives.
 	const isCodex = wb.state.status?.harness === "codex";
-	const covered = controlCovers(wb.state.status, mode);
+	const covered = controlCovers(wb.state.authority, mode);
 	const hint = covered
 		? COVERED_HINT[mode]
 		: isCodex && mode === "steer"
@@ -1136,6 +1153,22 @@ function Composer({ wb }: { wb: Workbench }): ReactElement {
 				>
 					{offer.offered ? hint : (offer.reason ?? "")}
 				</p>
+				{onStage === undefined || draft.trim() === "" ? null : (
+					<button
+						type="button"
+						className="btn quiet"
+						data-testid="stage"
+						disabled={!canStage}
+						title="Hold this prompt in the window so it can be read whole and released later. Holding it asks the agent for nothing."
+						onClick={() => {
+							if (!canStage || !onStage(draft)) return;
+							setDraft("");
+							field.current?.focus();
+						}}
+					>
+						Hold
+					</button>
+				)}
 				<button
 					type="submit"
 					className="btn"
@@ -1150,92 +1183,122 @@ function Composer({ wb }: { wb: Workbench }): ReactElement {
 	);
 }
 
-/** STOP: in the run strip, because it is a control on the run, not a message. It only requests; Pi answers once the run is idle. */
+/**
+ * STOP: in the run strip, because it is a control on the run, not a message.
+ *
+ * One bound operator act: `interrupt/request` names the run this page saw (`targetTurnId`), so a finished run can never stop its
+ * successor. The four outcomes are the runtime's own words and are never rounded up: `accepted` is "stop requested", and only
+ * `confirmed-interrupted` — the run observed to end as aborted — is "interrupted".
+ */
 function StopControl({ wb }: { wb: Workbench }): ReactElement | null {
-	const { status, grant } = wb.state;
+	const { status, grant, authority, interrupt, interruptTarget } = wb.state;
 	const harness = status?.harness;
-	const isCodex = harness === "codex";
-	const runtimeName = harnessDisplayName(harness);
 	const stopWords = operationWordsFor("stop", harness);
-	const stop = stopInFlight(wb.state);
+	const covered = controlCovers(authority, "stop");
 	if (status === null || status.connection !== "connected") return null;
-	if (stop !== null) {
-		const st = stop.state;
+	const view = interrupt.view;
+	if (interrupt.pending || view !== null) {
+		const state = interrupt.pending ? "requesting" : (view?.state ?? "requesting");
 		return (
-			<span className="stop-control" data-testid="stop-status" data-state={st}>
-				<strong>
-					{st === "awaiting-approval"
-						? "Stop requested · awaiting terminal approval"
-						: st === "dispatching"
-							? stop.authorizedBy === "session-grant"
-								? `Stop authorised by the session grant · dispatching to ${runtimeName}`
-								: `Stop approved · dispatching to ${runtimeName}`
-							: isCodex
-								? "Targeted turn/interrupt sent to Codex · waiting for acknowledgement"
-								: "Stop dispatched to Pi · reply pending until the run is idle"}
-				</strong>
-				{st === "awaiting-approval" ? (
+			<span className="stop-control" data-testid="stop-status" data-state={state}>
+				<strong>{interruptWords(wb.state.interrupt)}</strong>
+				{state === "requesting" ? null : (
 					<button
 						type="button"
-						className="btn small-btn"
-						data-testid="stop-withdraw"
-						onClick={() => void wb.withdraw(stop.proposalId)}
+						className="btn quiet small-btn"
+						data-testid="stop-dismiss"
+						onClick={() => wb.dismissInterrupt()}
 					>
-						Withdraw
+						Dismiss
 					</button>
-				) : null}
+				)}
 			</span>
 		);
 	}
 	if (status.run !== "active") return null;
 	const offer = status.offers.stop;
-	const usable = offer.offered && grant !== null;
-	// A stop does not wait behind an unapproved steer or queue: it cancels it. Said before the click, and again that the stop is approved
-	// in the terminal like any other request: this page never approves anything.
-	const superseded = wb.state.interventions.find((x) => x.state === "awaiting-approval" && x.operation !== "stop");
-	// The whole sentence is shown when it matters (it cancels something, or cannot be requested); otherwise a short clause is shown and the
-	// sentence stays as the button's description for assistive technology and the tooltip.
-	const showAll = superseded !== undefined || grant === null || !offer.offered;
-	// Under session control a stop is sent in its own request: it waits for no question and no other request.
-	const covered = controlCovers(status, "stop");
+	const usable = offer.offered && grant !== null && covered && interruptTarget !== null;
+	const reason = (() => {
+		if (grant === null) return "Pair this page to request a stop.";
+		if (!offer.offered) return offer.reason ?? "";
+		if (!covered)
+			return "This page holds no session authority that covers interruption, so nothing was sent. Interrupt the run on the attached terminal.";
+		if (interruptTarget === null) return "No exact active run has been read. Refresh before requesting a stop.";
+		return `${stopWords.delivery} This page holds the session authority and requests interruption only for the named run, without a terminal approval.`;
+	})();
 	return (
 		<span className="stop-control">
 			<button
 				type="button"
 				className="btn small-btn"
 				data-testid="stop"
+				data-turn={interruptTarget}
+				title={interruptTarget === null ? undefined : `Request interruption of ${interruptTarget}.`}
 				disabled={!usable}
 				aria-describedby="stop-reason"
-				onClick={() => void wb.intervene("stop", null)}
+				onClick={() => {
+					if (interruptTarget !== null) void wb.interrupt(interruptTarget);
+				}}
 			>
 				{covered ? "Stop" : "Request stop"}
 			</button>
-			{showAll ? null : (
-				<span className="dim small stop-short" aria-hidden="true">
-					{covered ? "sent at once · session control" : "approve in the terminal"}
-				</span>
-			)}
+			{/* The clause beside the button, and the whole sentence as the control's description: a disabled control is not a wall of text. */}
+			<span className="dim small stop-short" data-offered={grant !== null && offer.offered}>
+				{grant === null
+					? "pair this page to request a stop"
+					: !offer.offered
+						? harness === "pi"
+							? "use the attached terminal"
+							: "not offered now"
+						: !covered
+							? "use the attached terminal"
+							: interruptTarget === null
+								? "waiting for the exact active run"
+								: "no terminal approval required"}
+			</span>
 			<span
-				className={showAll ? "dim small" : "dim small sr-only"}
+				className="dim small sr-only"
 				id="stop-reason"
 				data-testid="stop-reason"
 				data-offered={grant !== null && offer.offered}
-				title={offer.offered ? stopWords.delivery : (offer.reason ?? "")}
-				data-supersedes={superseded?.operation ?? ""}
+				title={reason}
 			>
-				{grant === null
-					? "Pair this page to request a stop."
-					: offer.offered
-						? `${stopWords.delivery} ${covered ? "This page holds session control, so it is sent at once, without a terminal approval, and recorded as authorised by the session grant." : "You approve it in the terminal."}${
-								superseded === undefined
-									? ""
-									: ` Requesting it cancels the ${superseded.operation} now waiting for approval: that ${superseded.operation} will not be sent.`
-							}`
-						: (offer.reason ?? "")}
+				{reason}
 			</span>
 		</span>
 	);
 }
+
+/** An interruption's own outcome, in words that never say "stopped" before the run was seen to end. */
+function interruptWords(interrupt: { view: WorkbenchInterrupt | null; pending: boolean }): string {
+	if (interrupt.pending) return "Stop requested · waiting for the runtime's answer";
+	const view = interrupt.view;
+	if (view === null) return "Stop requested";
+	if (view.state === "pending") return "Stop requested · waiting for acknowledgement";
+	if (view.state === "accepted" && view.runEnded === "completed")
+		return "Stop acknowledged · the run completed normally";
+	if (view.state === "accepted") return "Stop requested · the runtime accepted it · not yet confirmed interrupted";
+	if (view.state === "confirmed-interrupted")
+		return `Interrupted · the run was observed to end as ${view.runEnded ?? "aborted"}`;
+	if (view.state === "unknown" && view.reason === "target-unavailable")
+		return "Stop not sent · the exact run could not be established";
+	if (view.state === "unknown")
+		return view.reason === "no-run"
+			? "Nothing to interrupt · no run was open when the request was read"
+			: "Stop outcome unknown · no conclusive reply was received";
+	return `Stop refused · ${STOP_REFUSAL_WORDS[view.reason ?? ""] ?? view.reason ?? "the runtime refused it"}`;
+}
+
+const STOP_REFUSAL_WORDS: Readonly<Record<string, string>> = {
+	"no-run": "no run was open",
+	"needs-terminal": "the runtime left it to the attached terminal",
+	"authorization-required": "this policy requires the interruption on the attached terminal",
+	"stale-turn": "that run is no longer the one open",
+	"run-gone": "the run ended before the request arrived",
+	"not-authorized": "the request was not authorised",
+	"superseded-by-stop": "another stop already covered this run",
+	"supersedes-pending": "it cancelled a request that was waiting",
+};
 
 /**
  * The scrolling part of the conversation: it follows the newest item while the reader is at the bottom, and when the reader has scrolled
@@ -1333,6 +1396,8 @@ export function LiveConversation({
 	trailing,
 	arrival,
 	beacon,
+	review,
+	onStage,
 }: {
 	wb: Workbench;
 	project: ProjectApi;
@@ -1348,6 +1413,10 @@ export function LiveConversation({
 	arrival?: ReactNode;
 	/** Field appearance: a line under the run strip while something waits for the terminal. Text only, never a control. */
 	beacon?: ReactNode;
+	/** What is waiting on you, above the conversation: folded to one line until it is opened. */
+	review?: ReactNode;
+	/** Hold the composer's text without sending it. Absent where there is nothing to hold it for. */
+	onStage?(text: string): boolean;
 }): ReactElement {
 	const { state } = wb;
 	const words = runStripWords(state.status, state.unreachable);
@@ -1485,6 +1554,7 @@ export function LiveConversation({
 					/>
 				</div>
 				<NextStepStrip wb={wb} workspace={workspace} view={view} onTask={() => project.setView("task")} />
+				{review}
 				{beacon}
 				<div
 					className="live-view"
@@ -1548,9 +1618,8 @@ export function LiveConversation({
 						request={(attempt) => <AttemptRequest wb={wb} attempt={attempt} onSettled={workspace.refresh} />}
 					/>
 				</div>
-				<CodexNativeApprovals codex={state.status?.codex} />
 				<AuthorityStrip wb={wb} />
-				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} />}
+				{state.grant === null ? <Pairing wb={wb} /> : <Composer wb={wb} onStage={onStage} />}
 			</section>
 		</PanelBoundary>
 	);
@@ -1749,8 +1818,8 @@ export function LiveContext({
 							<li key={op} data-testid={`offer-${op}`}>
 								<strong>{op === "prompt" ? "Prompt" : OPERATION_WORDS[op].name}</strong> —{" "}
 								{o?.offered
-									? controlCovers(status, op)
-										? `available: ${gist}, sent under this page's session control (no terminal approval)`
+									? controlCovers(wb.state.authority, op)
+										? `available: ${gist}, sent under this page's session authority (no terminal approval)`
 										: `available: ${gist}, approved in the attached terminal`
 									: `unavailable: ${lower(o?.reason ?? "not read yet")}`}
 							</li>

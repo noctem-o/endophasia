@@ -11,6 +11,13 @@ import { Note } from "../ui/text.tsx";
 
 const STALE_MS = 5 * 60_000;
 const formatTime = (epoch: number) => new Date(epoch).toISOString();
+/** How long before the read the newest event was written, in words. Provenance: recency, not a judgement of the history. */
+function elapsed(ms: number): string {
+	const minutes = Math.round(ms / 60_000);
+	if (minutes < 60) return `${minutes} min`;
+	const hours = Math.round(minutes / 60);
+	return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
+}
 
 export interface ObserveHandoff {
 	stream: CockpitStreamKey | null;
@@ -41,8 +48,8 @@ function Standing({ row, readAt }: { row: CockpitStream; readAt: number }) {
 			) : (
 				<span>
 					{" "}
-					· {readAt - last >= STALE_MS ? "Stale" : "Last recorded"}{" "}
-					<time dateTime={formatTime(last)}>{formatTime(last)}</time>
+					· newest event <time dateTime={formatTime(last)}>{formatTime(last)}</time>
+					{readAt - last >= STALE_MS ? ` (${elapsed(readAt - last)} before this read)` : ""}
 				</span>
 			)}
 			{row.eventsDatedAfterRead > 0 ? <span> · Some producer timestamps are ahead of this read</span> : null}
@@ -201,7 +208,11 @@ export function ConcurrentStreams({ refresh, handoff }: { refresh: number; hando
 	const position = focused ? handoff?.position : null;
 	return (
 		<div className="observe-streams">
-			<Panel id="stream-discovery" title="Attachment streams" subtitle="Independent histories · no global order">
+			<Panel
+				id="stream-discovery"
+				title="Attachment streams"
+				subtitle="Independent histories · no global order · reading one changes no live target"
+			>
 				{current === undefined ? (
 					<output>Discovering streams…</output>
 				) : current === null || current.mode === "unavailable" ? (
@@ -230,7 +241,7 @@ export function ConcurrentStreams({ refresh, handoff }: { refresh: number; hando
 										<div>
 											<Standing row={row} readAt={current.readAtMs} />
 										</div>
-										<small>Live connection not observed</small>
+										<small>Live connection not observed · selecting it steers nothing</small>
 									</li>
 								))}
 							</ul>
@@ -250,7 +261,10 @@ export function ConcurrentStreams({ refresh, handoff }: { refresh: number; hando
 			) : focused && current !== undefined ? (
 				<Note tone="warn">{handoffUnavailable} Choose an attachment to browse it without a handoff.</Note>
 			) : current != null && current.mode !== "unavailable" ? (
-				<p>Select an attachment stream to inspect its runtime and timeline.</p>
+				<p>
+					Select an attachment stream to inspect its runtime and timeline. Which stream you are reading is
+					independent of what a live control acts on: this view has no live control, and selects no target for one.
+				</p>
 			) : null}
 		</div>
 	);

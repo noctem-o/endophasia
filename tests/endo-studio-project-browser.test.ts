@@ -664,7 +664,7 @@ suite("nothing here can change the repository, authorise or run anything", () =>
 			.map((u) => u.replace(/^https?:\/\/[^/]+\/[^/]+/, ""))
 			.filter(
 				(u) =>
-					!/^\/api\/v0\/(workbench\/(status|transcript|pair|project|project\/diff|workspace)|develop\/|snapshot)/.test(
+					!/^\/api\/v0\/(workbench\/(status|transcript|pair|project|project\/diff|workspace|authority|interrupt)|develop\/|snapshot)/.test(
 						u,
 					),
 			);
@@ -676,18 +676,21 @@ suite("nothing here can change the repository, authorise or run anything", () =>
 		expect(urls.some((u) => u.includes("tokenizer") || u.includes("src%2F") || u.includes("/src/"))).toBe(false);
 	});
 
-	it("leaves STOP, STEER, QUEUE and prompt exactly as governed as before: requested here, approved only in the terminal", async () => {
+	it("does not offer a browser stop without interruption authority", async () => {
 		const { page, approval, desk } = await open(1440, 900);
 		await page.waitFor("document.querySelector('[data-testid=change-row]')");
 		await choose(page, "tokenizer.ts");
-		await page.click("[data-testid=stop]");
-		await page.waitFor("document.querySelector('[data-testid=stop-status]')");
-		expect(await page.text("[data-testid=stop-status]")).toContain("Stop requested · awaiting terminal approval");
-		const request = await approval.waitForRequest();
-		expect(request.operation).toBe("stop");
-		// Reading a diff approved nothing: no request reached the desk.
+		// Interruption is its own request class and only a session authority covers it. This page holds none, so it offers no stop of its
+		// own: the attached terminal is the way, and the clause beside the disabled control says so.
+		expect(await page.text("[data-testid=stop]")).toBe("Request stop");
+		expect(await page.eval<boolean>("document.querySelector('[data-testid=stop]').disabled")).toBe(true);
+		expect(await page.eval<string>("document.querySelector('.stop-short')?.textContent ?? ''")).toContain(
+			"use the attached terminal",
+		);
+		// Reading a diff approved nothing and asked nothing.
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		expect(desk.applyCalls).toEqual([]);
+		expect(approval.requests).toEqual([]);
 	});
 });
 
@@ -726,11 +729,11 @@ suite("what Opus's second review found, pinned", () => {
 		const { page } = await open(1440, 900);
 		expect(await page.text("[data-testid=run-strip-session]")).toContain("pi.fake-session-1");
 		const visible = await page.eval<string>("document.querySelector('.stop-short')?.textContent ?? ''");
-		expect(visible).toContain("approve in the terminal");
+		expect(visible).toContain("use the attached terminal");
 		expect(
 			await page.eval<string>("document.querySelector('[data-testid=stop]').getAttribute('aria-describedby')"),
 		).toBe("stop-reason");
-		expect(await page.text("[data-testid=stop-reason]")).toContain("Asks Pi to abort the run that is open");
+		expect(await page.text("[data-testid=stop-reason]")).toContain("Interrupt the run on the attached terminal");
 		expect(
 			await page.eval<boolean>("document.querySelector('[data-testid=stop-reason]').classList.contains('sr-only')"),
 		).toBe(true);

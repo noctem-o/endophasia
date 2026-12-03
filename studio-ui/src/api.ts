@@ -63,8 +63,11 @@ import {
 } from "./model/representation-wire.ts";
 import type { ReadRequest } from "./model/state.ts";
 import {
+	readWorkbenchAuthority,
 	readWorkbenchCommand,
 	readWorkbenchGrant,
+	readWorkbenchInterrupt,
+	readWorkbenchInterruptTarget,
 	readWorkbenchIntervention,
 	readWorkbenchStatus,
 	readWorkbenchTranscript,
@@ -323,6 +326,9 @@ export async function fetchWorkbench(
 		if (!/^[A-Za-z0-9-]{1,16}$/.test(request.code)) return bad("A pairing code is letters, digits and one hyphen.");
 		route = "./api/v0/workbench/pair";
 		body = JSON.stringify({ code: request.code });
+	} else if (request.kind === "resume-pairing") {
+		route = "./api/v0/workbench/pair/resume";
+		body = "{}";
 	} else if (request.kind === "propose") {
 		route = "./api/v0/workbench/prompt/propose";
 		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
@@ -349,6 +355,20 @@ export async function fetchWorkbench(
 			return bad("Invalid intervention reference.");
 		route = `./api/v0/workbench/intervention/${request.kind === "withdraw" ? "discard" : "check"}`;
 		body = JSON.stringify({ proposalId: request.proposalId });
+	} else if (request.kind === "authority") {
+		route = "./api/v0/workbench/authority";
+	} else if (request.kind === "interrupt-target") {
+		route = "./api/v0/workbench/interrupt/target";
+	} else if (request.kind === "interrupt") {
+		// One operator act against the run that is open, named as this page saw it: a successor run is never touched.
+		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
+		if (request.targetTurnId.length === 0 || request.targetTurnId.length > 256) return bad("Invalid turn reference.");
+		route = "./api/v0/workbench/interrupt/request";
+		body = JSON.stringify({ targetTurnId: request.targetTurnId, nonce: request.nonce });
+	} else if (request.kind === "interrupt-view") {
+		if (!/^endo\.evidence\.intervention\.proposal\.[0-9a-f]{64}$/.test(request.requestId))
+			return bad("Invalid interruption reference.");
+		route = `./api/v0/workbench/interrupt/${request.requestId}`;
 	} else if (request.kind === "command" || request.kind === "discard") {
 		if (!/^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(request.proposalId))
 			return bad("Invalid prompt reference.");
@@ -361,7 +381,7 @@ export async function fetchWorkbench(
 	try {
 		const response = await fetch(new URL(route, document.baseURI), {
 			method: body === null ? "GET" : "POST",
-			credentials: "omit",
+			credentials: "same-origin",
 			referrerPolicy: "no-referrer",
 			redirect: "error",
 			cache: "no-store",
@@ -373,6 +393,7 @@ export async function fetchWorkbench(
 			...(body === null ? {} : { body }),
 			signal: AbortSignal.any([cancel, timeout]),
 		});
+		if (response.status === 204 && request.kind === "resume-pairing") return { kind: "absent" };
 		let json: unknown = null;
 		try {
 			json = await response.json();
@@ -396,9 +417,18 @@ export async function fetchWorkbench(
 		} else if (request.kind === "relinquish") {
 			const record = readWorkbenchStatus(json);
 			if (record !== null) return { kind: "status", record };
-		} else if (request.kind === "pair") {
+		} else if (request.kind === "pair" || request.kind === "resume-pairing") {
 			const record = readWorkbenchGrant(json);
 			if (record !== null) return { kind: "grant", record };
+		} else if (request.kind === "authority") {
+			const record = readWorkbenchAuthority(json);
+			if (record !== null) return { kind: "authority", record };
+		} else if (request.kind === "interrupt-target") {
+			const record = readWorkbenchInterruptTarget(json);
+			if (record !== null) return { kind: "interrupt-target", record };
+		} else if (request.kind === "interrupt" || request.kind === "interrupt-view") {
+			const record = readWorkbenchInterrupt(json);
+			if (record !== null) return { kind: "interrupt", record };
 		} else if (request.kind === "intervene" || request.kind === "withdraw" || request.kind === "check") {
 			const record = readWorkbenchIntervention(json);
 			if (record !== null) return { kind: "intervention", record };

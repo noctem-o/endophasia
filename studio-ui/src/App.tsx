@@ -26,6 +26,7 @@ import { useObserve } from "./use-observe.ts";
 import { useOmp } from "./use-omp.ts";
 import { useProject } from "./use-project.ts";
 import { useRepresentations } from "./use-representations.ts";
+import { useSupervisor } from "./use-supervisor.ts";
 import { useWorkbench } from "./use-workbench.ts";
 import { useWorkspace } from "./use-workspace.ts";
 
@@ -66,11 +67,22 @@ export function App(): ReactElement {
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const workbench = useWorkbench(workspace === "develop", workspace === "coordinator");
+	// Prompts held in this window before anything is asked of the agent. Memory only, bound to the attachment the controls act on.
+	const supervisor = useSupervisor(
+		workbench.state.grant === null ? null : (workbench.state.status?.target ?? null),
+		workbench.propose,
+	);
 	const workbenchOn = workbench.state.availability === "available";
-	// Words only (DEVELOP-UX-002): what the broker last said this page holds. The broker decides what any request is authorised by.
+	// Words only (DEVELOP-UX-002): what the broker last said this page holds, from the authority route where the broker serves one and from
+	// the status field it replaced otherwise. The broker decides what any request is authorised by; this page only names it.
+	const authority = workbench.state.authority;
 	const heldControl = workbench.state.status?.sessionControl;
 	const controlHeld =
-		workbenchOn && workbench.state.grant !== null && heldControl?.state === "active" && heldControl.holder === true;
+		workbenchOn &&
+		workbench.state.grant !== null &&
+		(authority === null
+			? heldControl?.state === "active" && heldControl.holder === true
+			: authority.authority.state === "active" && authority.authority.holder);
 	// A workspace host: the project's tasks and evidence, writable after pairing, with no harness (`endo workspace open`).
 	const workspaceHost = workbench.state.availability === "workspace";
 	const launchId = workbench.state.launchId;
@@ -281,7 +293,7 @@ export function App(): ReactElement {
 							? "Coordinator can read the paired workspace's recorded status. It cannot change a task, session, check, approval or grant."
 							: workbenchOn
 								? controlHeld
-									? "This server is a workbench, and this page holds session control: the requests it covers are sent without a terminal approval, for a limited time, to one session, and are recorded as authorised by the session grant. Everything else is approved in the attached terminal."
+									? "This server is a workbench, and this page holds the session authority: the requests it covers are sent without a terminal approval, to one session, and are recorded as authorised by the session authority. Anything it does not cover is approved in the attached terminal."
 									: "This server is a workbench. The page can read and, once paired, ask for a prompt; only the operator in the attached terminal can approve one. It changes no store and runs no command itself."
 								: workspaceHost
 									? "This server is a workspace host. Once paired, the page can read the project's tasks and evidence and change task metadata. It runs no agent and no command, and cannot prompt, steer or stop anything."
@@ -306,7 +318,7 @@ export function App(): ReactElement {
 							? "Paired · read-only"
 							: "Read-only"
 						: workbenchOn || workspaceHost
-							? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session control on" : "paired"}`
+							? `${workspaceHost ? "Workspace" : "Workbench"} · ${workbench.state.grant === null ? "not paired" : controlHeld ? "paired · session authority on" : "paired"}`
 							: "Read-only"}
 				</span>
 				<span id="read-status" className="read-status" aria-live="polite">
@@ -364,58 +376,56 @@ export function App(): ReactElement {
 							<CompareWorkspace compare={compare} />
 						</>
 					) : workspace === "develop" ? (
-						<>
-							{observe.streams === "per-attachment" && develop.streamInventoryProblem !== null ? (
-								<div className="develop-stream-picker">
-									<Note tone="warn">{develop.streamInventoryProblem}</Note>
-								</div>
-							) : null}
-							{observe.streams === "per-attachment" && develop.availableStreams.length > 0 ? (
-								<div className="develop-stream-picker">
-									<label>
-										Recorded attachment{" "}
-										<select
-											value={develop.stream ?? "legacy"}
-											onChange={(event) => {
-												const selection = develop.availableStreams.find(
-													(stream) => stream === event.target.value,
-												);
-												if (selection !== undefined) develop.selectStream(selection);
-											}}
-										>
-											{develop.availableStreams.includes("legacy") ? null : (
-												<option value="legacy" disabled>
-													Select an attachment
-												</option>
-											)}
-											{develop.availableStreams.map((stream) => (
-												<option value={stream} key={stream}>
-													{stream === "legacy" ? "Legacy" : stream.slice(11)}
-												</option>
-											))}
-										</select>
-									</label>
-									<small>Recorded evidence only; live commands do not follow this selection.</small>
-								</div>
-							) : null}
-							<DevelopWorkspace
-								develop={develop}
-								onObserve={showObserve}
-								onCompare={showCompare}
-								observeBlocked={observeBlocked}
-								workbench={workbench}
-								project={project}
-								workspace={tasks}
-								omp={omp}
-								reasoning={reasoning}
-								onObserveLive={showObserveLive}
-								appearance={appearance}
-								paused={fieldPaused}
-								onPause={setFieldPaused}
-								atmosphere={atmosphere}
-								onAtmosphere={setAtmosphere}
-							/>
-						</>
+						<DevelopWorkspace
+							streams={develop.streamRows}
+							supervisor={supervisor}
+							develop={develop}
+							streamControl={
+								observe.streams !== "per-attachment" || develop.availableStreams.length === 0 ? null : (
+									<div className="develop-stream-picker">
+										<label>
+											<span className="sr-only">Recorded attachment to read</span>
+											<select
+												value={develop.stream ?? "legacy"}
+												onChange={(event) => {
+													const selection = develop.availableStreams.find(
+														(stream) => stream === event.target.value,
+													);
+													if (selection !== undefined) develop.selectStream(selection);
+												}}
+											>
+												{develop.availableStreams.includes("legacy") ? null : (
+													<option value="legacy" disabled>
+														Select an attachment
+													</option>
+												)}
+												{develop.availableStreams.map((stream) => (
+													<option value={stream} key={stream}>
+														{stream === "legacy" ? "Legacy" : stream.slice(11)}
+													</option>
+												))}
+											</select>
+										</label>
+										<small>Recorded evidence only; live controls do not follow this selection.</small>
+									</div>
+								)
+							}
+							streamProblem={develop.streamInventoryProblem}
+							onObserve={showObserve}
+							onCompare={showCompare}
+							observeBlocked={observeBlocked}
+							workbench={workbench}
+							project={project}
+							workspace={tasks}
+							omp={omp}
+							reasoning={reasoning}
+							onObserveLive={showObserveLive}
+							appearance={appearance}
+							paused={fieldPaused}
+							onPause={setFieldPaused}
+							atmosphere={atmosphere}
+							onAtmosphere={setAtmosphere}
+						/>
 					) : workspace === "evolve" ? (
 						<EvolveWorkspace evolve={evolve} />
 					) : workspace === "coordinator" ? (

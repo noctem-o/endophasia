@@ -1,7 +1,7 @@
 // One request at a time, no polling, no prefetch. Cancellation plus the reducer's request identity fence late responses. A read
 // happens when DEVELOP is first opened and when the operator asks (Refresh, a page of sessions, a session, a page of its activity).
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
-import type { CockpitStreamKey } from "../../cockpit/stream-contract.ts";
+import type { CockpitStream, CockpitStreamKey } from "../../cockpit/stream-contract.ts";
 import { fetchCockpitStreams, fetchDevelop } from "./api.ts";
 import { type DevelopRequest, initialDevelop, paced, reduceDevelop } from "./model/develop.ts";
 
@@ -15,8 +15,10 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 	const [stream, setStream] = useState<CockpitStreamKey | undefined>();
 	const [streamInventory, setStreamInventory] = useState<{
 		keys: CockpitStreamKey[];
+		/** The same streams with their standing, for the attachment rail: what each recording holds, and how current it is. */
+		rows: CockpitStream[];
 		problem: string | null;
-	}>({ keys: [], problem: null });
+	}>({ keys: [], rows: [], problem: null });
 	const selectedStream = useRef(stream);
 	const previousMode = useRef(mode);
 	const focusAfterRead = useRef<string | null>(null);
@@ -60,6 +62,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 					}
 					setStreamInventory({
 						keys,
+						rows: inventory.streams,
 						problem: inventory.discoveryComplete
 							? null
 							: "Attachment inventory incomplete. Other attachments may exist. Reload the list to try again.",
@@ -88,7 +91,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		cancel();
 		selectedStream.current = undefined;
 		setStream(undefined);
-		setStreamInventory({ keys: [], problem: null });
+		setStreamInventory({ keys: [], rows: [], problem: null });
 		latest.current = initialDevelop();
 		dispatch({ type: "reset" });
 		entered.current = active;
@@ -122,6 +125,21 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		focusAfterRead.current = null;
 	}, [active, state]);
 
+	/** Choose the stream the recorded reads are made on: dropping what was held, and reading the new stream's first page. */
+	const select = (selection: CockpitStreamKey | undefined) => {
+		if (
+			selection === selectedStream.current ||
+			(selection !== undefined && !streamInventory.keys.includes(selection))
+		)
+			return;
+		selectedStream.current = selection;
+		setStream(selection);
+		cancel();
+		latest.current = initialDevelop();
+		dispatch({ type: "reset" });
+		load({ kind: "list" });
+	};
+
 	return {
 		state,
 		dispatch,
@@ -129,19 +147,14 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		cancel,
 		stream,
 		availableStreams: streamInventory.keys,
+		streamRows: streamInventory.rows,
 		streamInventoryProblem: streamInventory.problem,
+		/** Select a stream by the key as text, for callers that hold a string (the attachment rail) rather than a typed key. */
+		selectStreamByKey: (selection: string | undefined) => {
+			select(selection as CockpitStreamKey | undefined);
+		},
 		selectStream: (selection: CockpitStreamKey | undefined) => {
-			if (
-				selection === selectedStream.current ||
-				(selection !== undefined && !streamInventory.keys.includes(selection))
-			)
-				return;
-			selectedStream.current = selection;
-			setStream(selection);
-			cancel();
-			latest.current = initialDevelop();
-			dispatch({ type: "reset" });
-			load({ kind: "list" });
+			select(selection);
 		},
 		refresh: () => load({ kind: "list" }, mode === "per-attachment"),
 		more: () => {

@@ -60,6 +60,7 @@ function makeSyntheticGitRepo(): string {
 async function launchCodexStudio(
 	options: {
 		scenario?: string;
+		mode?: "everyday" | "strict";
 		approver?: CodexWorkbenchApproverV0;
 		onNativeApprovalRequest?: CodexNativeApprovalHandlerV0;
 	} = {},
@@ -82,6 +83,7 @@ async function launchCodexStudio(
 		executable: FAKE_CODEX,
 		env: {
 			...baseEnv,
+			ENDO_DIGEST_KEY_FILE: join(makeTempDir("endo-codex-browser-key-"), "key.json"),
 			...(options.scenario === undefined ? {} : { FAKE_CODEX_SCENARIO: options.scenario }),
 		},
 		fingerprint: check.fingerprint,
@@ -98,6 +100,7 @@ async function launchCodexStudio(
 		adapter,
 		project: new GitProjectInspectorV0({ cwd: repo }),
 		approver: options.approver ?? (async () => ({ approved: true, mechanism: "terminal-phrase" })),
+		...(options.mode === undefined ? {} : { control: { mode: options.mode, workspaceRoot: repo } }),
 	});
 	await adapter.open();
 	const launched = await launchEndoCockpitV0({ root, uiDirectory: UI_DIR, workbench: broker, start: "develop" });
@@ -150,6 +153,49 @@ afterAll(async () => {
 });
 
 describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench (headless Chromium)", () => {
+	it("reports Everyday Codex scope and shows the terminal path after the page gives it up", async () => {
+		let asked = 0;
+		const studio = await launchCodexStudio({
+			mode: "everyday",
+			approver: async () => {
+				asked += 1;
+				return { approved: false, reason: "synthetic refusal" };
+			},
+		});
+		const page = await browser!.open(1440, 900);
+		cleanups.push(() => page.close());
+		await page.goto(studio.url);
+		await page.waitFor('document.querySelector("[data-testid=authority]")?.dataset.effective === "strict"');
+		const { code } = studio.broker.issuePairingCode({ control: true });
+		await fillInput(page, "[data-testid=pair-code]", code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor('document.querySelector("[data-testid=authority]")?.dataset.control === "held"');
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Everyday");
+		expect(await page.text("[data-testid=authority-control]")).toBe(
+			"Session authority on · prompt, steer, interrupt · no configured budget",
+		);
+		expect(await page.text("[data-testid=authority]")).toContain(
+			"Native Codex approvals are always one-time and terminal-only.",
+		);
+		await fillInput(page, "[data-testid=composer]", "Read the synthetic fixture.");
+		await page.click("[data-testid=send]");
+		await page.waitFor('document.querySelector("[data-testid=command-card]")?.dataset.state === "accepted"');
+		expect(asked).toBe(0);
+		await maybeShot(page, "everyday-codex-held");
+		await page.click("[data-testid=authority-relinquish]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=authority-control]")?.textContent.includes("this page gave it up")',
+		);
+		expect(await page.text("[data-testid=authority-mode]")).toBe("Mode: Strict");
+		expect(await page.text("[data-testid=authority]")).not.toContain("Strict-only");
+		expect(await page.text("[data-testid=authority-control]")).toBe(
+			"Session authority off (it ended: this page gave it up). Every request waits for the terminal.",
+		);
+		expect(await page.text("[data-testid=send]")).toBe("Request prompt");
+		await maybeShot(page, "everyday-codex-released");
+		expect(page.seen.problems).toEqual([]);
+	});
+
 	it("drives full Codex workbench flow: pairing, approval, streaming, reasoning provenance, tool/file-change activity, usage, Git context, Instrument + Field Storm, reload, and unsupported controls", async () => {
 		let pendingApproval: {
 			ctx: CodexWorkbenchApprovalContextV0;
@@ -283,17 +329,8 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 
 	it("renders unmistakable read-only pending native approval banner, targeted turn/interrupt flow, XSS-safe text, and disconnect teardown", async () => {
 		let resolveNative: ((d: ReturnType<typeof buildCodexNativeApprovalDecisionV0> | null) => void) | null = null;
-		let resolveStop: ((v: { approved: true; mechanism: "terminal-phrase" }) => void) | null = null;
 		const studio = await launchCodexStudio({
-			scenario: "native-approval-cmd",
-			approver: (ctx) => {
-				if (ctx.prompt.operation === "stop") {
-					return new Promise((resolve) => {
-						resolveStop = resolve as (v: { approved: true; mechanism: "terminal-phrase" }) => void;
-					});
-				}
-				return Promise.resolve({ approved: true, mechanism: "terminal-phrase" });
-			},
+			scenario: "native-approval-cmd,interrupt-ack-only",
 			onNativeApprovalRequest: (_req, signal) =>
 				new Promise((resolve) => {
 					resolveNative = resolve;
@@ -307,8 +344,11 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		await page.goto(studio.url);
 		await page.waitFor('document.querySelector("[data-testid=pair-code]")');
 
-		const { code } = studio.broker.issuePairingCode();
-		await fillInput(page, "[data-testid=pair-code]", code);
+		// A code that carries authority over interruption alone: Codex stays Strict-only for prompts, steers and native approvals, and a
+		// turn interruption is one operator act the page may make without a terminal question.
+		const issued = studio.broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fillInput(page, "[data-testid=pair-code]", issued.code);
 		await page.click("[data-testid=pair-submit]");
 		await page.waitFor('document.querySelector("[data-testid=composer]")');
 
@@ -316,38 +356,40 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		await fillInput(page, "[data-testid=composer]", "Run tests via command execution.");
 		await page.click("[data-testid=send]");
 
-		// Wait for unmistakable read-only native approval banner in browser.
-		await page.waitFor('document.querySelector("[data-testid=codex-native-approvals]")');
-		const banner = await page.text("[data-testid=codex-native-approvals]");
-		expect(banner).toContain("native Codex approval waiting on the attached terminal");
-		expect(banner).toContain("one-time only");
-		expect(banner).toContain("cannot approve native Codex requests");
-		// Assert ZERO buttons exist inside the read-only native approval banner!
-		expect(
-			await page.eval<number>('document.querySelectorAll("[data-testid=codex-native-approvals] button").length'),
-		).toBe(0);
+		const native = "[data-testid=review-item][data-kind=native]";
+		const query = `document.querySelector(${JSON.stringify(native)})`;
+		await page.waitFor(query);
+		expect(await page.text(native)).toContain("one-time only");
+		expect(await page.text(native)).toContain("Codex decides in the attached terminal");
+		await page.click(`${native} [data-testid=review-boundary-summary]`);
+		expect(await page.text(`${native} [data-testid=review-boundary]`)).toContain("cannot approve native requests");
+		expect(await page.eval<number>(`${query}.querySelectorAll("button").length`)).toBe(0);
+		expect(await page.eval<number>(`document.querySelectorAll(${JSON.stringify(native)}).length`)).toBe(1);
+		expect(await page.eval('document.querySelector("[data-testid=codex-native-approvals]")')).toBeNull();
+		await page.click(`${native} [data-testid=review-boundary-summary]`);
 		await maybeShot(page, "06-pending-native-approval-4k");
 
-		// Request targeted stop while native approval is pending.
+		// The exact stop may be acknowledged while native approval remains independently pending.
 		await page.waitFor(
 			'document.querySelector("[data-testid=stop]") && !document.querySelector("[data-testid=stop]").disabled',
 		);
+		expect(await page.text("[data-testid=stop]")).toBe("Stop");
+		expect(
+			await page.eval<string | null>('document.querySelector("[data-testid=stop]").getAttribute("data-turn")'),
+		).not.toBeNull();
 		await page.click("[data-testid=stop]");
 		await page.waitFor(
-			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "awaiting-approval"',
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "accepted"',
 		);
-		expect(resolveStop).not.toBeNull();
-		resolveStop!({ approved: true, mechanism: "terminal-phrase" });
-
-		// Wait for interruption observed and native approval banner cleared.
-		await page.waitFor('!document.querySelector("[data-testid=codex-native-approvals]")');
+		expect(await page.text("[data-testid=stop-status]")).toContain("not yet confirmed interrupted");
+		expect(await page.text("[data-testid=stop-status]")).not.toContain("Interrupted ·");
+		expect(await page.eval(`Boolean(${query})`)).toBe(true);
+		await maybeShot(page, "07-interruption-acknowledged");
+		resolveNative!(null);
+		await page.waitFor(`!${query}`);
 		await page.waitFor(
-			'document.querySelector("[data-testid=intervention-card]")?.textContent?.includes("Codex acknowledged the targeted turn/interrupt request")',
+			'document.querySelector("[data-testid=stop-status]")?.textContent.includes("completed normally")',
 		);
-		await page.waitFor(
-			'document.querySelector("[data-testid=run-ended]")?.textContent?.includes("interrupted, as Codex reported")',
-		);
-		await maybeShot(page, "07-interrupted-turn-4k");
 
 		// Simulate disconnect between reads -> transcript cleared & disconnected message rendered honestly.
 		await page.waitFor('!document.querySelector("#workbench-refresh")?.disabled');
@@ -360,6 +402,41 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		expect(resolveNative).not.toBeNull();
 		// A background project/transcript read racing with disconnect teardown may receive a legitimate 401 grant-required; no other console/CSP/JS error is permitted.
 		expect(page.seen.problems.filter((p) => !/401/.test(p))).toEqual([]);
+	}, 60_000);
+
+	it("honors the Strict interrupt-only authority and shows exact native confirmation in Studio", async () => {
+		const studio = await launchCodexStudio({ scenario: "slow-turn" });
+		const page = await browser!.open(1440, 900);
+		cleanups.push(() => page.close());
+		await page.goto(studio.url);
+		await page.waitFor('document.querySelector("[data-testid=pair-code]")');
+		const issued = studio.broker.issuePairingCode({ control: true });
+		expect(issued.authority).toMatchObject({ operations: ["interrupt"] });
+		await fillInput(page, "[data-testid=pair-code]", issued.code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor('document.querySelector("[data-testid=composer]")');
+		await fillInput(page, "[data-testid=composer]", "Start a turn that stays open.");
+		await page.click("[data-testid=send]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=stop]") && !document.querySelector("[data-testid=stop]").disabled',
+		);
+		const target = await page.eval<string | null>(
+			'document.querySelector("[data-testid=stop]").getAttribute("data-turn")',
+		);
+		expect(target).not.toBeNull();
+		await page.click("[data-testid=stop]");
+		await page.waitFor(
+			'document.querySelector("[data-testid=stop-status]")?.getAttribute("data-state") === "confirmed-interrupted"',
+		);
+		expect(await page.text("[data-testid=stop-status]")).toContain(
+			"Interrupted · the run was observed to end as aborted",
+		);
+		expect(
+			await page.eval<boolean>(
+				'![...document.querySelectorAll("button")].some(b => /approve|authori[sz]e|confirm/i.test(b.textContent))',
+			),
+		).toBe(true);
+		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 
 	it("renders untrusted HTML and script payloads strictly as inert text with zero XSS execution", async () => {

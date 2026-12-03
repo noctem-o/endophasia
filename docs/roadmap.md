@@ -16,6 +16,7 @@ doesn't depend on neural cognition research succeeding.
 | :--- | :--- | :--- |
 | Product | F1 deterministic operational visibility | Implemented (#196) |
 | Product | F2 guided operator actions: per-action confirmed proposal acknowledgement and dismissal, command preview, task triage with revision checks | Next product milestone; not started on `main` |
+| Product | F3 the Everyday supervisory experience: one window holding several attachments, a persistent line saying which is read and which the controls act on, one review surface for everything waiting on a person (with the terminal boundary stated), prompts held before they are released, and targeted stop | Implemented on `feat/develop-studio-supervisor-001` (draft, not merged); browser evidence and launch guidance in [studio-supervisory-experience.md](studio-supervisory-experience.md). Live control of several attachments together needs the runtime control-plane contract |
 | Intelligence research | Wiring grounding-failure diagnostics (`endo.coordinator-grounding-failure-diagnostic.v1`) into evaluation harnesses | Contract on `main` (#195); instrumentation under research |
 | Intelligence research | Candidate model and cognition-contract evaluation | Under research |
 | Intelligence research | Showing advisory value beyond deterministic rules | Unproven |

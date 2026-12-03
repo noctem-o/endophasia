@@ -298,6 +298,13 @@ jobs:
           export ENDO_PI_EXECUTABLE="$ENDO_ACCEPT_PI_GUARD"
           npx --no-install vitest run tests/pi-real-runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/pi-stop.json"
           jq -e '.success and .numPassedTests == 3 and .numFailedTests == 0 and .numPendingTests == 0' "$RUNNER_TEMP/pi-stop.json"
+      - name: Verify one-click Studio Stop on installed Pi in Chromium
+        env:
+          ENDO_REQUIRE_BROWSER: "1"
+        run: |
+          export ENDO_PI_EXECUTABLE="$ENDO_ACCEPT_PI_GUARD"
+          npx --no-install vitest run tests/develop-ux-002-browser.test.ts -t "stops an installed Pi run" --reporter=json --outputFile="$RUNNER_TEMP/pi-stop-browser.json"
+          jq -e '.success and .numPassedTests == 1 and .numFailedTests == 0' "$RUNNER_TEMP/pi-stop-browser.json"
 
   exchange:
     name: Reference exchange (coreutils with mv --exchange)

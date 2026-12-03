@@ -13,8 +13,8 @@ export function WorkbenchSlot({
 	active: boolean;
 	report(id: string, workbench: BrokerWorkbench | null): void;
 }): null {
-	const wb = useWorkbench(active && entry.availability !== "closed", false, entry.transport);
-	useLayoutEffect(() => report(entry.id, wb), [entry.id, report, wb]);
-	useLayoutEffect(() => () => report(entry.id, null), [entry.id, report]);
+	const wb = useWorkbench(active && entry.broker === "available", false, entry.selector);
+	useLayoutEffect(() => report(entry.selector, wb), [entry.selector, report, wb]);
+	useLayoutEffect(() => () => report(entry.selector, null), [entry.selector, report]);
 	return null;
 }

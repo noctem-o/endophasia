@@ -9806,7 +9806,9 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 }
 
 .rail-item[data-state="disconnected"] .rail-state,
-.rail-item[data-state="uncertain"] .rail-state {
+.rail-item[data-state="uncertain"] .rail-state,
+.rail-item[data-state="unavailable"] .rail-state,
+.rail-item[data-state="unknown"] .rail-state {
 	color: var(--na);
 }
 
@@ -9841,7 +9843,9 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 }
 
 .rail-mark[data-state="disconnected"],
-.rail-mark[data-state="uncertain"] {
+.rail-mark[data-state="uncertain"],
+.rail-mark[data-state="unavailable"],
+.rail-mark[data-state="unknown"] {
 	border-style: dashed;
 	border-color: var(--na);
 }
@@ -9891,6 +9895,12 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 .rail-binding strong {
 	color: var(--fg-2);
 	font-weight: 400;
+}
+
+.develop[data-multi-attachment="true"] .rail-binding strong {
+	max-width: 16ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .supervisor-picker .develop-stream-picker {
@@ -10114,7 +10124,13 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 }
 
 .develop[data-multi-attachment="true"] .review-list {
-	max-height: min(24vh, 236px);
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+	align-items: start;
+	max-height: min(18vh, 214px);
+}
+
+.develop[data-multi-attachment="true"] .review-text {
+	max-height: 3.25em;
 }
 
 .develop[data-multi-attachment="true"] .rail-item[data-state="terminal-approval"] .rail-state,

@@ -7,7 +7,6 @@ import { CoordinatorWorkspace } from "./coordinator/CoordinatorWorkspace.tsx";
 import { DevelopWorkspace } from "./develop/DevelopWorkspace.tsx";
 import { useReasoningView } from "./develop/Reasoning.tsx";
 import { EvolveWorkspace } from "./evolve/EvolveWorkspace.tsx";
-import { attachmentDirectory } from "./model/attachment-routing.ts";
 import { candidateValue } from "./model/compare.ts";
 import { NO_FILTERS } from "./model/contract.ts";
 import { sourcesModel } from "./model/detail.ts";
@@ -21,6 +20,7 @@ import { ObserveWorkspace } from "./observe/ObserveWorkspace.tsx";
 import { type BrokerWorkbench, WorkbenchSlot } from "./supervisor/WorkbenchSlots.tsx";
 import { PanelBoundary } from "./ui/Panel.tsx";
 import { Note } from "./ui/text.tsx";
+import { useAttachmentDirectory } from "./use-attachment-directory.ts";
 import { useCompare } from "./use-compare.ts";
 import { useDevelop } from "./use-develop.ts";
 import { useEvolve } from "./use-evolve.ts";
@@ -67,7 +67,7 @@ export function App(): ReactElement {
 	const develop = useDevelop(workspace === "develop", observe.streams);
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
-	const directory = attachmentDirectory();
+	const directory = useAttachmentDirectory(workspace === "develop");
 	const routed = directory.kind === "routed";
 	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");
 	const [brokers, setBrokers] = useState<ReadonlyMap<string, BrokerWorkbench>>(() => new Map());
@@ -342,11 +342,13 @@ export function App(): ReactElement {
 								: observe.streams === "unavailable"
 									? "Event evidence unavailable"
 									: "Attachment streams"
-							: workbenchOn
-								? "Live workbench"
-								: workspaceHost
-									? "Workspace · no agent attached"
-									: "Read-only workspace"}
+							: routed && workspace === "develop"
+								? "Independent live attachments"
+								: workbenchOn
+									? "Live workbench"
+									: workspaceHost
+										? "Workspace · no agent attached"
+										: "Read-only workspace"}
 				</span>
 				{workspace === "observe" ? (
 					<button
@@ -370,7 +372,12 @@ export function App(): ReactElement {
 			<main id="main" data-studio-ui="ready">
 				{directory.kind === "routed"
 					? directory.entries.map((entry) => (
-							<WorkbenchSlot key={entry.id} entry={entry} active={workspace === "develop"} report={report} />
+							<WorkbenchSlot
+								key={entry.selector}
+								entry={entry}
+								active={workspace === "develop"}
+								report={report}
+							/>
 						))
 					: null}
 				<PanelBoundary resetKey={`${workspace}:${state.attempts}`}>
@@ -395,10 +402,12 @@ export function App(): ReactElement {
 					) : workspace === "develop" ? (
 						<DevelopWorkspace
 							streams={develop.streamRows}
-							routed={directory.kind === "routed" ? { entries: directory.entries, brokers } : null}
+							routed={directory.kind === "routed" ? { ...directory, brokers } : null}
 							develop={develop}
 							streamControl={
-								observe.streams !== "per-attachment" || develop.availableStreams.length === 0 ? null : (
+								routed ||
+								observe.streams !== "per-attachment" ||
+								develop.availableStreams.length === 0 ? null : (
 									<div className="develop-stream-picker">
 										<label>
 											<span className="sr-only">Recorded attachment to read</span>

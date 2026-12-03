@@ -118,21 +118,20 @@ export function AttachmentRail({
 					);
 				})}
 			</ul>
-			{onControl !== undefined ? (
+			{onControl !== undefined && reading?.kind !== "recording" ? (
 				<label className="rail-control-picker">
 					Control
 					<select
 						aria-label="Control target"
 						data-testid="control-target"
 						value={controlled ?? ""}
-						disabled={reading?.kind === "recording"}
 						onChange={(event) => onControl(event.currentTarget.value || null)}
 					>
 						<option value="">None selected</option>
 						{attachments
 							.filter((a) => a.kind === "live")
 							.map((a) => (
-								<option key={a.id} value={a.id} disabled={a.state === "unavailable" || a.state === "closed"}>
+								<option key={a.id} value={a.id} disabled={a.selectableControl !== true}>
 									{a.name}
 								</option>
 							))}

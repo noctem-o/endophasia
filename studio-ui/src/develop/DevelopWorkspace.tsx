@@ -139,7 +139,11 @@ export function DevelopWorkspace({
 	streamControl?: ReactNode;
 	/** Why the attachment inventory is not complete, when it is not. */
 	streamProblem?: string | null;
-	routed: { entries: readonly LiveRegistration[]; brokers: ReadonlyMap<string, Workbench> } | null;
+	routed: {
+		entries: readonly LiveRegistration[];
+		brokers: ReadonlyMap<string, Workbench>;
+		problem: string | null;
+	} | null;
 	/** Open Observe on a live session by its alias. */
 	onObserveLive(alias: string | null, attachment: string | null): void;
 	onObserve(row: EndoCockpitDevelopSessionRowV0, attachment: string | null): void;
@@ -152,26 +156,38 @@ export function DevelopWorkspace({
 	const [readSelection, setReadSelection] = useState<string | null>(null);
 	const [controlSelection, setControlSelection] = useState<{ id: string; target: string } | null>(null);
 	const [routedView, setRoutedView] = useState<"live" | "recorded">("live");
-	const firstLiveId = routed?.entries[0]?.id ?? null;
+	const firstLiveId =
+		(routed?.entries.find((entry) => entry.broker === "available") ?? routed?.entries[0])?.selector ?? null;
 	useEffect(() => {
 		if (firstLiveId !== null) setReadSelection((before) => before ?? firstLiveId);
 	}, [firstLiveId]);
 	const directoryReadId = readSelection ?? firstLiveId;
-	const readRegistration = routed?.entries.find((entry) => entry.id === directoryReadId);
-	const readWorkbench = readRegistration === undefined ? undefined : routed?.brokers.get(readRegistration.id);
+	const readRegistration = routed?.entries.find((entry) => entry.selector === directoryReadId);
+	const readWorkbench = readRegistration === undefined ? undefined : routed?.brokers.get(readRegistration.selector);
 	const workbench = readWorkbench ?? legacyWorkbench;
 	const sessionView = routed === null ? legacyWorkbench.state.view : routedView;
 	const setSessionView = routed === null ? legacyWorkbench.setView : setRoutedView;
-	const controlRegistration = routed?.entries.find((entry) => entry.id === controlSelection?.id);
-	const controlWorkbench = controlRegistration === undefined ? undefined : routed?.brokers.get(controlRegistration.id);
+	const controlRegistration = routed?.entries.find((entry) => entry.selector === controlSelection?.id);
+	const controlWorkbench =
+		controlRegistration === undefined ? undefined : routed?.brokers.get(controlRegistration.selector);
+	const controlTarget = controlWorkbench?.state.status?.target;
+	useEffect(() => {
+		if (
+			controlSelection !== null &&
+			(controlRegistration === undefined ||
+				controlRegistration.broker === "closed" ||
+				(controlTarget != null && controlTarget !== controlSelection.target))
+		)
+			setControlSelection(null);
+	}, [controlRegistration, controlTarget, controlSelection]);
 	const controlled =
 		controlSelection !== null &&
-		controlRegistration?.availability === "available" &&
+		controlRegistration?.broker === "available" &&
 		controlWorkbench !== undefined &&
 		!controlWorkbench.state.unreachable &&
 		controlWorkbench.state.status?.connection === "connected" &&
 		controlWorkbench.state.status.target === controlSelection.target
-			? { wb: controlWorkbench, name: controlRegistration.name }
+			? { wb: controlWorkbench, name: controlRegistration.displayLabel }
 			: null;
 	const detail = state.detail;
 	const entry =
@@ -386,7 +402,7 @@ export function DevelopWorkspace({
 		routed === null
 			? legacy.attachments
 			: [
-					...routed.entries.map((entry) => registeredAttachment(entry, routed.brokers.get(entry.id)?.state)),
+					...routed.entries.map((entry) => registeredAttachment(entry, routed.brokers.get(entry.selector)?.state)),
 					...recordingAttachments(streams),
 				];
 	const liveId = routed === null ? (legacy.live?.id ?? null) : directoryReadId;
@@ -413,6 +429,7 @@ export function DevelopWorkspace({
 			...item,
 			id: routed === null ? item.id : JSON.stringify([attachment.id, item.id]),
 			source: attachment.id,
+			sourceLabel: routed === null ? null : attachment.name,
 			...(routed !== null && !current && item.approval === "terminal"
 				? { scope: `Last observed · ${item.scope}`, approval: "evidence" as const, control: null }
 				: {}),
@@ -432,7 +449,7 @@ export function DevelopWorkspace({
 			target == null ||
 			wb.state.unreachable ||
 			wb.state.status?.connection !== "connected" ||
-			routed?.entries.find((entry) => entry.id === id)?.availability !== "available"
+			routed?.entries.find((entry) => entry.selector === id)?.broker !== "available"
 		)
 			return;
 		setControlSelection({ id, target });
@@ -562,6 +579,7 @@ export function DevelopWorkspace({
 				}
 			}}
 			attachment={routed === null ? (legacy.live?.name ?? null) : null}
+			readOnly={routed !== null && sessionView === "recorded"}
 		/>
 	);
 	const desk = <WorkspaceDesk wb={workbench} project={project} workspace={workspace} />;
@@ -758,6 +776,7 @@ export function DevelopWorkspace({
 					<Note tone="warn">{streamProblem}</Note>
 				</div>
 			)}
+			{routed?.problem ? <Note tone="warn">{routed.problem}</Note> : null}
 			{routed !== null || railWorth(attachments) || streamControl !== null ? (
 				<div className="supervisor-line">
 					<AttachmentRail

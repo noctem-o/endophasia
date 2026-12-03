@@ -44,6 +44,7 @@ function boundary(item: ReviewItem): string {
 
 export interface ReviewEntry extends ReviewItem {
 	source: string;
+	sourceLabel: string | null;
 	actionable: boolean;
 }
 
@@ -53,6 +54,7 @@ export function ReviewDock({
 	onToggle,
 	onAct,
 	attachment,
+	readOnly = false,
 }: {
 	items: readonly ReviewEntry[];
 	open: boolean;
@@ -60,6 +62,7 @@ export function ReviewDock({
 	onAct(item: ReviewEntry, action: "apply" | "drop-held"): void;
 	/** The attachment these items belong to, in its own name. */
 	attachment: string | null;
+	readOnly?: boolean;
 }): ReactElement | null {
 	const summary = reviewSummary(items);
 	// A request that has just arrived is marked, once, so it is noticed without a modal and without motion.
@@ -118,6 +121,7 @@ export function ReviewDock({
 							aria-label={`${KIND_LABEL[item.kind]}: ${item.action}`}
 						>
 							<div className="review-item-head">
+								{item.sourceLabel === null ? null : <span className="mono">{item.sourceLabel}</span>}
 								<span className="chip-ref" data-kind={item.kind}>
 									{KIND_LABEL[item.kind]}
 								</span>
@@ -152,7 +156,7 @@ export function ReviewDock({
 									</dl>
 								)}
 							</details>
-							{item.kind === "staged" ? (
+							{item.kind === "staged" && !readOnly ? (
 								<span className="review-actions">
 									<button
 										type="button"
@@ -178,7 +182,7 @@ export function ReviewDock({
 									</button>
 								</span>
 							) : null}
-							{item.control === null || item.kind === "staged" ? null : (
+							{item.control === null || item.kind === "staged" || readOnly ? null : (
 								<button
 									type="button"
 									className="btn small-btn"

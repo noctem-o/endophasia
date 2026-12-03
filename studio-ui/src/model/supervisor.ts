@@ -56,7 +56,7 @@ export interface AttachmentPending {
 }
 
 export interface Attachment {
-	/** Stable within the page: `live`, or `recording:<stream key>`. */
+	/** Stable within the page: legacy `live`, a routed selector, or `recording:<stream key>`. */
 	id: string;
 	/** What the operator calls it: the attachment name the broker records. */
 	name: string;
@@ -69,6 +69,7 @@ export interface Attachment {
 	/** What bounds the agent, as the attached process observed it. Null when nothing was reported. */
 	protection: ExecutionProtection | null;
 	state: AttachmentState;
+	selectableControl?: boolean;
 	/** The state in the page's words, with the fact it rests on. */
 	words: string;
 	/** The exact run identity projected for the rail, when the broker names one. */
@@ -125,21 +126,48 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 
 export function registeredAttachment(registration: LiveRegistration, state: WorkbenchState | undefined): Attachment {
 	const live = state === undefined ? null : liveAttachment(state);
-	const availability = registration.availability;
-	const projectedState =
-		availability === "closed"
-			? "closed"
-			: availability === "unavailable" || state?.unreachable
-				? "unavailable"
-				: availability === "unknown" || live === null
-					? "unknown"
-					: live.state === "disconnected"
-						? "unavailable"
-						: live.pending.total > 0
-							? "terminal-approval"
-							: live.state === "uncertain"
-								? "unknown"
-								: live.state;
+	const sampledAt = registration.sampledAt === null ? null : Date.parse(registration.sampledAt);
+	const statusAt = state?.statusAt?.getTime() ?? null;
+	const basis =
+		sampledAt === null
+			? registration.evidence
+			: `${registration.evidence} · discovery sampled ${clockWords(sampledAt)}`;
+	const projected = (() => {
+		if (registration.broker === "closed") return { state: "closed", words: "this registration closed" } as const;
+		if (
+			registration.broker === "unavailable" ||
+			registration.evidence === "unavailable" ||
+			state?.unreachable ||
+			live?.state === "disconnected"
+		)
+			return { state: "unavailable", words: "the broker is unavailable; retained evidence is not current" } as const;
+		if (live !== null) {
+			const readBasis = ` · status read ${clockWords(statusAt)} (browser clock)`;
+			if (live.pending.total > 0) return { state: "terminal-approval", words: live.words + readBasis } as const;
+			if (state?.notice?.failure.code === "attachment-outcome-unknown")
+				return {
+					state: "operator-action",
+					words: "a routed request has an unknown outcome; check this attachment",
+				} as const;
+			if (live.state === "interrupting" || live.state === "interrupted")
+				return { state: live.state, words: live.words + readBasis };
+			if (statusAt !== null && (sampledAt === null || statusAt >= sampledAt))
+				return {
+					state: live.state === "uncertain" ? "unknown" : live.state,
+					words: live.words + readBasis,
+				} as const;
+		}
+		switch (registration.lifecycle) {
+			case "working":
+				return { state: "running", words: "the broker reported an active run" } as const;
+			case "idle":
+				return { state: "idle", words: "the broker reported no open run" } as const;
+			case "awaiting-terminal-approval":
+				return { state: "terminal-approval", words: "the broker reported a pending terminal request" } as const;
+			default:
+				return { state: "unknown", words: "no current run evidence" } as const;
+		}
+	})();
 	return {
 		project: live?.project ?? null,
 		mode: live?.mode ?? null,
@@ -147,24 +175,23 @@ export function registeredAttachment(registration: LiveRegistration, state: Work
 		turn: live?.turn ?? null,
 		session: live?.session ?? null,
 		pending:
-			projectedState === "closed" || projectedState === "unavailable" || projectedState === "unknown"
+			projected.state === "closed" || projected.state === "unavailable" || projected.state === "unknown"
 				? NO_PENDING
 				: (live?.pending ?? NO_PENDING),
 		recorded: null,
-		id: registration.id,
-		name: registration.name,
+		id: registration.selector,
+		name: registration.displayLabel,
 		harness: registration.harness,
 		model: live?.model ?? registration.model,
 		kind: "live",
-		state: projectedState,
-		words:
-			projectedState === "closed"
-				? "the broker reported that this attachment closed"
-				: projectedState === "unavailable"
-					? "the broker is unavailable; retained evidence is not current"
-					: projectedState === "unknown"
-						? (live?.words ?? "no current run evidence")
-						: (live?.words ?? "no current run evidence"),
+		state: projected.state,
+		selectableControl:
+			registration.broker === "available" &&
+			registration.evidence === "broker-observed" &&
+			state?.unreachable === false &&
+			state.status?.connection === "connected" &&
+			state.status.target != null,
+		words: `${projected.words} · ${basis} · recording ${registration.recording}`,
 	};
 }
 
@@ -455,6 +482,27 @@ export function reviewItems(
 				text: null,
 				control: null,
 				detail: [{ label: "turn", value: receipt.targetTurnId ?? "not identified" }],
+			});
+		}
+		const notice = state.notice;
+		if (includeOutcomes && notice !== null && !(notice.operation === "interrupt" && receipt?.state === "unknown")) {
+			const failure = notice.failure;
+			const unknown = failure.code === "attachment-outcome-unknown" || (failure.status === 0 && failure.code === "");
+			out.push({
+				id: `notice:${notice.id}`,
+				kind: "outcome",
+				action: unknown ? "Request outcome unknown" : "Request refused",
+				target: where,
+				scope: failure.message,
+				consequence: unknown
+					? "No automatic retry. Check the source before asking again."
+					: "This report authorises nothing.",
+				approval: "evidence",
+				expiresAtMs: null,
+				digest: null,
+				text: null,
+				control: null,
+				detail: [{ label: "operation", value: notice.operation }],
 			});
 		}
 		for (const n of status.codex?.pendingNativeApprovals ?? []) {

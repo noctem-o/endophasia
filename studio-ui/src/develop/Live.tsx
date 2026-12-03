@@ -45,6 +45,7 @@ import {
 	PROFILE_WORDS,
 	protectionWords,
 	REFUSAL_WORDS,
+	ROUTED_INTERVENTION_GAP,
 	runEndWordsFor,
 	runStripWords,
 	terminalCommandIn,
@@ -970,6 +971,18 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 		a.endsAtMs === null && a.sendsLeft === null
 			? "no configured budget"
 			: `${a.endsAtMs === null ? "no time limit" : `until ${until} (browser clock)`}${a.sendsLeft === null ? "" : ` · ${a.sendsLeft} sends left`}`;
+	const operations = wb.scoped
+		? a.operations.filter((operation) => operation !== "steer" && operation !== "queue")
+		: a.operations;
+	const scope = held ? (
+		<p className="dim small" data-testid="authority-scope">
+			In <span className="mono">{a.workspaceRoot}</span>, for this session only, established by{" "}
+			{a.basis === null ? "the operator" : a.basis.replace(/-/g, " ")}. Covered requests are sent without asking in
+			the terminal and are recorded as authorised by the session authority, never as a typed approval. It cannot be
+			renewed or widened from this page; a reload keeps it for this browser, and pairing another browser ends it.
+			Sending an attempt is still approved in the terminal.
+		</p>
+	) : null;
 	return (
 		<section
 			className="authority"
@@ -996,7 +1009,7 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 				) : null}
 				{held ? (
 					<strong data-testid="authority-control">
-						Session authority on · {a.operations.join(", ")} · {budget}
+						Session authority on · {operations.join(", ")} · {budget}
 					</strong>
 				) : (
 					<span data-testid="authority-control">
@@ -1034,15 +1047,14 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 					</button>
 				) : null}
 			</p>
-			{held ? (
-				<p className="dim small" data-testid="authority-scope">
-					In <span className="mono">{a.workspaceRoot}</span>, for this session only, established by{" "}
-					{a.basis === null ? "the operator" : a.basis.replace(/-/g, " ")}. Covered requests are sent without
-					asking in the terminal and are recorded as authorised by the session authority, never as a typed
-					approval. It cannot be renewed or widened from this page; a reload keeps it for this browser, and pairing
-					another browser ends it. Sending an attempt is still approved in the terminal.
-				</p>
-			) : null}
+			{wb.scoped && scope !== null ? (
+				<details className="dim small">
+					<summary>Session authority details</summary>
+					{scope}
+				</details>
+			) : (
+				scope
+			)}
 			{fallback ? (
 				<p className="small" data-testid="authority-unavailable">
 					{MODE_WORDS[mode.requested]} was requested and is not in effect: {mode.reason ?? "no reason was given"}
@@ -1075,7 +1087,14 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 	const [sending, setSending] = useState(false);
 	const field = useRef<HTMLTextAreaElement>(null);
 	const id = useId();
-	const offer = wb.state.status?.offers[mode] ?? { offered: false, reason: "Not read yet." };
+	const statusOffer =
+		wb.scoped && mode !== "prompt"
+			? { offered: false, reason: ROUTED_INTERVENTION_GAP }
+			: (wb.state.status?.offers[mode] ?? { offered: false, reason: "Not read yet." });
+	const offer =
+		wb.scoped && mode === "prompt" && statusOffer.offered && wb.state.promptGeneration === null
+			? { offered: false, reason: "No current idle target. Read this session before requesting a prompt." }
+			: statusOffer;
 	const promptOpen = mode === "prompt" && commandOpen(wb.state.command);
 	// The terminal's own command is not a message: from here it would reach the agent as chat (REVIEW-PILOT-001, run 1).
 	const asCommand = terminalCommandIn(draft);
@@ -1120,6 +1139,7 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 				ref={field}
 				rows={2}
 				value={draft}
+				readOnly={wb.scoped && mode !== "prompt"}
 				aria-describedby={`${id}-hint`}
 				data-testid="composer"
 				placeholder={
@@ -1156,7 +1176,11 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 							className="mode"
 							data-mode={m.id}
 							data-selected={mode === m.id}
-							data-offered={wb.state.status?.offers[m.id]?.offered === true ? "yes" : "no"}
+							data-offered={
+								(!wb.scoped || m.id === "prompt") && wb.state.status?.offers[m.id]?.offered === true
+									? "yes"
+									: "no"
+							}
 							title={m.gist}
 						>
 							<input

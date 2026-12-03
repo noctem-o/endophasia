@@ -14,6 +14,7 @@ import type {
 	WorkbenchInterrupt,
 	WorkbenchIntervention,
 	WorkbenchReply,
+	WorkbenchRequest,
 	WorkbenchStatus,
 	WorkspaceHostStatus,
 } from "./workbench-wire.ts";
@@ -55,6 +56,12 @@ export interface WorkbenchState {
 	 */
 	authority: WorkbenchAuthority | null;
 	interruptTarget: string | null;
+	promptGeneration: string | null;
+	notice: {
+		operation: WorkbenchRequest["kind"];
+		failure: Extract<WorkbenchReply, { kind: "failure" }>;
+		id: number;
+	} | null;
 	/** The last interruption this page requested, and whether one is in flight. `accepted` is not `confirmed-interrupted`. */
 	interrupt: { view: WorkbenchInterrupt | null; at: Date | null; pending: boolean };
 	busy: boolean;
@@ -88,6 +95,8 @@ export const initialWorkbench = (): WorkbenchState => ({
 	interventions: [],
 	authority: null,
 	interruptTarget: null,
+	promptGeneration: null,
+	notice: null,
 	interrupt: { view: null, at: null, pending: false },
 	busy: false,
 	problem: null,
@@ -157,6 +166,7 @@ export class WorkbenchReadGeneration {
 export type WorkbenchAction =
 	| { type: "started" }
 	| { type: "finished" }
+	| { type: "notice"; notice: WorkbenchState["notice"] }
 	| { type: "reply"; reply: WorkbenchReply; at: Date }
 	| { type: "interrupt-started" }
 	| { type: "interrupt-failed"; targetTurnId: string; unknown: boolean }
@@ -169,8 +179,8 @@ export type WorkbenchAction =
  * The workbench terminal's own command, when the composer's whole text is one (a mirror of protocol/workbench.ts,
  * `endoWorkbenchTerminalCommandInV0`; a test keeps them equal). Sent from here it would reach the agent as chat, so the page does not ask.
  */
-export type TerminalCommand = "attempt" | "pair" | "control" | "revoke";
-const BARE_COMMANDS: readonly TerminalCommand[] = ["pair", "control", "revoke"];
+export type TerminalCommand = "attempt" | "pair" | "control" | "revoke" | "unjoin";
+const BARE_COMMANDS: readonly TerminalCommand[] = ["pair", "control", "revoke", "unjoin"];
 export function terminalCommandIn(text: string): { command: TerminalCommand; argument: string | null } | null {
 	const words = text.trim().split(/\s+/);
 	const bare = BARE_COMMANDS.find((command) => command === words[0]);
@@ -184,6 +194,8 @@ export function terminalCommandIn(text: string): { command: TerminalCommand; arg
 
 /** Why the composer will not ask for a message that is a terminal command: where that command goes instead. */
 export function terminalCommandWords(found: { command: TerminalCommand }): string {
+	if (found.command === "unjoin")
+		return "This is the attached terminal's `unjoin` command. A browser prompt does not detach a session.";
 	if (found.command === "revoke")
 		return 'This is the workbench terminal\'s `revoke` command, not a message. Sent from here it would go to the agent as chat and revoke nothing. To end session authority from this page, use "Give up session authority" above; or type `revoke` at the attached terminal.';
 	if (found.command === "control")
@@ -195,6 +207,9 @@ export function terminalCommandWords(found: { command: TerminalCommand }): strin
 
 export const commandOpen = (c: WorkbenchCommand | null): boolean =>
 	c !== null && (c.state === "awaiting-approval" || c.state === "dispatching");
+
+export const ROUTED_INTERVENTION_GAP =
+	"Unavailable for joined attachments: the route cannot verify the exact run the page observed. Use the attached terminal.";
 
 /** An intervention still moving: waiting for the terminal, being sent, or sent and waiting for Pi. */
 export const interventionOpen = (i: WorkbenchIntervention): boolean =>
@@ -234,6 +249,8 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 			return { ...state, busy: true };
 		case "finished":
 			return { ...state, busy: false };
+		case "notice":
+			return { ...state, notice: action.notice };
 		case "interrupt-started":
 			return { ...state, interrupt: { view: null, at: null, pending: true } };
 		case "interrupt-failed":
@@ -262,7 +279,14 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 		case "view":
 			return { ...state, view: action.view };
 		case "unpair":
-			return { ...state, grant: null, authority: null, interruptTarget: null, ...emptyTranscript };
+			return {
+				...state,
+				grant: null,
+				authority: null,
+				interruptTarget: null,
+				promptGeneration: null,
+				...emptyTranscript,
+			};
 		case "reply":
 			return apply(state, action.reply, action.at);
 	}
@@ -299,6 +323,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				authority: fresh ? null : base.authority,
 				interruptTarget:
 					gone || status.run !== "active" || base.status?.run !== "active" ? null : base.interruptTarget,
+				promptGeneration: gone || status.run !== "idle" ? null : base.promptGeneration,
 				// A run that started after this page's interruption is a different run: the interruption's outcome is history and the strip
 				// goes back to naming the control for the run that is open now.
 				interrupt:
@@ -328,6 +353,10 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 						: state.interrupt,
 			};
 		}
+		case "prompt-target":
+			return state.grant === null || state.status?.target !== reply.record.target || state.status.run !== "idle"
+				? state
+				: { ...state, promptGeneration: reply.record.idleGeneration };
 		case "interrupt":
 			return { ...state, interrupt: { view: reply.record, at, pending: false } };
 		case "host": {
@@ -409,7 +438,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			};
 		}
 		case "grant":
-			return { ...state, ...emptyTranscript, grant: reply.record.grant, problem: null };
+			return { ...state, ...emptyTranscript, grant: reply.record.grant, promptGeneration: null, problem: null };
 		case "command":
 			return { ...state, command: reply.record, problem: null };
 		case "intervention": {
@@ -427,8 +456,13 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				...state,
 				...(unpaired ? emptyTranscript : {}),
 				grant: unpaired ? null : state.grant,
+				promptGeneration: unpaired ? null : state.promptGeneration,
 				problem: reply.message,
-				unreachable: reply.status === 0 && reply.code === "",
+				unreachable:
+					(reply.status === 0 && reply.code === "") ||
+					reply.code === "attachment-unavailable" ||
+					reply.code === "attachment-gone" ||
+					reply.code === "attachment-not-found",
 			};
 		}
 	}
@@ -539,6 +573,7 @@ export const COMMAND_WORDS: Readonly<Record<string, string>> = {
 	refused: "Not sent",
 };
 export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
+	"stale-prompt-target": "the original idle target changed before dispatch",
 	withdrawn: "it was withdrawn before it was approved",
 	"superseded-by-stop":
 		"a stop was requested while it was still waiting for approval, so it was cancelled and never sent",

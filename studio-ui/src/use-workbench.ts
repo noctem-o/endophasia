@@ -3,11 +3,13 @@
 // set after each read ends (never two at once, never while the page is hidden, never by hover). It reads the broker's memory, not the
 // store. A grant is held in this hook's state only.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import type { EndoLiveAttachmentSelectorV0 } from "../../protocol/live-attachments.ts";
 import { fetchWorkbench } from "./api.ts";
 import {
 	anyOpen,
 	initialWorkbench,
 	interruptReceiptToRead,
+	ROUTED_INTERVENTION_GAP,
 	reduceWorkbench,
 	WorkbenchReadGeneration,
 	type WorkbenchState,
@@ -33,7 +35,7 @@ function observedRun(state: WorkbenchState): string | null {
 	return turn === null ? null : `run:${turn}`;
 }
 
-export function useWorkbench(active: boolean, discoverHost = false, transport = fetchWorkbench) {
+export function useWorkbench(active: boolean, discoverHost = false, selector?: EndoLiveAttachmentSelectorV0) {
 	const [state, dispatch] = useReducer(reduceWorkbench, undefined, initialWorkbench);
 	const latest = useRef(state);
 	latest.current = state;
@@ -47,6 +49,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 	const controller = useRef<AbortController | null>(null);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const mutationEpoch = useRef(0);
+	const noticeEpoch = useRef(0);
 	// The unsent prompt lives here, not in the composer: the composer is unmounted when the stage or the layout changes. Memory only.
 	const target = state.status?.target;
 	const [draftRecord, setDraftRecord] = useState<{ text: string; target: typeof target } | null>(null);
@@ -101,7 +104,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			const since = request.kind === "pair" ? generation.current.beginPair() : generation.current.beginRead();
 			const abort = controller.current ?? new AbortController();
 			controller.current = abort;
-			const reply = await transport(request, latest.current.grant, abort.signal, pinned);
+			const reply = await fetchWorkbench(request, latest.current.grant, abort.signal, pinned, selector);
 			if (!observed) mutationEpoch.current += 1;
 			if (
 				abort.signal.aborted ||
@@ -113,9 +116,18 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			const at = new Date();
 			latest.current = reduceWorkbench(latest.current, { type: "reply", reply, at });
 			dispatch({ type: "reply", reply, at });
+			if (selector !== undefined && !observed && epoch >= noticeEpoch.current) {
+				noticeEpoch.current = epoch;
+				const notice = {
+					type: "notice",
+					notice: reply.kind === "failure" ? { operation: request.kind, failure: reply, id: epoch } : null,
+				} as const;
+				latest.current = reduceWorkbench(latest.current, notice);
+				dispatch(notice);
+			}
 			return reply;
 		},
-		[transport],
+		[selector],
 	);
 
 	/**
@@ -127,18 +139,20 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 		async (
 			request: Extract<
 				WorkbenchRequest,
-				{ kind: "authority" | "resume-pairing" | "interrupt-target" | "interrupt-view" }
+				{ kind: "authority" | "resume-pairing" | "interrupt-target" | "interrupt-view" | "prompt-target" }
 			>,
 		) => {
 			const epoch = generation.current.current;
+			const mutation = mutationEpoch.current;
 			const pinned = latest.current.status?.target;
 			const held = latest.current.grant;
 			const abort = controller.current ?? new AbortController();
-			const reply = await transport(request, held, abort.signal, pinned);
+			const reply = await fetchWorkbench(request, held, abort.signal, pinned, selector);
 			if (
 				abort.signal.aborted ||
 				reply.kind === "failure" ||
 				epoch !== generation.current.current ||
+				(request.kind === "prompt-target" && mutation !== mutationEpoch.current) ||
 				pinned !== latest.current.status?.target ||
 				held !== latest.current.grant
 			)
@@ -155,14 +169,14 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			dispatch({ type: "reply", reply, at });
 			return true;
 		},
-		[transport],
+		[selector],
 	);
 
 	const schedule = useCallback(() => {
 		if (timer.current !== null) clearTimeout(timer.current);
 		timer.current = null;
 		const s = latest.current;
-		if (!shown.current || s.availability !== "available" || document.hidden) return;
+		if (!shown.current || (s.availability !== "available" && selector === undefined) || document.hidden) return;
 		if (!s.follow && !anyOpen(s)) return;
 		timer.current = setTimeout(
 			() => {
@@ -170,7 +184,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			},
 			s.follow ? (s.open !== null ? FOLLOW_WRITING_MS : FOLLOW_MS) : WAITING_MS,
 		);
-	}, []);
+	}, [selector]);
 
 	const read = useCallback(async (): Promise<void> => {
 		if (running.current) {
@@ -204,6 +218,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 				const requestId = interruptReceiptToRead(latest.current);
 				if (requestId !== null) await readSupplement({ kind: "interrupt-view", requestId });
 				if (status.record.run === "active") await readSupplement({ kind: "interrupt-target" });
+				if (selector !== undefined && status.record.run === "idle") await readSupplement({ kind: "prompt-target" });
 				let after = status.record.launchId === latest.current.launchId ? latest.current.watermark : 0;
 				const from = after;
 				let more = false;
@@ -224,7 +239,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			if (again.current && shown.current) queueMicrotask(() => void reading.current?.());
 			else queueMicrotask(schedule);
 		}
-	}, [send, schedule, readSupplement]);
+	}, [send, schedule, readSupplement, selector]);
 	reading.current = read;
 
 	useEffect(() => {
@@ -262,11 +277,19 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 
 	const propose = useCallback(
 		async (message: string) => {
-			const reply = await send({ kind: "propose", message, nonce: nonce() }, target);
-			if (reply.kind === "command") void read();
+			const reply = await send(
+				{
+					kind: "propose",
+					message,
+					nonce: nonce(),
+					...(state.promptGeneration === null ? {} : { idleGeneration: state.promptGeneration }),
+				},
+				target,
+			);
+			if (reply.kind === "command" || selector !== undefined) void read();
 			return reply;
 		},
-		[send, read, target],
+		[send, read, target, state.promptGeneration, selector],
 	);
 	const releaseHeld = useCallback(
 		async (message: string, pinned: string, run: string): Promise<WorkbenchReply> => {
@@ -276,7 +299,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 				s.unreachable ||
 				s.status?.connection !== "connected" ||
 				s.status.target !== pinned ||
-				observedRun(s) !== run
+				(selector === undefined && observedRun(s) !== run)
 			)
 				return {
 					kind: "failure",
@@ -285,15 +308,20 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 					message: "The held prompt no longer has its original target.",
 					retrySeconds: null,
 				};
-			const reply = await send({ kind: "propose", message, nonce: nonce() }, pinned);
-			if (reply.kind === "command") void read();
+			const reply = await send(
+				{ kind: "propose", message, nonce: nonce(), ...(selector === undefined ? {} : { idleGeneration: run }) },
+				pinned,
+			);
+			if (reply.kind === "command" || selector !== undefined) void read();
 			return reply;
 		},
-		[read, send],
+		[read, send, selector],
 	);
-	const run = observedRun(state);
+	const run = selector === undefined ? observedRun(state) : state.promptGeneration;
 	const supervisor = useSupervisor(
-		state.grant === null || ended || target == null || run === null ? null : { target, run },
+		state.grant === null || ended ? null : (target ?? null),
+		run,
+		selector !== undefined,
 		releaseHeld,
 	);
 
@@ -305,6 +333,7 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			setDraft,
 			mode,
 			setMode,
+			scoped: selector !== undefined,
 			sentText,
 			supervisor,
 			refresh: () => void read(),
@@ -321,6 +350,14 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 				return reply;
 			},
 			intervene: async (operation: InterventionOperation, message: string | null) => {
+				if (selector !== undefined)
+					return {
+						kind: "failure",
+						status: 409,
+						code: "not-offered",
+						message: ROUTED_INTERVENTION_GAP,
+						retrySeconds: null,
+					} as const;
 				const reply = await send({ kind: "intervene", operation, message, nonce: nonce() }, target);
 				if (reply.kind === "intervention") {
 					if (message !== null) setSentText((now) => ({ ...now, [reply.record.proposalId]: message }));
@@ -367,7 +404,12 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 					const failed = {
 						type: "interrupt-failed",
 						targetTurnId,
-						unknown: reply.status === 0 || reply.status === 200 || reply.status === 202 || reply.status >= 500,
+						unknown:
+							reply.code === "attachment-outcome-unknown" ||
+							reply.status === 0 ||
+							reply.status === 200 ||
+							reply.status === 202 ||
+							(reply.status >= 500 && selector === undefined),
 					} as const;
 					latest.current = reduceWorkbench(latest.current, failed);
 					dispatch(failed);
@@ -383,10 +425,10 @@ export function useWorkbench(active: boolean, discoverHost = false, transport = 
 			},
 			/** Give up this page's session authority. The page stays paired: every request waits for the terminal again. */
 			relinquish: async () => {
-				await send({ kind: "relinquish" });
+				await send({ kind: "relinquish" }, selector === undefined ? undefined : target);
 				void read();
 			},
 		}),
-		[state, draft, setDraft, mode, sentText, supervisor, read, send, target, propose, schedule],
+		[state, draft, setDraft, mode, sentText, supervisor, read, send, target, propose, schedule, selector],
 	);
 }

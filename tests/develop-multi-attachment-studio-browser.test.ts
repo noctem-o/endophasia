@@ -1,15 +1,26 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
+import { installFakePi } from "./fixtures/fake-pi/install.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
-import { ensureSharedStudioUiDir, verifyStudioUiArtifactDir } from "./helpers/studio-ui-build.ts";
+import { LIVE_FIXTURE_KEY, openCodexLiveFixture, openPiLiveFixture } from "./helpers/live-attachment-fixture.ts";
+import { loopbackPortIsFreeV0 } from "./helpers/process-lifecycle.ts";
+import {
+	ensureCheckoutStudioUiDir,
+	ensureSharedStudioUiDir,
+	verifyStudioUiArtifactDir,
+} from "./helpers/studio-ui-build.ts";
 import { Approval, FakeDesk, FakeSession, textMessage } from "./workbench-fixtures.ts";
 
 const chromium = findBrowser();
@@ -29,6 +40,7 @@ let browser: Browser;
 let ui: Record<string, Uint8Array>;
 let uiManifestSha256: string;
 const tabs: Page[] = [];
+const owned: (() => Promise<void> | void)[] = [];
 
 beforeAll(async () => {
 	if (chromium === null) {
@@ -44,8 +56,9 @@ beforeAll(async () => {
 afterEach(async () => {
 	await Promise.all(tabs.splice(0).map((page) => page.close()));
 	await stopServers();
+	while (owned.length > 0) await owned.pop()!();
 	removeTempRoots((root) => rmSync(root, { recursive: true, force: true }));
-});
+}, 30_000);
 
 afterAll(async () => {
 	await browser?.close();
@@ -57,6 +70,8 @@ const composer = "[data-testid=composer]";
 const live = "[data-testid=rail-item][data-attachment-kind=live]";
 const recording = "[data-testid=rail-item][data-attachment-kind=recording]";
 const exists = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+const rail = (id: string) => `${live}[data-attachment-id="${id}"]`;
+const controlTarget = "[data-testid=control-target]";
 
 const fill = (page: Page, selector: string, text: string) =>
 	page.eval(`(() => {
@@ -69,6 +84,52 @@ const fill = (page: Page, selector: string, text: string) =>
 async function readSession(page: Page) {
 	await page.waitFor(exists(`${workbenchRefresh}:enabled`));
 	await page.click(workbenchRefresh);
+}
+
+async function openDevelop(base: string, page?: Page) {
+	if (page === undefined) {
+		page = await browser.open();
+		tabs.push(page);
+		await page.reducedMotion();
+	}
+	await page.goto(`${base}/`);
+	await page.settled();
+	if (!(await page.eval<boolean>(`Boolean(${exists("[data-testid=develop]")})`)))
+		await page.click("button[data-workspace=develop]");
+	await page.waitFor(exists("[data-testid=attachment-rail]"));
+	return page;
+}
+
+async function control(page: Page, id: string) {
+	if (id !== "") await page.waitFor(exists(`${controlTarget} option[value="${id}"]:enabled`));
+	await page.eval(`(() => {
+		const picker = ${exists(controlTarget)};
+		picker.value = ${JSON.stringify(id)};
+		picker.dispatchEvent(new Event("change", { bubbles: true }));
+	})()`);
+	await page.waitFor(
+		`${exists("[data-testid=attachment-rail]")}?.dataset.controlsOn === ${JSON.stringify(id || "none")}`,
+	);
+}
+
+async function pair(page: Page, code: string) {
+	await page.waitFor(exists("[data-testid=pair-code]"));
+	await fill(page, "[data-testid=pair-code]", code);
+	await page.click("[data-testid=pair-submit]");
+	await page.waitFor(exists(composer));
+}
+
+async function hold(page: Page, text: string) {
+	await fill(page, composer, text);
+	await page.waitFor(exists("[data-testid=stage]:enabled"));
+	await page.click("[data-testid=stage]");
+	await page.waitFor(exists("[data-testid=review-item][data-kind=staged]"));
+}
+
+async function sendPrompt(page: Page, text: string) {
+	await fill(page, composer, text);
+	await page.waitFor(exists("[data-testid=send]:enabled"));
+	await page.click("[data-testid=send]");
 }
 
 interface Layout {
@@ -90,7 +151,7 @@ interface CaptureRow extends Layout {
 async function captureMatrix(
 	page: Page,
 	scene: string,
-	options: { conversation: boolean; expandedReview?: boolean; screenshotAt: number; pairingCode: string },
+	options: { conversation: boolean; expandedReview?: boolean; screenshotAt: number; pairingCodes: readonly string[] },
 ): Promise<CaptureRow[]> {
 	const rows: CaptureRow[] = [];
 	for (const [index, [width, height, dpr]] of viewports.entries()) {
@@ -126,9 +187,9 @@ async function captureMatrix(
 			expect(
 				await page.eval<boolean>(`(() => {
 					const text = document.body.innerText;
-					const pairingCode = ${JSON.stringify(options.pairingCode)};
-					return !text.includes(location.pathname) && !text.includes(pairingCode) &&
-						![...document.querySelectorAll('input')].some(input => input.value === pairingCode);
+					const codes = ${JSON.stringify(options.pairingCodes)};
+					return !text.includes(location.pathname) && codes.every(code => !text.includes(code)) &&
+						![...document.querySelectorAll('input')].some(input => codes.includes(input.value));
 				})()`),
 				`${label}: no capability path or pairing code in the capture`,
 			).toBe(true);
@@ -192,7 +253,7 @@ suite("Studio layout measurements in Chromium", () => {
 					conversation,
 					expandedReview,
 					screenshotAt: index,
-					pairingCode: code,
+					pairingCodes: [code],
 				})),
 			);
 		};
@@ -259,4 +320,434 @@ suite("Studio layout measurements in Chromium", () => {
 			);
 		}
 	}, 90_000);
+});
+
+suite("routed attachment Studio in Chromium", () => {
+	it("in-process brokers preserve separate read, control, draft and held idle targets", async () => {
+		const root = tempRoot("endo-studio-routed-");
+		const piCwd = tempRoot("endo-studio-routed-pi-");
+		const codexCwd = tempRoot("endo-studio-routed-codex-");
+		const piLog = join(piCwd, "wire.log");
+		const codexLog = join(codexCwd, "wire.json");
+		const pi = await openPiLiveFixture(root, piCwd, Date.now, piLog);
+		owned.push(pi.close);
+		const codex = await openCodexLiveFixture(root, codexCwd, Date.now, codexLog);
+		owned.push(codex.close);
+		const registry = new EndoLiveAttachmentRegistryV0({ timeoutMs: 800 });
+		const late = Promise.withResolvers<void>();
+		owned.push(() => late.resolve());
+		let dropReply = false;
+		let proposals = 0;
+		const p = registry.register({
+			attachmentId: "pi.default",
+			displayLabel: "Fixture Pi",
+			harness: "pi",
+			launchId: pi.broker.launchId,
+			broker: {
+				async handle(request) {
+					const isPrompt = request.method === "POST" && request.route.join("/") === "prompt/propose";
+					if (isPrompt) proposals += 1;
+					const reply = await pi.broker.handle(request);
+					if (isPrompt && dropReply) await late.promise;
+					return reply;
+				},
+			},
+			recording: "available",
+		});
+		const c = registry.register({
+			attachmentId: "codex.default",
+			displayLabel: "Fixture Codex",
+			harness: "codex",
+			launchId: codex.broker.launchId,
+			broker: codex.broker,
+			recording: "available",
+		});
+		if (!p.ok || !c.ok) throw new Error("Fixture registration failed");
+		const server = await serve(root, {
+			ui,
+			digestKey: LIVE_FIXTURE_KEY,
+			liveAttachments: registry,
+			readBudget: { duty: 1, burstMs: 1e6 },
+		});
+		const page = await openDevelop(server.baseUrl);
+		await page.waitFor(`${exists(rail(p.selector))}?.dataset.state === 'idle' &&
+			${exists(rail(c.selector))}?.dataset.state === 'idle'`);
+		expect(await page.eval<boolean>(`!${exists(composer)} && !${exists("[data-testid=pair-code]")}`)).toBe(true);
+		await control(page, p.selector);
+		await pair(page, pi.broker.issuePairingCode({ control: true }).code);
+		await hold(page, "Synthetic held text must not leave Pi's old idle generation.");
+		await fill(page, composer, "Synthetic draft stays with Pi.");
+		await control(page, c.selector);
+		expect(await page.eval<boolean>(`Boolean(${exists("[data-testid=pair-code]")})`)).toBe(true);
+		await pair(page, codex.broker.issuePairingCode({ control: true }).code);
+		expect(await page.text("[data-testid=composer-recipient]")).toContain("Fixture Codex");
+		expect(await page.eval<string>(`${exists(composer)}.value`)).toBe("");
+		expect(await page.eval<boolean>(`${exists("[data-testid=review-release]")}?.disabled`)).toBe(true);
+		await page.click(rail(c.selector));
+		await page.waitFor(exists(`${rail(c.selector)}[data-viewed=true]`));
+		await page.press("1", 1);
+		await page.waitFor(exists(`${rail(p.selector)}[data-viewed=true]`));
+		expect(await page.eval<string>(`${exists(controlTarget)}.value`)).toBe(c.selector);
+		await control(page, p.selector);
+		expect(await page.eval<string>(`${exists(composer)}.value`)).toBe("Synthetic draft stays with Pi.");
+
+		expect(await pi.session.prompt("Synthetic terminal-started Pi run.")).toBe("started");
+		await readSession(page);
+		await page.waitFor(exists(`${rail(p.selector)}[data-state=running]`));
+		await page.click("[data-testid=review-release]");
+		const refusal = `[data-kind=outcome][data-source="${p.selector}"]`;
+		await page.waitFor(`${exists(refusal)}?.textContent.includes("original idle target is no longer current")`);
+		expect(await page.eval<boolean>(`!${exists("[data-testid=review-release]")}`)).toBe(true);
+		expect(readFileSync(piLog, "utf8").includes("must not leave Pi")).toBe(false);
+		expect(readFileSync(codexLog, "utf8").includes("must not leave Pi")).toBe(false);
+		expect(pi.approved).toEqual([]);
+		expect(codex.approved).toEqual([]);
+
+		await control(page, c.selector);
+		expect(pi.broker.revokeSessionControl()).toBe(true);
+		await control(page, p.selector);
+		await page.waitFor(`${exists("[data-testid=authority]")}?.dataset.control === 'off'`);
+		await control(page, c.selector);
+		await page.waitFor(`${exists("[data-testid=authority]")}?.dataset.control === 'held'`);
+		c.deregister("unavailable");
+		await page.waitFor(exists(`${rail(c.selector)}[data-state=unavailable]`));
+		expect(await page.eval<string>(`${exists(controlTarget)}.value`)).toBe("");
+		expect(await page.eval<boolean>(`Boolean(${exists(`${rail(p.selector)}[data-state=running]`)})`)).toBe(true);
+		await page.waitFor(`${exists(".live-scroll")}?.textContent.includes("Synthetic terminal-started Pi run.")`);
+		expect(page.seen.requests.every((url) => new URL(url).origin === server.origin)).toBe(true);
+		await pi.session.stop();
+
+		const replacementCwd = tempRoot("endo-studio-routed-replacement-");
+		const replacement = await openCodexLiveFixture(
+			tempRoot("endo-studio-other-root-"),
+			replacementCwd,
+			Date.now,
+			join(replacementCwd, "wire.json"),
+		);
+		owned.push(replacement.close);
+		const next = registry.register({
+			attachmentId: "codex.default",
+			displayLabel: "Fixture Codex",
+			harness: "codex",
+			launchId: replacement.broker.launchId,
+			broker: replacement.broker,
+			recording: "unavailable",
+		});
+		if (!next.ok) throw new Error("Replacement fixture registration failed");
+		await page.waitFor(exists(`${rail(next.selector)}[data-state=idle]`));
+		await page.click(rail(next.selector));
+		expect(await page.eval<string>(`${exists(controlTarget)}.value`)).toBe("");
+		await control(page, next.selector);
+		expect(await page.eval<boolean>(`Boolean(${exists("[data-testid=pair-code]")})`)).toBe(true);
+		await page.click(rail(p.selector));
+		await control(page, p.selector);
+		await pair(page, pi.broker.issuePairingCode({ control: true }).code);
+		await page.waitFor(`${exists("[data-testid=authority]")}?.dataset.control === 'held'`);
+		dropReply = true;
+		const before = proposals;
+		await sendPrompt(page, "Synthetic prompt with a lost response.");
+		await page.waitFor(`${exists(refusal)}?.textContent.includes("Request outcome unknown")`);
+		expect(proposals).toBe(before + 1);
+		expect(pi.session.runActive).toBe(true);
+		expect(await page.eval<boolean>(`Boolean(${exists(`${rail(next.selector)}[data-state=idle]`)})`)).toBe(true);
+		late.resolve();
+		await readSession(page);
+		await page.waitFor(`${exists(".live-scroll")}?.textContent.includes("Synthetic prompt with a lost response.")`);
+		expect(proposals).toBe(before + 1);
+		await pi.session.stop();
+	}, 60_000);
+});
+
+const cli = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
+const fakeCodex = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
+const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+function ownedCli(argv: readonly string[], env: NodeJS.ProcessEnv, tty: boolean) {
+	const command = [process.execPath, cli, ...argv];
+	const child = tty
+		? spawn(
+				"script",
+				[
+					"-qefc",
+					`stty cols 250; printf 'FIXTURE_PID=%s\\n' "$$"; exec ${command.map(quote).join(" ")}`,
+					"/dev/null",
+				],
+				{ env },
+			)
+		: spawn(process.execPath, [cli, ...argv], { env });
+	let pid = tty ? undefined : child.pid;
+	let text = "";
+	let cursor = 0;
+	const collect = (chunk: Buffer) => {
+		text += chunk.toString("utf8").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+		if (tty && pid === undefined) {
+			const match = /FIXTURE_PID=(\d+)/.exec(text);
+			if (match !== null) pid = Number(match[1]);
+		}
+	};
+	child.stdout.on("data", collect);
+	child.stderr.on("data", collect);
+	const exited = new Promise<number | null>((resolve, reject) => {
+		child.once("close", resolve);
+		child.once("error", reject);
+	});
+	void exited.catch(() => {});
+	const stop = async (signal: NodeJS.Signals = "SIGTERM") => {
+		if (child.exitCode !== null || child.signalCode !== null) return exited;
+		const kill = (how: NodeJS.Signals) => {
+			try {
+				if (pid === undefined) child.kill(how);
+				else process.kill(pid, how);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+			}
+		};
+		kill(signal);
+		const deadline = setTimeout(() => {
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			kill("SIGKILL");
+			child.kill("SIGKILL");
+		}, 7000).unref();
+		try {
+			return await exited;
+		} finally {
+			clearTimeout(deadline);
+		}
+	};
+	owned.push(async () => {
+		await stop();
+	});
+	return {
+		pid: () => pid,
+		stop,
+		type: (line: string) => {
+			child.stdin.write(`${line}\r`);
+		},
+		wait: async (pattern: RegExp) => {
+			const until = performance.now() + 15_000;
+			while (performance.now() < until && child.exitCode === null && child.signalCode === null) {
+				const match = pattern.exec(text.slice(cursor));
+				if (match !== null) {
+					cursor += match.index + match[0].length;
+					return match;
+				}
+				await new Promise<void>((resolve) => setTimeout(resolve, 25));
+			}
+			throw new Error(`Owned CLI did not reach ${pattern.source} (exit ${child.exitCode})`);
+		},
+	};
+}
+
+suite("Studio over independently joined CLI processes", () => {
+	it("joins real fixture processes, retains pairing per attachment, and captures the five mission states", async () => {
+		await ensureCheckoutStudioUiDir();
+		const parent = tempRoot("endo-studio-joined-");
+		const root = join(parent, "store");
+		const home = join(parent, "home");
+		const piCwd = join(parent, "pi");
+		const codexCwd = join(parent, "codex");
+		const directory = join(parent, "join");
+		for (const path of [home, piCwd, codexCwd]) mkdirSync(path, { mode: 0o700 });
+		initEndoEventStoreV0(root);
+		const install = installFakePi("1.0.0");
+		owned.push(install.remove);
+		const env = { PATH: process.env.PATH, HOME: home, ENDO_DIGEST_KEY_FILE: join(home, "digest-key") };
+		const seed = spawnSync(
+			process.execPath,
+			[cli, "harness", "study", "--root", root, "--pi", install.bin, "--cwd", piCwd, "--authorize-live-study"],
+			{ env, stdio: "ignore", timeout: 20_000 },
+		);
+		expect(seed.status, "synthetic Pi study succeeds").toBe(0);
+		install.setScenario("hold-run-until-steer");
+		const studio = ownedCli(["studio", "--root", root, "--join", directory], env, false);
+		const base = (
+			await studio.wait(
+				/Endophasia Studio \(joined attachments, loopback only\): (http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+)\//,
+			)
+		)[1]!;
+		const pi = ownedCli(
+			["develop", "--root", root, "--cwd", piCwd, "--pi", install.bin, "--join", directory],
+			env,
+			true,
+		);
+		const codexLog = join(parent, "codex-wire.json");
+		const codex = ownedCli(
+			[
+				"develop",
+				"--harness",
+				"codex",
+				"--mode",
+				"strict",
+				"--root",
+				root,
+				"--cwd",
+				codexCwd,
+				"--executable",
+				fakeCodex,
+				"--join",
+				directory,
+			],
+			{
+				...env,
+				FAKE_CODEX_SCENARIO: "native-approval-cmd,replace-turn-after-approval",
+				FAKE_CODEX_LOG_FILE: codexLog,
+			},
+			true,
+		);
+		const code = /pairing code ([A-Z0-9]{4}-[A-Z0-9]{4})/;
+		const [pCode, unused] = await Promise.all([pi.wait(code), codex.wait(code)]);
+		codex.type("control");
+		const cCode = await codex.wait(code);
+		const pids = [studio.pid(), pi.pid(), codex.pid()];
+		expect(pids.every((pid) => typeof pid === "number" && pid !== process.pid)).toBe(true);
+		expect(new Set(pids).size).toBe(3);
+
+		const page = await openDevelop(base);
+		const discovery = async () => (await (await fetch(`${base}/api/v0/attachments`)).json()) as EndoLiveAttachmentsV0;
+		const directoryRows = (await discovery()).attachments;
+		const p = directoryRows.find((row) => row.harness === "pi")!.selector;
+		const c = directoryRows.find((row) => row.harness === "codex")!.selector;
+		await page.waitFor(exists(`${rail(p)}[data-state=idle]`));
+		await page.waitFor(exists(`${rail(c)}[data-state=idle]`));
+		await page.click(rail(p));
+		await control(page, p);
+		await pair(page, pCode[1]!);
+		await fill(page, composer, "This synthetic draft is memory only.");
+		await openDevelop(base, page);
+		expect(await page.eval<string>(`${exists(controlTarget)}.value`)).toBe("");
+		await control(page, p);
+		await page.waitFor(exists(composer));
+		expect(await page.eval<string>(`${exists(composer)}.value`)).toBe("");
+		await page.waitFor(`${exists("[data-testid=authority]")}?.dataset.control === 'held'`);
+		expect(await page.text("[data-testid=authority-mode]")).toContain("Everyday");
+		await hold(page, "Hold this synthetic Pi prompt on Pi.");
+		await page.click(rail(p));
+		await control(page, c);
+		await pair(page, cCode[1]!);
+		expect(await page.text("[data-testid=authority-mode]")).toContain("Strict");
+
+		const rows: CaptureRow[] = [];
+		const capture = async (scene: string, screenshotAt: number, expandedReview = false) => {
+			rows.push(
+				...(await captureMatrix(page, scene, {
+					conversation: true,
+					screenshotAt,
+					expandedReview,
+					pairingCodes: [pCode[1]!, unused[1]!, cCode[1]!],
+				})),
+			);
+		};
+		expect(await page.text("[data-testid=composer-recipient]")).toContain("codex.default");
+		expect(await page.text("[data-testid=rail-binding]")).toContain(
+			"Reading pi.default · controls act on codex.default",
+		);
+		await page.click("[data-testid=review-dock-head]");
+		await capture("02-view-pi-control-codex", 3);
+
+		await sendPrompt(page, "Run a synthetic Codex check.");
+		codex.type((await codex.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!);
+		await codex.wait(/native-approval>/);
+		await page.waitFor(exists(`${rail(c)}[data-state=terminal-approval]`));
+		await page.click("[data-testid=review-dock-head]");
+		await page.waitFor(exists(`[data-kind=native][data-source="${c}"]`));
+		expect(await page.eval<boolean>(`Boolean(${exists(`[data-kind=staged][data-source="${p}"]`)})`)).toBe(true);
+		expect(
+			await page.eval<number>(
+				`${exists(`[data-kind=native][data-source="${c}"]`)}.querySelectorAll('button').length`,
+			),
+		).toBe(0);
+		expect(await page.eval<boolean>(`${exists("[data-testid=review-release]")}?.disabled`)).toBe(true);
+		await capture("03-held-pi-native-codex", 0, true);
+
+		codex.type("ALLOW ONCE");
+		await page.waitFor(exists(`${rail(c)}[data-state=running]`));
+		await control(page, p);
+		await sendPrompt(page, "Start the synthetic Pi run.");
+		await page.waitFor(exists(`${rail(p)}[data-state=running]`));
+		expect((await discovery()).attachments.map((row) => row.lifecycle)).toEqual(["working", "working"]);
+		await page.click("[data-testid=review-dock-head]");
+		await capture("01-two-active", 1);
+
+		await control(page, c);
+		await page.waitFor(exists("[data-testid=stop]:enabled"));
+		const requested = await page.eval<string>(`${exists("[data-testid=stop]")}.dataset.turn`);
+		await page.eval(`(() => {
+			const button = ${exists("[data-testid=stop]")};
+			button.click();
+			button.click();
+		})()`);
+		await page.waitFor(exists(`${rail(c)}[data-state=interrupted]`));
+		expect(await page.eval<boolean>(`Boolean(${exists(`${rail(p)}[data-state=running]`)})`)).toBe(true);
+		const wire = JSON.parse(readFileSync(codexLog, "utf8")) as {
+			msg?: { method?: string; params?: { turnId?: string } };
+		}[];
+		expect(JSON.stringify(wire)).toContain("Run a synthetic Codex check.");
+		expect(JSON.stringify(wire)).not.toContain("Start the synthetic Pi run.");
+		expect(await page.text(".live-scroll")).toContain("Start the synthetic Pi run.");
+		expect(await page.text(".live-scroll")).not.toContain("Run a synthetic Codex check.");
+		expect(
+			wire.filter((event) => event.msg?.method === "turn/interrupt").map((event) => event.msg?.params?.turnId),
+		).toEqual([requested]);
+		await control(page, p);
+		for (const mode of ["steer", "queue"]) {
+			await page.click(`[data-testid=mode-${mode}]`);
+			await page.waitFor(exists("[data-testid=send]:disabled"));
+			expect(await page.text("[data-testid=composer-hint]")).toContain("cannot verify the exact run");
+		}
+		await page.click("[data-testid=mode-prompt]");
+		const fixtureProgress = await page.eval<number>(`(async () => {
+			const scope = new URL(${JSON.stringify(`./api/v0/attachments/${p}/workbench/`)}, document.baseURI);
+			const request = (path, options) => fetch(new URL(path, scope), { redirect: "error", ...options });
+			const retained = await request("pair/resume", {
+				method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+			});
+			if (!retained.ok || retained.status === 204) return retained.status;
+			const { grant } = await retained.json();
+			const status = await (await request("status", { headers: { "X-Endo-Grant": grant } })).json();
+			if (status.run !== "active") return 0;
+			return (await request("intervention/propose", {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "X-Endo-Grant": grant, "X-Endo-Target": status.target },
+				body: JSON.stringify({ operation: "steer", message: "Synthetic Pi progress after Codex Stop.", nonce: crypto.randomUUID() }),
+			})).status;
+		})()`);
+		expect(fixtureProgress, "test-only scoped request releases the deterministic Pi progress barrier").toBe(202);
+		await page.waitFor(`${exists(".live-scroll")}.textContent.includes("Synthetic Pi progress after Codex Stop.")`);
+		await page.waitFor(exists(`${rail(p)}[data-state=idle]`));
+		await page.click("[data-testid=review-dock-head]");
+		await page.waitFor(exists(`[data-kind=receipt][data-source="${c}"]`));
+		await capture("05-exact-stop-sibling-progress", 5, true);
+
+		await codex.stop("SIGKILL");
+		await page.waitFor(exists(`${rail(c)}[data-state=unavailable]`));
+		expect(await page.eval<boolean>(`Boolean(${exists(`${rail(p)}[data-state=idle]`)})`)).toBe(true);
+		expect(await page.text(".live-scroll")).toContain("Synthetic Pi progress after Codex Stop.");
+		await page.click("[data-testid=review-dock-head]");
+		await capture("04-unavailable-healthy-sibling", 6);
+
+		await page.waitFor(exists(recording));
+		await page.click(recording);
+		expect(await page.eval<boolean>(`!${exists(composer)} && !${exists("[data-testid=stop]")}`)).toBe(true);
+		expect(await page.eval<string>(`${exists("[data-testid=attachment-rail]")}.dataset.controlsOn`)).toBe(p);
+		expect(page.seen.requests.every((url) => new URL(url).origin === new URL(base).origin)).toBe(true);
+		expect(rows).toHaveLength(35);
+		if (output)
+			writeFileSync(
+				join(output, "joined-layout.json"),
+				`${JSON.stringify(
+					{
+						source: "separate Studio, Pi and Codex CLI processes with synthetic harnesses",
+						uiManifestSha256,
+						rows,
+					},
+					null,
+					2,
+				)}\n`,
+			);
+		expect(await studio.stop()).toBe(0);
+		await pi.wait(/detached from Studio; browser pairing ended/);
+		expect(existsSync(directory)).toBe(false);
+		expect(await loopbackPortIsFreeV0(Number(new URL(base).port))).toBe(true);
+		expect(await pi.stop()).toBe(0);
+	}, 120_000);
 });

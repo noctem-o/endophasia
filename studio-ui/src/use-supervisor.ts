@@ -19,29 +19,32 @@ export interface Supervisor {
 }
 
 export function useSupervisor(
-	binding: { target: string; run: string } | null,
+	target: string | null,
+	run: string | null,
+	keepOriginalRun: boolean,
 	/** What the page asks the broker for, when the operator releases a held prompt. */
 	send: (text: string, target: string, run: string) => Promise<WorkbenchReply>,
 ): Supervisor {
-	const target = binding?.target ?? null;
-	const run = binding?.run ?? null;
-	const [held, setHeld] = useState<{ target: string; run: string; items: Staged[] } | null>(null);
-	const staged = held?.target === target && held.run === run ? held.items : EMPTY;
+	const [held, setHeld] = useState<{ target: string; items: (Staged & { run: string })[] } | null>(null);
+	const staged = held?.target === target ? held.items : EMPTY;
 	const counter = useRef(0);
 	const releasing = useRef(new Set<string>());
 	useEffect(() => {
-		setHeld((previous) => (previous?.target === target && previous.run === run ? previous : null));
-	}, [target, run]);
+		setHeld((previous) => {
+			if (previous === null || previous.target !== target) return null;
+			if (keepOriginalRun || previous.items.every((item) => item.run === run)) return previous;
+			return { ...previous, items: previous.items.filter((item) => item.run === run) };
+		});
+	}, [target, run, keepOriginalRun]);
 
 	const stage = useCallback(
 		(owner: string, text: string) => {
 			if (target === null || run === null || text.trim() === "") return false;
 			counter.current += 1;
-			const item = { id: `held-${counter.current}`, text, attachment: owner };
+			const item = { id: `held-${counter.current}`, text, attachment: owner, run };
 			setHeld((previous) => ({
 				target,
-				run,
-				items: [...(previous?.target === target && previous.run === run ? previous.items : []), item],
+				items: [...(previous?.target === target ? previous.items : []), item],
 			}));
 			return true;
 		},
@@ -55,11 +58,16 @@ export function useSupervisor(
 	const release = useCallback(
 		async (id: string) => {
 			const item = staged.find((s) => s.id === id) ?? null;
-			if (item === null || target === null || run === null || releasing.current.has(id)) return false;
+			if (item === null || target === null || releasing.current.has(id)) return false;
 			releasing.current.add(id);
 			try {
-				const reply = await send(item.text, target, run);
-				if (reply.kind === "failure" && (reply.status >= 500 || (reply.status === 0 && reply.code === ""))) {
+				const reply = await send(item.text, target, item.run);
+				if (
+					reply.kind === "failure" &&
+					(reply.code === "stale-prompt-target" ||
+						reply.code === "attachment-outcome-unknown" ||
+						(reply.status === 0 && reply.code === ""))
+				) {
 					unstage(id);
 					return false;
 				}
@@ -70,10 +78,10 @@ export function useSupervisor(
 				releasing.current.delete(id);
 			}
 		},
-		[staged, send, target, run, unstage],
+		[staged, send, target, unstage],
 	);
 	const canStage = target !== null && run !== null;
 	return useMemo(() => ({ staged, canStage, stage, unstage, release }), [staged, canStage, stage, unstage, release]);
 }
 
-const EMPTY: Staged[] = [];
+const EMPTY: (Staged & { run: string })[] = [];

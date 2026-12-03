@@ -9,8 +9,10 @@ import type {
 	CockpitStreams,
 } from "../../cockpit/stream-contract.ts";
 import { isEndoCockpitPublicIdV0 } from "../../protocol/cockpit-fields.ts";
+import type { EndoLiveAttachmentSelectorV0 } from "../../protocol/live-attachments.ts";
 import type { EndoObserveRepresentationSceneV0 } from "../../protocol/observe-representation.ts";
 import type { EndoOmpSessionV0 } from "../../protocol/omp-observation.ts";
+import { ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0 } from "../../protocol/workbench-http.ts";
 import {
 	type CoordinatorCoordinationReply,
 	type CoordinatorOperationsReply,
@@ -19,6 +21,7 @@ import {
 	readCoordinatorOperations,
 	readCoordinatorStatus,
 } from "./coordinator/read.ts";
+import { readAttachmentDirectory, readPromptTarget, workbenchPath } from "./model/attachment-routing.ts";
 import { type AttemptsReply, readAttempts } from "./model/attempts-wire.ts";
 import { type AttentionReply, readAttention } from "./model/attention-wire.ts";
 import type { CompareRequest } from "./model/compare.ts";
@@ -308,6 +311,7 @@ export async function fetchWorkbench(
 	grant: string | null,
 	cancel: AbortSignal,
 	target?: string | null,
+	selector?: EndoLiveAttachmentSelectorV0,
 ): Promise<WorkbenchReply> {
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const bad = (message: string): WorkbenchReply => ({
@@ -317,33 +321,41 @@ export async function fetchWorkbench(
 		message,
 		retrySeconds: null,
 	});
-	let route = "./api/v0/workbench/status";
+	let route = "status";
 	let body: string | null = null;
+	let idleGeneration: string | undefined;
 	if (request.kind === "transcript") {
 		if (!Number.isSafeInteger(request.after) || request.after < 0) return bad("Invalid transcript position.");
-		route = `./api/v0/workbench/transcript${request.after === 0 ? "" : `?after=${request.after}`}`;
+		route = `transcript${request.after === 0 ? "" : `?after=${request.after}`}`;
 	} else if (request.kind === "pair") {
 		if (!/^[A-Za-z0-9-]{1,16}$/.test(request.code)) return bad("A pairing code is letters, digits and one hyphen.");
-		route = "./api/v0/workbench/pair";
+		route = "pair";
 		body = JSON.stringify({ code: request.code });
 	} else if (request.kind === "resume-pairing") {
-		route = "./api/v0/workbench/pair/resume";
+		route = "pair/resume";
 		body = "{}";
 	} else if (request.kind === "propose") {
-		route = "./api/v0/workbench/prompt/propose";
+		route = "prompt/propose";
 		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
+		if (selector !== undefined) {
+			idleGeneration = request.idleGeneration;
+			if (idleGeneration === undefined || !/^[a-f0-9]{64}$/.test(idleGeneration))
+				return workbenchFailure(409, { error: "stale-prompt-target" }, null);
+		}
 		body = JSON.stringify({ message: request.message, nonce: request.nonce });
+	} else if (request.kind === "prompt-target") {
+		route = "prompt/target";
 	} else if (request.kind === "relinquish") {
-		route = "./api/v0/workbench/session-control/revoke";
+		route = "session-control/revoke";
 		body = "{}";
 	} else if (request.kind === "attempt") {
 		if (!/^endo\.attempt\.[0-9a-f]{32}$/.test(request.attemptId)) return bad("Invalid attempt reference.");
-		route = "./api/v0/workbench/attempt/propose";
+		route = "attempt/propose";
 		body = JSON.stringify({ attemptId: request.attemptId });
 	} else if (request.kind === "intervene") {
 		const stop = request.operation === "stop";
 		if (stop !== (request.message === null)) return bad("Steer and queue need a message; stop carries none.");
-		route = "./api/v0/workbench/intervention/propose";
+		route = "intervention/propose";
 		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
 		body = JSON.stringify(
 			stop
@@ -353,33 +365,33 @@ export async function fetchWorkbench(
 	} else if (request.kind === "withdraw" || request.kind === "check") {
 		if (!/^endo\.evidence\.intervention\.proposal\.[0-9a-f]{64}$/.test(request.proposalId))
 			return bad("Invalid intervention reference.");
-		route = `./api/v0/workbench/intervention/${request.kind === "withdraw" ? "discard" : "check"}`;
+		route = `intervention/${request.kind === "withdraw" ? "discard" : "check"}`;
 		body = JSON.stringify({ proposalId: request.proposalId });
 	} else if (request.kind === "authority") {
-		route = "./api/v0/workbench/authority";
+		route = "authority";
 	} else if (request.kind === "interrupt-target") {
-		route = "./api/v0/workbench/interrupt/target";
+		route = "interrupt/target";
 	} else if (request.kind === "interrupt") {
 		// One operator act against the run that is open, named as this page saw it: a successor run is never touched.
 		if (!NONCE.test(request.nonce)) return bad("Invalid request reference.");
 		if (request.targetTurnId.length === 0 || request.targetTurnId.length > 256) return bad("Invalid turn reference.");
-		route = "./api/v0/workbench/interrupt/request";
+		route = "interrupt/request";
 		body = JSON.stringify({ targetTurnId: request.targetTurnId, nonce: request.nonce });
 	} else if (request.kind === "interrupt-view") {
 		if (!/^endo\.evidence\.intervention\.proposal\.[0-9a-f]{64}$/.test(request.requestId))
 			return bad("Invalid interruption reference.");
-		route = `./api/v0/workbench/interrupt/${request.requestId}`;
+		route = `interrupt/${request.requestId}`;
 	} else if (request.kind === "command" || request.kind === "discard") {
 		if (!/^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(request.proposalId))
 			return bad("Invalid prompt reference.");
-		if (request.kind === "command") route = `./api/v0/workbench/prompt/${request.proposalId}`;
+		if (request.kind === "command") route = `prompt/${request.proposalId}`;
 		else {
-			route = "./api/v0/workbench/prompt/discard";
+			route = "prompt/discard";
 			body = JSON.stringify({ proposalId: request.proposalId });
 		}
 	}
 	try {
-		const response = await fetch(new URL(route, document.baseURI), {
+		const response = await fetch(new URL(workbenchPath(route, selector), document.baseURI), {
 			method: body === null ? "GET" : "POST",
 			credentials: "same-origin",
 			referrerPolicy: "no-referrer",
@@ -388,6 +400,7 @@ export async function fetchWorkbench(
 			headers: {
 				...(grant === null ? {} : { "X-Endo-Grant": grant }),
 				...(target == null ? {} : { "X-Endo-Target": target }),
+				...(idleGeneration === undefined ? {} : { [ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0]: idleGeneration }),
 				...(body === null ? {} : { "Content-Type": "application/json" }),
 			},
 			...(body === null ? {} : { body }),
@@ -400,14 +413,14 @@ export async function fetchWorkbench(
 		} catch {
 			/* a refusal whose body cannot be read is still a refusal */
 		}
-		if (response.status === 404 && request.kind === "status") return { kind: "absent" };
+		if (response.status === 404 && request.kind === "status" && selector === undefined) return { kind: "absent" };
 		if (response.status === 200 && request.kind === "status" && isNoWorkbench(json)) return { kind: "absent" };
 		if (response.status !== 200 && response.status !== 202)
 			return workbenchFailure(response.status, json, response.headers.get("retry-after"));
 		if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? ""))
 			throw new Error("content type");
 		if (request.kind === "status") {
-			const record = readWorkbenchStatus(json);
+			const record = readWorkbenchStatus(json, selector !== undefined);
 			if (record !== null) return { kind: "status", record };
 			const host = readWorkspaceHostStatus(json);
 			if (host !== null) return { kind: "host", record: host };
@@ -415,7 +428,7 @@ export async function fetchWorkbench(
 			const record = readWorkbenchTranscript(json);
 			if (record !== null) return { kind: "transcript", record };
 		} else if (request.kind === "relinquish") {
-			const record = readWorkbenchStatus(json);
+			const record = readWorkbenchStatus(json, selector !== undefined);
 			if (record !== null) return { kind: "status", record };
 		} else if (request.kind === "pair" || request.kind === "resume-pairing") {
 			const record = readWorkbenchGrant(json);
@@ -426,6 +439,9 @@ export async function fetchWorkbench(
 		} else if (request.kind === "interrupt-target") {
 			const record = readWorkbenchInterruptTarget(json);
 			if (record !== null) return { kind: "interrupt-target", record };
+		} else if (request.kind === "prompt-target") {
+			const record = readPromptTarget(json);
+			if (record !== null) return { kind: "prompt-target", record };
 		} else if (request.kind === "interrupt" || request.kind === "interrupt-view") {
 			const record = readWorkbenchInterrupt(json);
 			if (record !== null) return { kind: "interrupt", record };
@@ -433,7 +449,7 @@ export async function fetchWorkbench(
 			const record = readWorkbenchIntervention(json);
 			if (record !== null) return { kind: "intervention", record };
 		} else {
-			const record = readWorkbenchCommand(json);
+			const record = readWorkbenchCommand(json, selector !== undefined);
 			if (record !== null) return { kind: "command", record };
 		}
 		return {
@@ -455,6 +471,23 @@ export async function fetchWorkbench(
 					: "The workbench could not be reached. It may have ended: that is not shown by this message alone.",
 			retrySeconds: null,
 		};
+	}
+}
+
+export async function fetchAttachmentDirectory(cancel: AbortSignal) {
+	try {
+		const response = await fetch(new URL("./api/v0/attachments", document.baseURI), {
+			credentials: "omit",
+			redirect: "error",
+			cache: "no-store",
+			referrerPolicy: "no-referrer",
+			signal: AbortSignal.any([cancel, AbortSignal.timeout(12_000)]),
+		});
+		if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? ""))
+			return null;
+		return readAttachmentDirectory(await response.json());
+	} catch {
+		return null;
 	}
 }
 

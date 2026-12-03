@@ -2,6 +2,51 @@
 
 **Design tranche; not implemented.** Today a Studio window is served by one live broker. Recordings can sit in its rail and remain readable even if another stream is unavailable, but they cannot receive controls. This design does not change the frozen E4 or C4 result.
 
+## Baseline topology
+
+This describes main at `57f84faddd019c99cb02feca73fdea21fa26351c` (Studio #205, including runtime #206). The storage and
+read-side foundations predate it (#199, #200); the later DEVELOP and authority changes (#203–206) did not add a broker rendezvous.
+
+- **Pi:** `endo develop` is the Pi `harness attach --control --workbench` path. Its terminal Node process owns the Pi child,
+  attachment writer, session, Pi workbench broker and that broker's cockpit listener. The exact Stop guard in the owned Pi
+  run compares the observed run again where the stop is delivered; a generic signal or a finished run is not a replacement
+  for that contract. The workbench and the writable attachment end with the launch.
+- **Codex:** `endo develop --harness codex` delegates to `codex session --workbench`. Its terminal Node process owns the
+  adapter, its stdio App Server child, native thread/turn state, attachment writer, broker and a different cockpit
+  listener. Native approvals are App Server requests tied to the actual thread/turn/item; the terminal decides them.
+  A page sees a paired projection, not a native approval endpoint. Stop compares the active turn, and only a native
+  outcome for that turn can turn an acknowledgement into confirmed interruption.
+- **Other hosts:** `endo studio` serves the compiled assets and a read-only recording API. `endo workspace open` supplies a
+  workspace workbench with task metadata and read-only Coordinator projections, but owns no agent. Neither discovers
+  running terminal brokers today. The browser never attaches directly to the harness children.
+
+An attachment's stable public name is the harness registry's dotted kind (for example, `pi.default`); it is also the suffix
+in `attachment:<name>` for per-attachment stores. Registry references retain their source coordinates and use
+`registryRefV0` and the cockpit digest key's aliasing for private IDs. Those aliases are for correlation, not permission.
+A new broker has a new launch ID even if it reuses this attachment name or its recording. The workbench's existing target
+binds the current launch/session/runner; the native run/turn ID and nonce further bind an exact interrupt. The new routing
+selector must identify a registration lifetime, not a session, a writer or a user-chosen label.
+
+In `storage/store-format-write.ts`, per-attachment-v1 stores admit one writer per attachment with distinct locks and log
+commitments. Format/bootstrap admission is brief; it is not a global lock over live writes. Legacy stores retain the
+single legacy writer constraint and are never silently migrated to make a second session fit. Independent roots remain
+valid. A shared-root recording reader can prove local stream order from each source's witness, not a causal order across
+streams; neither render order nor a native approval expiry can supply the missing order. The existing digest key and
+Coordinator projections remain separate from the writable broker.
+
+The loopback listener validates Host, Origin, Fetch Metadata, the secret capability path and canonical route/query shapes.
+Writes also need an explicit same-origin JSON request with a bounded body; responses retain CORP, and the page has a local
+CSP. The URL allows store reads and access to the broker protocol, not actions. Terminal-minted one-use pairing codes
+give only that broker's browser grant. `runtime/contracts/session-authority.ts` ties standing Everyday operations and
+optional budgets to the exact live subject; Strict keeps terminal confirmation and protection is a separate axis.
+Neither the URL, a selector nor an observed capability can mint authority. Replaying a recording never starts a broker.
+
+The smallest next step is an in-memory registration table alongside the existing server, with a discovery route separate
+from the exact legacy `status` wire and a selector prefix on the existing workbench request classes. Sample and route one
+broker at a time, preserving the broker's own target and native decision checks. Prove isolation with actual independent
+fake-harness sessions in one listener first. Only then add one explicitly joined local IPC relay; do not build a daemon,
+replicate the event store, or add a second execution surface.
+
 ## Transport and trust
 
 Compose live brokers behind one loopback cockpit listener and one Studio asset bundle. The listener resolves a versioned, opaque attachment selector to a registered broker endpoint. The selector and the window's URL capability permit routing/read discovery, not commands. Keep the listener's existing Host, Origin, Fetch Metadata, body and Cross-Origin-Resource-Policy checks. Don't make the browser talk cross-origin to independent cockpit listeners.

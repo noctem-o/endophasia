@@ -13,7 +13,13 @@ import { fakePiEnv, installFakePi } from "../fixtures/fake-pi/install.ts";
 export const LIVE_FIXTURE_KEY = endoDigestKeyV0(Buffer.alloc(32, 7), "live-attachment-fixture");
 const FAKE_CODEX = fileURLToPath(new URL("../fixtures/fake-codex-app-server.mjs", import.meta.url));
 
-export async function openPiLiveFixture(root: string, cwd: string, now: () => number, log: string) {
+export async function openPiLiveFixture(
+	root: string,
+	cwd: string,
+	now: () => number,
+	log: string,
+	beforeApproval?: () => Promise<void>,
+) {
 	const install = installFakePi("1.0.0");
 	try {
 		const pi = new PiAttachmentV0({
@@ -38,6 +44,7 @@ export async function openPiLiveFixture(root: string, cwd: string, now: () => nu
 			control: { mode: "everyday", workspaceRoot: realpathSync(cwd), maxSends: 2 },
 			approver: async (request) => {
 				approved.push(request.phrase);
+				await beforeApproval?.();
 				return "allow";
 			},
 		});

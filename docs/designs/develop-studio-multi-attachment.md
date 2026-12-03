@@ -96,7 +96,8 @@ silently send later. A held prompt keeps the originally observed generation. A b
 that precondition on the text's behalf. The broker compares it at admission and again at the native request boundary,
 after any approval wait. Going idle again after an intervening run or an uncertain send does not restore the old
 generation. A refusal is `stale-prompt-target` (409 before proposal, the same named reason on a refused scoped receipt
-if the fact changed after the proposal). A read or precondition is never an authority grant.
+if the fact changed after the proposal). Durable Pi prompt evidence retains the existing `runtime-refused` reason
+so historical work-attempt projection contracts stay exact. A read or precondition is never an authority grant.
 
 Router refusals are `invalid-selector` (400), `attachment-not-found` (404), `attachment-gone` (410),
 `attachment-unavailable` (503), `attachment-busy` (429), `attachment-outcome-unknown` (504), `stale-target` (409),

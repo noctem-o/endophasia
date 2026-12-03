@@ -275,7 +275,7 @@ function summarizeScalarPolicy(value: unknown): string | null {
 	return null;
 }
 
-function mapPromptRefusalCode(code: string | undefined): string {
+function mapPromptRefusalCode(code: string | undefined, scoped: boolean): string {
 	switch (code) {
 		case "not-connected":
 		case "stale-attachment":
@@ -284,7 +284,7 @@ function mapPromptRefusalCode(code: string | undefined): string {
 		case "run-active":
 			return "run-active";
 		case "target-turn-mismatch":
-			return "stale-prompt-target";
+			return scoped ? "stale-prompt-target" : "runtime-refused";
 		case "capability-unavailable":
 		case "unsupported-operation":
 		case "stale-evidence":
@@ -991,7 +991,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} else if (this.#ended || this.#closing || this.#disposed) {
 					record.view.reason = "session-ended";
 				} else {
-					record.view.reason = mapPromptRefusalCode(outcome.code);
+					record.view.reason = mapPromptRefusalCode(outcome.code, epoch !== null);
 				}
 			})
 			.catch(() => {

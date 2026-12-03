@@ -360,7 +360,7 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 			let bytes = Buffer.from(content);
 			if (name === "index.html") {
 				const html = bytes.toString("utf8");
-				const tag = /<html(?=[\s>])[^>]*>/i.exec(html)?.[0];
+				const tag = html.match(/<html(?=[\s>])[^>]*>/i)?.[0];
 				if (tag !== undefined && /\sdata-attachments(?:\s|=|>)/i.test(tag))
 					throw new TypeError("the attachments marker belongs to the listener");
 				if (liveAttachments !== undefined) {

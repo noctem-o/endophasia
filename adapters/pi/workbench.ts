@@ -73,7 +73,6 @@ import {
 	ENDO_WORKBENCH_SCHEMA_V0,
 	type EndoWorkbenchAuthorizedByV0,
 	type EndoWorkbenchKindV0,
-	type EndoWorkbenchRefusalReasonV0,
 	endoWorkbenchTerminalCommandInV0,
 } from "../../protocol/workbench.ts";
 import {
@@ -81,6 +80,7 @@ import {
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
+	type EndoScopedWorkbenchPromptRefusalV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0 } from "../../runtime/contracts/canonical-json.ts";
@@ -300,7 +300,7 @@ export interface WorkbenchCommandViewV0 {
 	/** HOW it was authorised: `terminal` (the operator typed for this request), `session-authority` (nobody did), or the historical spelling. */
 	authorizedBy: EndoWorkbenchAuthorizedByV0;
 	/** Why it was refused, when it was. */
-	reason: EndoWorkbenchRefusalReasonV0 | null;
+	reason: EndoScopedWorkbenchPromptRefusalV0 | null;
 	/** The runtime's disposition, when it accepted. Acceptance is not completion. */
 	disposition: string | null;
 	bytes: number;
@@ -1247,13 +1247,17 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	/** Ask the operator, then gate and send. The only place a prompt leaves the broker. */
 	async #run(p: Proposal): Promise<void> {
 		const session = this.#o.session;
-		const settle = (reason: EndoWorkbenchRefusalReasonV0, derived: string): void => {
+		const settle = (reason: EndoScopedWorkbenchPromptRefusalV0, derived: string): void => {
 			p.message = null;
 			p.view = { ...p.view, state: "refused", reason };
 			try {
 				session.recordWorkbench(
 					"workbench.prompt-refused",
-					{ schemaVersion: ENDO_WORKBENCH_SCHEMA_V0, proposalId: p.view.proposalId, reason },
+					{
+						schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
+						proposalId: p.view.proposalId,
+						reason: reason === "stale-prompt-target" ? "runtime-refused" : reason,
+					},
 					[derived],
 				);
 			} catch {

@@ -1,6 +1,8 @@
 // The shape of the one command surface a host may give the cockpit server (cockpit-http/server.ts), as types only, so the host that
 // implements it (adapters/pi/workbench.ts) and the server that forwards to it need not import each other.
 
+import type { EndoWorkbenchRefusalReasonV0 } from "./workbench.ts";
+
 /**
  * What a host that serves a command surface gives the server: ONE handler for the routes under `api/v0/workbench/`. Without it, which
  * is every `endo studio` launch, the server has no POST route at all and behaves exactly as before. With it the server still answers
@@ -53,6 +55,8 @@ export interface EndoWorkbenchPromptTargetV0 {
 	target: string;
 	idleGeneration: string | null;
 }
+
+export type EndoScopedWorkbenchPromptRefusalV0 = EndoWorkbenchRefusalReasonV0 | "stale-prompt-target";
 
 export function readEndoWorkbenchInterruptRequestV0(body: Record<string, unknown> | null): {
 	targetTurnId: string;

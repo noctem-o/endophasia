@@ -34,7 +34,7 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 		root,
 		digestKey: LIVE_FIXTURE_KEY,
 		liveAttachments: registry,
-		ui: { "index.html": "<!doctype html><title>fixture</title>" },
+		ui: { "index.html": '<!doctype html><html lang="en"><title>fixture</title></html>' },
 	});
 	cleanups.push(() => server.close());
 	const base = `${server.baseUrl}/api/v0`;
@@ -85,6 +85,28 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 	};
 	return { base, server, discovery, call, status, pair, target, idle };
 }
+
+it("marks the served HTML exactly when the same listener mounts versioned discovery", async () => {
+	const root = temp();
+	const ui = { "index.html": '<!doctype html><html lang="en" data-start="develop"><title>fixture</title></html>' };
+	for (const liveAttachments of [undefined, new EndoLiveAttachmentRegistryV0()]) {
+		const server = await startEndoCockpitServerV0({
+			root,
+			digestKey: LIVE_FIXTURE_KEY,
+			ui,
+			...(liveAttachments === undefined ? {} : { liveAttachments }),
+		});
+		cleanups.push(() => server.close());
+		const [page, discovery] = await Promise.all([
+			fetch(`${server.baseUrl}/`),
+			fetch(`${server.baseUrl}/api/v0/attachments`),
+		]);
+		expect(discovery.status).toBe(liveAttachments === undefined ? 404 : 200);
+		const html = await page.text();
+		expect(html).toContain('data-start="develop"');
+		expect(html.includes('data-attachments="v0"')).toBe(discovery.status === 200);
+	}
+});
 
 function register(registry: EndoLiveAttachmentRegistryV0, input: EndoLiveAttachmentRegistrationV0) {
 	const registration = registry.register(input);

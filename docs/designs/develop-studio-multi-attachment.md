@@ -59,7 +59,10 @@ Give the browser separate path-scoped HttpOnly retention per attachment and keep
 ## Discovery and scoped workbench v0
 
 `GET /<capability>/api/v0/attachments` returns `EndoLiveAttachmentsV0`
-(`endo.live-attachments.v0`, `sampling: "independent"`) on a composed listener. Each `EndoLiveAttachmentV0` has
+on a composed listener. That listener serves `data-attachments="v0"` on the page's HTML root; the same registry mounts discovery.
+The marker is absent on legacy launches and confers no authority.
+
+The response declares `endo.live-attachments.v0` and `sampling: "independent"`. Each `EndoLiveAttachmentV0` has
 `attachmentId`, `selector`, `harness`, `displayLabel`, `model`, `broker`, `lifecycle`, `recording`,
 `capabilities`, `sampledAt`, and `evidence`. The selector syntax is `a1-[a-f0-9]{32}-[a-f0-9]{8}`; the browser
 treats it as opaque. Rows say what the broker reported independently. `broker-observed` means an unauthenticated

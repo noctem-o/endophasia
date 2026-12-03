@@ -17,6 +17,7 @@ import type { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import { type WorkbenchApproverV0, WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { cockpitAliasesV0 } from "../cockpit/index.ts";
 import { launchEndoCockpitV0 } from "../cockpit-http/host.ts";
+import type { EndoJoinedAttachmentV0 } from "../cockpit-http/live-attachment-ipc.ts";
 import { endoWorkbenchTerminalCommandInV0 } from "../protocol/workbench.ts";
 import {
 	DEVELOP_ATTEMPT_DISPATCH_REFUSAL_WORDS_V0,
@@ -77,7 +78,7 @@ export function requireWorkbenchTerminalV0(): void {
 
 export interface WorkbenchHandleV0 {
 	/** `http://127.0.0.1:<port>/<capability>/` — a secret: anyone who can read it can read the store. */
-	address: string;
+	address: string | null;
 	broker: WorkbenchBrokerV0;
 	stop(): Promise<void>;
 }
@@ -190,6 +191,7 @@ export async function startWorkbenchV0(
 		lifetimeMs?: number;
 		maxSends?: number;
 		isolated?: true;
+		joinDirectory?: string;
 		/**
 		 * `short`: a question may also be answered with the four-character code shown for it (DEVELOP-UX-002 §6). Authority stays on this
 		 * terminal; the code is never sent to a page. Absent or `phrase`: only the phrase, as before. An attempt always needs its phrase.
@@ -198,12 +200,14 @@ export async function startWorkbenchV0(
 	},
 ): Promise<WorkbenchHandleV0> {
 	requireWorkbenchTerminalV0();
-	const uiDirectory = endoStudioUiDirectoryV0();
-	if (uiDirectory === null)
+	const uiDirectory = options.joinDirectory === undefined ? endoStudioUiDirectoryV0() : null;
+	if (options.joinDirectory === undefined && uiDirectory === null)
 		throw new Error(
 			"the workbench frontend's files were not found next to this command (reinstall the package, or in a checkout run `npm run build:studio-ui`)",
 		);
 	const input = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+	let joined: EndoJoinedAttachmentV0 | undefined;
+	let joinActive = false;
 	const write = (text: string): void => {
 		process.stderr.write(text);
 	};
@@ -276,7 +280,9 @@ export async function startWorkbenchV0(
 										? "It does NOT revoke session control. To revoke it, type `revoke` at the `>` prompt here (that also declines this)."
 										: asCommand.command === "control"
 											? "It does NOT grant session control. To grant it, decline this, then type `control` at the `>` prompt here."
-											: "It does NOT pair the page. To pair, decline this, then type `pair` at the `>` prompt here."
+											: asCommand.command === "unjoin"
+												? "It does NOT detach this terminal from Studio. To detach, type `unjoin` here."
+												: "It does NOT pair the page. To pair, decline this, then type `pair` at the `>` prompt here."
 							}`,
 						]),
 				EFFECT_WORDS[what],
@@ -292,6 +298,10 @@ export async function startWorkbenchV0(
 			// says: session control ends now, and this request is declined like any answer that is not its phrase.
 			if (answer.trim() === "revoke" && !broker.revokeSessionControl())
 				write("workbench: no session control was in effect. That request was declined.\n");
+			if (answer.trim() === "unjoin" && joinActive) {
+				void joined?.close();
+				return null;
+			}
 			const decided = answer === request.phrase ? "allow" : code !== null && answer === code ? "allow-code" : "deny";
 			// An attempt the PAGE asked for: the operator typed here, so its outcome is told here too, as for `attempt <id>` typed here.
 			if (request.operation === "attempt" && request.requestedFrom === "page" && request.attempt !== undefined) {
@@ -378,33 +388,61 @@ export async function startWorkbenchV0(
 				}),
 		aliasOf: (id) => aliasOf(id),
 	});
-	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>>;
+	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>> | undefined;
 	try {
-		launched = await launchEndoCockpitV0({
-			root: session.owner.options.root,
-			uiDirectory,
-			workbench: broker,
-			// The workbench is where the operator works: its page opens on DEVELOP, as the workspace host's does (DEVELOP-UX-001, F3). Said
-			// in the page itself; it changes no route, grant or approval, and Observe and Compare are one click away as before.
-			start: "develop",
-			onKey: (key) => {
-				if (key.created) write(`workbench: created the cockpit's own digest key ${key.path}\n`);
-			},
-			onError: () => write("workbench: an internal error occurred (the request was refused)\n"),
-		});
+		if (options.joinDirectory !== undefined) {
+			const { joinEndoWorkbenchStudioV0 } = await import("./studio-join.ts");
+			joined = await joinEndoWorkbenchStudioV0({
+				directory: options.joinDirectory,
+				identity: {
+					attachmentId: session.owner.attachment,
+					launchId: broker.launchId,
+					harness: "pi",
+					model: session.owner.options.model ?? null,
+					root: session.owner.options.root,
+				},
+				broker,
+				onAlias: (alias) => {
+					aliasOf = alias;
+				},
+				onDetach: () => {
+					joinActive = false;
+					broker.revokeStudioJoin();
+					write("workbench: detached from Studio; browser pairing ended. No automatic rejoin.\n");
+				},
+			});
+			joinActive = true;
+		} else {
+			launched = await launchEndoCockpitV0({
+				root: session.owner.options.root,
+				uiDirectory: uiDirectory!,
+				workbench: broker,
+				// The workbench is where the operator works: its page opens on DEVELOP, as the workspace host's does (DEVELOP-UX-001, F3). Said
+				// in the page itself; it changes no route, grant or approval, and Observe and Compare are one click away as before.
+				start: "develop",
+				onKey: (key) => {
+					if (key.created) write(`workbench: created the cockpit's own digest key ${key.path}\n`);
+				},
+				onError: () => write("workbench: an internal error occurred (the request was refused)\n"),
+			});
+			const cockpitAliases = cockpitAliasesV0(loadOrCreateEndoDigestKeyV0(launched.key.path));
+			aliasOf = (id) => cockpitAliases.id(id);
+		}
 	} catch (error) {
 		input.close();
 		await broker.dispose();
 		throw error;
 	}
-	const cockpitAliases = cockpitAliasesV0(loadOrCreateEndoDigestKeyV0(launched.key.path));
-	aliasOf = (id) => cockpitAliases.id(id);
 	/**
 	 * A new pairing code. With `control`, it also carries session control, and WHAT IS BEING GRANTED is said here, before the operator
 	 * types the code anywhere: the operations, the workspace, the limits, and how to end it. Where control cannot be granted, the code is
 	 * a plain one and the reason is said instead.
 	 */
 	const showCode = (control = false): void => {
+		if (options.joinDirectory !== undefined && !joinActive) {
+			write("workbench: not joined; relaunch with --join to pair again\n");
+			return;
+		}
 		const issued = broker.issuePairingCode({ control });
 		if (issued.authority !== null)
 			write(
@@ -428,8 +466,14 @@ export async function startWorkbenchV0(
 	});
 	// A runtime that exits or is lost ends the session now: its private transcript and the grant do not wait for the host to stop.
 	void session.exited().then(
-		() => broker.endSession(),
-		() => broker.endSession(),
+		() => {
+			broker.endSession();
+			void joined?.close("unavailable");
+		},
+		() => {
+			broker.endSession();
+			void joined?.close("unavailable");
+		},
 	);
 	// `attempt <id>`: the operator asks, HERE, to send a prepared work attempt's brief to this Pi session. It is only a request: the brief is
 	// shown whole and nothing is sent unless its own phrase is typed. The paired page can make the same request (attempt/propose); it is approved here too.
@@ -473,6 +517,7 @@ export async function startWorkbenchV0(
 	input.on("line", (line) => {
 		const words = line.trim().split(/\s+/);
 		if (line.trim() === "pair") showCode();
+		else if (line.trim() === "unjoin" && joinActive) void joined?.close();
 		// A new terminal authorisation for session control: a new code, with what it grants said above it. Never a renewal of an old grant.
 		else if (line.trim() === "control") showCode(true);
 		else if (line.trim() === "revoke")
@@ -491,10 +536,14 @@ export async function startWorkbenchV0(
 				"workbench: type `pair` for a new pairing code, `control` for one that also grants session control, `revoke` to end session control, or `attempt <id>` to ask to send a prepared attempt's brief; approvals are typed when a request is waiting\n",
 			);
 	});
-	write(
-		"workbench: the address below is private to this launch; anyone who can read it can read what this store records. It lets a page READ and ask; only you, here, can approve a prompt or an intervention.\n",
-	);
-	write(`workbench: ${launched.server.baseUrl}/\n`);
+	if (launched !== undefined) {
+		write(
+			"workbench: the address below is private to this launch; anyone who can read it can read what this store records. It lets a page READ and ask; only you, here, can approve a prompt or an intervention.\n",
+		);
+		write(`workbench: ${launched.server.baseUrl}/\n`);
+	} else {
+		write(`workbench: joined Studio as ${session.owner.attachment}; type unjoin to detach\n`);
+	}
 	// The mode, said before the first code: what was asked for, what is in effect, and exactly what prevents the difference.
 	const control = broker.sessionControl();
 	const hasGuard = session.exactWorkbenchInterrupt;
@@ -554,12 +603,13 @@ export async function startWorkbenchV0(
 		}
 	}
 	return {
-		address: `${launched.server.baseUrl}/`,
+		address: launched === undefined ? null : `${launched.server.baseUrl}/`,
 		broker,
 		stop: async () => {
+			await joined?.close();
 			await broker.dispose();
 			input.close();
-			await launched.server.close();
+			await launched?.server.close();
 		},
 	};
 }

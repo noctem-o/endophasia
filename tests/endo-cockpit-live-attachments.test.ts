@@ -15,6 +15,7 @@ import {
 	type EndoLiveAttachmentsV0,
 } from "../protocol/live-attachments.ts";
 import type { EndoCockpitWorkbenchV0, EndoWorkbenchPromptTargetV0 } from "../protocol/workbench-http.ts";
+import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { readWorkbenchStatus } from "../studio-ui/src/model/workbench-wire.ts";
 import { LIVE_FIXTURE_KEY, openCodexLiveFixture, openPiLiveFixture } from "./helpers/live-attachment-fixture.ts";
 
@@ -34,7 +35,7 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 		root,
 		digestKey: LIVE_FIXTURE_KEY,
 		liveAttachments: registry,
-		ui: { "index.html": "<!doctype html><title>fixture</title>" },
+		ui: { "index.html": '<!doctype html><html lang="en"><title>fixture</title></html>' },
 	});
 	cleanups.push(() => server.close());
 	const base = `${server.baseUrl}/api/v0`;
@@ -86,6 +87,28 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 	return { base, server, discovery, call, status, pair, target, idle };
 }
 
+it("marks the served HTML exactly when the same listener mounts versioned discovery", async () => {
+	const root = temp();
+	const ui = { "index.html": '<!doctype html><html lang="en" data-start="develop"><title>fixture</title></html>' };
+	for (const liveAttachments of [undefined, new EndoLiveAttachmentRegistryV0()]) {
+		const server = await startEndoCockpitServerV0({
+			root,
+			digestKey: LIVE_FIXTURE_KEY,
+			ui,
+			...(liveAttachments === undefined ? {} : { liveAttachments }),
+		});
+		cleanups.push(() => server.close());
+		const [page, discovery] = await Promise.all([
+			fetch(`${server.baseUrl}/`),
+			fetch(`${server.baseUrl}/api/v0/attachments`),
+		]);
+		expect(discovery.status).toBe(liveAttachments === undefined ? 404 : 200);
+		const html = await page.text();
+		expect(html).toContain('data-start="develop"');
+		expect(html.includes('data-attachments="v0"')).toBe(discovery.status === 200);
+	}
+});
+
 function register(registry: EndoLiveAttachmentRegistryV0, input: EndoLiveAttachmentRegistrationV0) {
 	const registration = registry.register(input);
 	if (!registration.ok) throw new Error(registration.error);
@@ -101,7 +124,14 @@ it("routes independent live Pi and Codex workbench brokers, keeps credentials se
 	const piLog = join(root, "pi.log");
 	const codexLog = join(root, "codex.log");
 	let clock = Date.now();
-	const pi = await openPiLiveFixture(shared, piCwd, () => clock, piLog);
+	let piApprovalBarrier: (() => Promise<void>) | undefined;
+	const pi = await openPiLiveFixture(
+		shared,
+		piCwd,
+		() => clock,
+		piLog,
+		async () => piApprovalBarrier?.(),
+	);
 	cleanups.push(pi.close);
 	let approvalBarrier: (() => Promise<void>) | undefined;
 	const codex = await openCodexLiveFixture(
@@ -316,6 +346,49 @@ it("routes independent live Pi and Codex workbench brokers, keeps credentials se
 		{ selector: p, broker: "available", lifecycle: "idle" },
 		{ selector: c, broker: "unavailable", lifecycle: "unknown" },
 	]);
+
+	const piApprovalReached = Promise.withResolvers<void>();
+	const releasePiApproval = Promise.withResolvers<void>();
+	cleanups.push(() => releasePiApproval.resolve());
+	piApprovalBarrier = () => {
+		piApprovalReached.resolve();
+		return releasePiApproval.promise;
+	};
+	const piPair = await http.call(p, "pair", { code: pi.broker.issuePairingCode().code });
+	expect(piPair.status).toBe(200);
+	const { grant: piGrant } = (await piPair.json()) as { grant: string };
+	const piPending = await http.call(
+		p,
+		"prompt/propose",
+		{ message: "PI_STALE_AFTER_APPROVAL", nonce: nonce(8) },
+		piGrant,
+		(await http.status(p, piGrant)).target!,
+		undefined,
+		await http.idle(p, piGrant),
+	);
+	expect(piPending.status).toBe(202);
+	const { proposalId: piProposal } = (await piPending.json()) as { proposalId: string };
+	await piApprovalReached.promise;
+	expect(await pi.session.prompt("PI_INTERVENING_TURN")).toBe("started");
+	releasePiApproval.resolve();
+	try {
+		await expect
+			.poll(async () => await (await http.call(p, `prompt/${piProposal}`, undefined, piGrant)).json())
+			.toMatchObject({ state: "refused", reason: "stale-prompt-target" });
+		expect(endoStoreSessionLogV0(shared)).toMatchObject({
+			events: expect.arrayContaining([
+				expect.objectContaining({
+					kind: "workbench.prompt-refused",
+					payload: expect.objectContaining({ proposalId: piProposal, reason: "runtime-refused" }),
+				}),
+			]),
+		});
+		expect(readFileSync(piLog, "utf8")).not.toContain("PI_STALE_AFTER_APPROVAL");
+	} finally {
+		const settled = pi.session.waitForSettled(5_000);
+		await pi.session.steer("PI_INTERVENING_DONE");
+		expect(await settled).toBe(true);
+	}
 }, 45_000);
 
 function stub(attachmentId: string, digit: string): EndoLiveAttachmentRegistrationV0 {

@@ -350,13 +350,24 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 	if (!(duty > 0 && duty <= 1) || !(burstMs > 0))
 		throw new TypeError("readBudget needs a duty in (0, 1] and a positive burstMs");
 
+	const liveAttachments = options.liveAttachments;
 	const files = new Map<string, UiFile>();
 	if (options.ui !== undefined) {
 		for (const [name, content] of Object.entries(options.ui)) {
 			const type = UI_TYPES[name.slice(name.lastIndexOf(".") + 1)];
 			if (!UI_NAME.test(name) || type === undefined || !name.includes("."))
 				throw new TypeError("a UI file name is a short plain name ending .html, .js, .css, .svg or .woff2");
-			const bytes = Buffer.from(content);
+			let bytes = Buffer.from(content);
+			if (name === "index.html") {
+				const html = bytes.toString("utf8");
+				const tag = html.match(/<html(?=[\s>])[^>]*>/i)?.[0];
+				if (tag !== undefined && /\sdata-attachments(?:\s|=|>)/i.test(tag))
+					throw new TypeError("the attachments marker belongs to the listener");
+				if (liveAttachments !== undefined) {
+					if (tag === undefined) throw new TypeError("the composed Studio page needs an explicit HTML root");
+					bytes = Buffer.from(html.replace(tag, `${tag.slice(0, -1)} data-attachments="v0">`));
+				}
+			}
 			if (bytes.length > MAX_UI_BYTES) throw new TypeError("a UI file is at most 4 MiB");
 			files.set(name, { type, bytes });
 		}
@@ -364,7 +375,6 @@ export async function startEndoCockpitServerV0(options: EndoCockpitServerOptions
 	}
 
 	const workbench = options.workbench;
-	const liveAttachments = options.liveAttachments;
 	const capability = randomBytes(32).toString("base64url");
 	const capabilityBytes = Buffer.from(capability);
 	let balance = burstMs;

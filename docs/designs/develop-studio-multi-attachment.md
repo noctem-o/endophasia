@@ -1,7 +1,7 @@
 # One Studio window, independent live attachments
 
-**Discovery and in-process routing are implemented on the feature branch.** Independently launched terminals and the Studio
-rail have separate delivery gates. Recordings remain read-only. This design does not change the frozen E4 or C4 result.
+**The runtime feature branch supports independent local terminal joins.** The Studio rail is delivered by layer 2.
+Recordings remain read-only. This design does not change the frozen E4 or C4 results.
 
 ## Baseline topology
 
@@ -59,7 +59,10 @@ Give the browser separate path-scoped HttpOnly retention per attachment and keep
 ## Discovery and scoped workbench v0
 
 `GET /<capability>/api/v0/attachments` returns `EndoLiveAttachmentsV0`
-(`endo.live-attachments.v0`, `sampling: "independent"`) on a composed listener. Each `EndoLiveAttachmentV0` has
+on a composed listener. That listener serves `data-attachments="v0"` on the page's HTML root; the same registry mounts discovery.
+The marker is absent on legacy launches and confers no authority.
+
+The response declares `endo.live-attachments.v0` and `sampling: "independent"`. Each `EndoLiveAttachmentV0` has
 `attachmentId`, `selector`, `harness`, `displayLabel`, `model`, `broker`, `lifecycle`, `recording`,
 `capabilities`, `sampledAt`, and `evidence`. The selector syntax is `a1-[a-f0-9]{32}-[a-f0-9]{8}`; the browser
 treats it as opaque. Rows say what the broker reported independently. `broker-observed` means an unauthenticated
@@ -93,7 +96,8 @@ silently send later. A held prompt keeps the originally observed generation. A b
 that precondition on the text's behalf. The broker compares it at admission and again at the native request boundary,
 after any approval wait. Going idle again after an intervening run or an uncertain send does not restore the old
 generation. A refusal is `stale-prompt-target` (409 before proposal, the same named reason on a refused scoped receipt
-if the fact changed after the proposal). A read or precondition is never an authority grant.
+if the fact changed after the proposal). Durable Pi prompt evidence retains the existing `runtime-refused` reason
+so historical work-attempt projection contracts stay exact. A read or precondition is never an authority grant.
 
 Router refusals are `invalid-selector` (400), `attachment-not-found` (404), `attachment-gone` (410),
 `attachment-unavailable` (503), `attachment-busy` (429), `attachment-outcome-unknown` (504), `stale-target` (409),
@@ -143,6 +147,70 @@ own request deadline and limited concurrent work, and the HTTP body and reply ar
   streams don't close with it. A new supervisor has a new invitation, URL and registry and cannot resurrect a prior
   browser hold. Restart or rejoin requires an explicit terminal act and new pairing.
 
+### What the implementation serves
+
+IPC v1 uses a four-byte unsigned big-endian length followed by one UTF-8 JSON record. The version and kind are required
+on every frame. Registration, retirement, refusal, request and reply records have closed member sets. Registration and
+requests are limited to 64 KiB; the authenticated connection allows replies up to 16 MiB, including framing metadata.
+Requests carry increasing connection-local IDs and one of `read`, `pair` or `mutation`; the terminal checks the class
+against the enumerated HTTP method, route and query. Outstanding responses are correlated by ID, not arrival order.
+The HTTP body limit remains 40 KiB. Late or lost replies are not retried. A terminal checks the current launch and target
+again before handing a mutation to its own broker. It keeps the original authority owner and records any native effect
+there. The router does not store an authority token, a raw provider request or a replay queue.
+
+The supervisor refuses existing rendezvous names (`ipc-endpoint-exists`); a valid pathname with a dead listener is
+`ipc-endpoint-stale`. Unsafe owner/mode/type checks are `ipc-endpoint-unsafe`. Wrong invitations are
+`ipc-registration-refused`; an incompatible alias-key fingerprint is `ipc-key-mismatch`. Unsupported, malformed and
+oversized frames are `ipc-version-unsupported`, `ipc-frame-invalid` and `ipc-frame-too-large` respectively.
+A dead or unjoined broker retires its selector; an in-flight mutation whose reply was lost returns
+`attachment-outcome-unknown`. A previous supervisor's selector at a new listener is `attachment-not-found`
+(its old HTTP capability is also invalid). None of these conditions is a reason to redispatch.
+
+The terminal and Studio reuse the normal, private cockpit digest key selected by their local environment. They compare
+its fingerprint during join, so aliases already used by this Studio's recording reads stay consistent. Key bytes are not
+sent over IPC. Composed CLI mode does not take `--key-file`: run the terminals with the same default digest-key
+environment. A joined recording is available via the shared Studio only if that broker writes to its configured
+per-attachment store. An independent root may join live, but the router never opens or forwards arbitrary recording paths.
+Read that root separately with plain Studio. Exact order is per stream; discovery timestamps are supervisor observations,
+not a proven causal ordering of the recordings. Existing Coordinator projections stay read-only and project-scoped.
+
+### Local quick-start
+
+Use one checkout or installed build for all three terminals. From a source checkout, run `npm ci` and
+`npm run build:studio-ui` and use `node cli/index.ts` instead of `endo` if the installed command points elsewhere.
+First choose a new store and rendezvous (do not point this at a busy legacy store):
+
+```sh
+scratch="$(mktemp -d)"
+export STORE="$scratch/store" JOIN="$scratch/studio"
+printf 'STORE=%s\nJOIN=%s\n' "$STORE" "$JOIN"
+endo store init --root "$STORE" --format per-attachment-v1
+endo studio --root "$STORE" --join "$JOIN"
+```
+
+Open the single address that Studio prints. Set the same `STORE` and `JOIN` values in each terminal (and use the same
+digest-key environment), then launch the harnesses separately in their intended worktrees:
+
+```sh
+# Terminal A, from the Pi worktree:
+endo develop --root "$STORE" --join "$JOIN"
+
+# Terminal B, from the Codex worktree:
+endo develop --harness codex --mode strict --root "$STORE" --join "$JOIN"
+```
+
+The rail requires the dependent Studio tranche. On the runtime branch alone, use the scoped HTTP API or run the
+[provider-free fixture](develop-studio-multi-attachment-acceptance.md) to verify the joined workflow.
+
+With both tranches installed, pair each rail entry with the code from its own terminal. In Strict, a terminal can grant exact Stop with `control`
+without granting prompt authority. All native approval decisions still use the attached terminal. Type `unjoin` in one
+terminal to detach that workbench and end its browser pairing without interrupting its sibling. Ctrl-C ends the single
+terminal launch. Ctrl-C on Studio retires its connections; there is no automatic rejoin. Leave a crashed rendezvous
+alone and choose a new pathname for the restart. Omit `--join` for the previous one-terminal, one-window workflow.
+
+These commands can run installed harnesses. The automated acceptance uses only synthetic endpoints. For a separately
+approved installed-provider session, follow the [operator runbook](../develop-multi-attachment-installed-acceptance.md).
+
 ## Delivery sequence
 
 1. Define a versioned discovery response by reusing the existing recorded-stream/target identities and the existing authority, workbench and receipt contracts. Discovery says whether a broker is observable; it does not declare anyone authorised. Prove no mixed projections can be mistaken for one atomic snapshot. Keep legacy `status` exact and continue serving the single-broker path during migration.
@@ -158,3 +226,5 @@ own request deadline and limited concurrent work, and the HTTP body and reply ar
 - Assert unchanged transport headers and negative origin/host/metadata tests on the composed listener. Reject any design needing a global mutation bearer, command-by-discovery or an unpartitioned browser credential. If the trust or process boundary cannot be made explicit, leave the work in its draft tranche instead of weakening either broker.
 
 This synthetic acceptance is independent of the separately gated installed interruption experiment. Two live fixtures or an exact local stop do not establish later installed sibling progress.
+
+See the [runtime acceptance matrix](develop-studio-multi-attachment-acceptance.md) for revision-bound evidence and uncovered cases.

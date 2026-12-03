@@ -71,6 +71,7 @@ const VALUE_FLAGS = new Set([
 	"--confirm",
 	"--authority-lifetime",
 	"--authority-max-sends",
+	"--join",
 ]);
 const SWITCHES = new Set(["--force", "--authorize-live-study", "--control", "--workbench"]);
 
@@ -86,10 +87,12 @@ function parse(argv: readonly string[], usage: string, allowProject = false): Pa
 			continue;
 		}
 		if (!flag.startsWith("--")) throw new TypeError(usage);
-		if (!VALUE_FLAGS.has(flag) || (flag === "--project" && !allowProject))
+		if (!VALUE_FLAGS.has(flag) || ((flag === "--project" || flag === "--join") && !allowProject))
 			throw new TypeError(`unknown flag ${flag}`);
 		const value = args.shift();
 		if (value === undefined) throw new TypeError(`the flag ${flag} needs a value`);
+		if (flag === "--join" && (value === "" || value.startsWith("--") || flags.has(flag)))
+			throw new TypeError("--join needs one directory");
 		flags.set(flag, value);
 	}
 	announceEndoRootV0(taken);
@@ -326,6 +329,9 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	// A project is named, never inferred: --project selects one the operator registered (`endo project add`) for this workbench. It sets no
 	// directory (that stays --cwd or the process's own) and grants nothing; it only says which tasks the page may show.
 	const project = parsed.flags.get("--project");
+	const joinDirectory = parsed.flags.get("--join");
+	if (joinDirectory !== undefined && (!parsed.switches.has("--workbench") || parsed.flags.has("--prompt")))
+		throw new TypeError("--join requires a workbench and does not take a launch prompt");
 	if (project !== undefined && !parsed.switches.has("--workbench"))
 		throw new TypeError("--project belongs to the workbench: use it with --control --workbench");
 	if (project !== undefined && !ENDO_PROJECT_ID_PATTERN_V0.test(project))
@@ -370,6 +376,7 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 	const profile = (modeFlag === "protected" ? "restricted" : (profileFlag ?? "none")) as EndoProtectionProfileV0;
 	let protection = hostExecutionProtectionV0();
 	if (parsed.switches.has("--workbench")) workbenchCli.requireWorkbenchTerminalV0();
+	if (joinDirectory !== undefined) (await import("./studio-join.ts")).checkEndoWorkbenchJoinV0(joinDirectory);
 	// LIVE-PROCESS-CONTAINMENT-001: Pi, and whatever it starts, runs in a scope of its own where the host can give one.
 	const selected = options(parsed);
 	const isolated =
@@ -492,6 +499,7 @@ async function attachWithControl(
 				cwd: control.isolatedWorkspace ?? resolve(session.owner.options.cwd ?? process.cwd()),
 				...(control.isolatedWorkspace === undefined ? {} : { isolated: true }),
 				...(parsed.flags.has("--project") ? { projectId: parsed.flags.get("--project") as string } : {}),
+				...(parsed.flags.has("--join") ? { joinDirectory: parsed.flags.get("--join")! } : {}),
 				mode: control.mode,
 				...(control.profile === "none" ? {} : { profile: control.profile }),
 				protection: control.protection,

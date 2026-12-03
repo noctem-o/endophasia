@@ -43,7 +43,11 @@ export interface CodexApprovalPromptV0 {
  * `authorityId` it names is what the proof and the record carry. The other two are the operator's own typed confirmation, per request.
  */
 export type CodexOperationAuthorizationV0 =
-	| { readonly approved: true; readonly mechanism: "terminal-phrase" | "terminal-code" }
+	| {
+			readonly approved: true;
+			readonly mechanism: "terminal-phrase" | "terminal-code";
+			readonly permitsDispatch?: () => boolean;
+	  }
 	| {
 			readonly approved: true;
 			readonly mechanism: "session-authority";
@@ -359,13 +363,13 @@ export class CodexLiveControllerV0 {
 				authorizedAtMs,
 				expiresAtMs: authorizedAtMs + this.#ttlMs,
 			};
-			if (decision.mechanism === "session-authority" && decision.permitsDispatch?.() === false) {
+			if (decision.permitsDispatch?.() === false) {
 				return {
 					status: "refused",
 					operation: request.kind,
 					stage: "admission",
 					code: "missing-authority",
-					reason: "Session authority ended before dispatch.",
+					reason: "The workbench grant or its authority ended before dispatch.",
 				};
 			}
 			// TOCTOU re-verification happens inside adapter.dispatch() against live descriptor & snapshot.

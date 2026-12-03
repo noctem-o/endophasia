@@ -5,7 +5,11 @@ import {
 	type EndoLiveAttachmentSelectorV0,
 	endoLiveAttachmentRequestClassV0,
 } from "./live-attachments.ts";
-import type { EndoCockpitWorkbenchReplyV0, EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";
+import {
+	ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0,
+	type EndoCockpitWorkbenchReplyV0,
+	type EndoCockpitWorkbenchRequestV0,
+} from "./workbench-http.ts";
 
 export const ENDO_LIVE_IPC_VERSION_V0 = 1;
 export const ENDO_LIVE_IPC_REQUEST_MAX_V0 = 64 * 1024;
@@ -90,7 +94,7 @@ function requestOf(value: unknown): EndoCockpitWorkbenchRequestV0 | null {
 	const request = record(value);
 	if (
 		request === null ||
-		!keys(request, "method route query grant retention body", "target promptTarget") ||
+		!keys(request, "method route query grant retention body", "target promptTarget runTarget") ||
 		(request.method !== "GET" && request.method !== "POST") ||
 		!Array.isArray(request.route) ||
 		request.route.length < 1 ||
@@ -106,6 +110,8 @@ function requestOf(value: unknown): EndoCockpitWorkbenchRequestV0 | null {
 			(typeof request.target !== "string" || !ENDO_LIVE_TARGET_PATTERN_V0.test(request.target))) ||
 		(request.promptTarget !== undefined &&
 			(typeof request.promptTarget !== "string" || !ENDO_LIVE_TARGET_PATTERN_V0.test(request.promptTarget))) ||
+		(request.runTarget !== undefined &&
+			(typeof request.runTarget !== "string" || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(request.runTarget))) ||
 		(request.method === "GET" && request.body !== null)
 	)
 		return null;

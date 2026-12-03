@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, expect, it } from "vitest";
 import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
-import type { EndoWorkbenchPromptTargetV0 } from "../protocol/workbench-http.ts";
+import {
+	type EndoWorkbenchPromptTargetV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
+} from "../protocol/workbench-http.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { readWorkbenchStatus } from "../studio-ui/src/model/workbench-wire.ts";
 import { installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -106,7 +110,7 @@ function browser(base: string) {
 	const send = (
 		selector: string,
 		path: string,
-		options: { body?: unknown; grant?: string; target?: string; idle?: string; cookie?: string } = {},
+		options: { body?: unknown; grant?: string; target?: string; idle?: string; cookie?: string; run?: string } = {},
 	) =>
 		fetch(`${base}/api/v0/attachments/${selector}/workbench/${path}`, {
 			method: options.body === undefined ? "GET" : "POST",
@@ -115,6 +119,7 @@ function browser(base: string) {
 				...(options.grant === undefined ? {} : { "X-Endo-Grant": options.grant }),
 				...(options.target === undefined ? {} : { "X-Endo-Target": options.target }),
 				...(options.idle === undefined ? {} : { "X-Endo-Prompt-Target": options.idle }),
+				...(options.run === undefined ? {} : { "X-Endo-Run-Target": options.run }),
 				...(options.cookie === undefined ? {} : { Cookie: options.cookie }),
 			},
 			body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -232,6 +237,60 @@ it("joins independent Pi and Codex CLI processes to one Studio with isolated con
 	expect((await status(p, pa.grant))?.codex).toBeUndefined();
 	expect((await status(c))?.codex?.pendingNativeApprovals ?? []).toEqual([]);
 	expect((await send(c, "native-approval/decide", { ...ca, body: { decision: "accept" } })).status).toBe(404);
+	const run = async (selector: string, grant: string) => {
+		const response = await send(selector, "intervention/target", { grant });
+		expect(response.status).toBe(200);
+		const view = (await response.json()) as EndoWorkbenchRunTargetV0;
+		expect(view).toMatchObject({
+			schemaVersion: "endo.workbench-run-target.v0",
+			runId: expect.stringMatching(/^[a-f0-9]{64}$/),
+			idleGeneration: expect.stringMatching(/^[a-f0-9]{64}$/),
+		});
+		return view;
+	};
+	const originalPiRun = await run(p, pa.grant);
+	const originalCodexRun = await run(c, ca.grant);
+	const finishOriginalPiRun = await send(p, "intervention/propose", {
+		...pa,
+		run: endoWorkbenchRunPinV0(originalPiRun)!,
+		body: { operation: "steer", ...prompt(5, "PI_FIRST_RUN_FINISH") },
+	});
+	expect(finishOriginalPiRun.status).toBe(202);
+	await expect.poll(async () => (await status(p, pa.grant))?.run, { timeout: 10_000 }).toBe("idle");
+	const nextIdle = (await (await send(p, "prompt/target", pa)).json()) as EndoWorkbenchPromptTargetV0;
+	expect(nextIdle.idleGeneration).toMatch(/^[a-f0-9]{64}$/);
+	expect(
+		(await send(p, "prompt/propose", { ...pa, idle: nextIdle.idleGeneration!, body: prompt(6, "PI_SUCCESSOR") }))
+			.status,
+	).toBe(202);
+	await expect.poll(async () => (await status(p, pa.grant))?.run, { timeout: 10_000 }).toBe("active");
+	const successorPiRun = await run(p, pa.grant);
+	expect(successorPiRun.runId).not.toBe(originalPiRun.runId);
+	expect(successorPiRun.idleGeneration).not.toBe(originalPiRun.idleGeneration);
+	for (const [operation, pin] of [
+		["steer", undefined],
+		["steer", endoWorkbenchRunPinV0(originalPiRun)!],
+		["queue", endoWorkbenchRunPinV0(originalPiRun)!],
+		["steer", `${successorPiRun.runId}.${originalPiRun.idleGeneration}`],
+		["steer", `${originalPiRun.runId}.${successorPiRun.idleGeneration}`],
+	] as const) {
+		const stale = await send(p, "intervention/propose", {
+			...pa,
+			...(pin === undefined ? {} : { run: pin }),
+			body: { operation, ...prompt(7, "PI_MUST_NOT_CROSS_RUNS") },
+		});
+		expect(stale.status).toBe(409);
+		expect(await stale.json()).toEqual({ error: "stale-run-target" });
+	}
+	expect(await run(c, ca.grant)).toEqual(originalCodexRun);
+	expect((await status(c, ca.grant))?.codex?.pendingNativeApprovals).toHaveLength(1);
+	const unsupportedQueue = await send(c, "intervention/propose", {
+		...ca,
+		run: endoWorkbenchRunPinV0(originalCodexRun)!,
+		body: { operation: "queue", ...prompt(8, "CODEX_QUEUE_UNSUPPORTED") },
+	});
+	expect(unsupportedQueue.status).toBe(409);
+	expect(await unsupportedQueue.json()).toEqual({ error: "not-offered" });
 	const interrupt = (await (await send(c, "interrupt/target", ca)).json()) as { targetTurnId: string };
 	const stop = await send(c, "interrupt/request", {
 		...ca,
@@ -243,10 +302,12 @@ it("joins independent Pi and Codex CLI processes to one Studio with isolated con
 		.poll(async () => await (await send(c, `interrupt/${requestId}`, ca)).json(), { timeout: 10_000 })
 		.toMatchObject({ state: "confirmed-interrupted", targetTurnId: interrupt.targetTurnId });
 	expect((await discovery()).attachments.find((r) => r.selector === p)?.lifecycle).toBe("working");
+	expect(await run(p, pa.grant)).toEqual(successorPiRun);
 	expect(
 		(
 			await send(p, "intervention/propose", {
 				...pa,
+				run: endoWorkbenchRunPinV0(successorPiRun)!,
 				body: { operation: "steer", message: "PI_STILL_RUNNING", nonce: nonce(4) },
 			})
 		).status,
@@ -254,7 +315,9 @@ it("joins independent Pi and Codex CLI processes to one Studio with isolated con
 	await expect
 		.poll(async () => (await discovery()).attachments.find((r) => r.selector === p)?.lifecycle, { timeout: 10_000 })
 		.toBe("idle");
-	expect(await (await send(p, "transcript", pa)).text()).toContain("PI_STILL_RUNNING");
+	const piTranscript = await (await send(p, "transcript", pa)).text();
+	expect(piTranscript).toContain("PI_STILL_RUNNING");
+	expect(piTranscript).not.toContain("PI_MUST_NOT_CROSS_RUNS");
 
 	codex.type("unjoin");
 	await codex.wait(/detached from Studio; browser pairing ended/);

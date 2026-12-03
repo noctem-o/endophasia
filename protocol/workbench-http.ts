@@ -23,6 +23,7 @@ export interface EndoCockpitWorkbenchRequestV0 {
 	target?: string | null;
 	/** A broker-minted idle generation precondition for a scoped prompt proposal. */
 	promptTarget?: string;
+	runTarget?: string;
 	/**
 	 * The value of the single session-retention cookie the browser sent, or null. It is how the same browser re-attaches to a standing
 	 * session authority after a reload, without a new terminal act (docs/designs/develop-everyday-first-001.md §4.3). Never a token a page
@@ -49,6 +50,9 @@ export interface EndoCockpitWorkbenchV0 {
 export const ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0 = "endo.workbench-interrupt-target.v0";
 export const ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0 = "endo.workbench-prompt-target.v0";
 export const ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0 = "x-endo-prompt-target";
+export const ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0 = "endo.workbench-run-target.v0";
+export const ENDO_WORKBENCH_RUN_TARGET_HEADER_V0 = "x-endo-run-target";
+export const ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0 = /^[a-f0-9]{64}\.[a-f0-9]{64}$/;
 
 export interface EndoWorkbenchPromptTargetV0 {
 	schemaVersion: typeof ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0;
@@ -57,6 +61,17 @@ export interface EndoWorkbenchPromptTargetV0 {
 }
 
 export type EndoScopedWorkbenchPromptRefusalV0 = EndoWorkbenchRefusalReasonV0 | "stale-prompt-target";
+
+export interface EndoWorkbenchRunTargetV0 {
+	schemaVersion: typeof ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0;
+	target: string;
+	runId: string | null;
+	idleGeneration: string | null;
+}
+
+export function endoWorkbenchRunPinV0(view: EndoWorkbenchRunTargetV0): string | null {
+	return view.runId === null || view.idleGeneration === null ? null : `${view.runId}.${view.idleGeneration}`;
+}
 
 export function readEndoWorkbenchInterruptRequestV0(body: Record<string, unknown> | null): {
 	targetTurnId: string;

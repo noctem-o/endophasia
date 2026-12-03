@@ -174,6 +174,7 @@ export interface PiControlTargetV0 {
 	readonly runner: EndoRunnerAuthorityV0;
 	readonly runStartId: string | null;
 	readonly idleEpoch?: string;
+	readonly runEpoch?: string;
 }
 
 export class PiAttachmentV0 {
@@ -631,6 +632,7 @@ export class PiSessionAttachmentV0 {
 	#client: PiRpcClientV0 | null = null;
 	#readyClient: PiRpcClientV0 | null = null;
 	#promptWrites = 0;
+	#runTransitions = 0;
 	#promptPending: PiRpcClientV0 | null = null;
 	#starting: Promise<void> | null = null;
 	// Retain shutdown ownership after the leader exits: its stdout and owned descendants may still be draining.
@@ -748,6 +750,10 @@ export class PiSessionAttachmentV0 {
 			: null;
 	}
 
+	get runEpoch(): string | null {
+		return this.live ? `${this.#runTransitions}:${this.#promptWrites}` : null;
+	}
+
 	get exactWorkbenchInterrupt(): boolean {
 		return this.live && this.#client?.runGuard?.ready === true;
 	}
@@ -859,6 +865,7 @@ export class PiSessionAttachmentV0 {
 		}
 		this.#store(event);
 		const step = piLifecycleStepV0(this.#lifecycle, event);
+		if (this.#lifecycle.run?.observedStartId !== step.state.run?.observedStartId) this.#runTransitions += 1;
 		this.#lifecycle = step.state;
 		for (const derived of step.events) {
 			if (this.#seen.has(derived.id)) continue;
@@ -1226,7 +1233,10 @@ export class PiSessionAttachmentV0 {
 		if (client !== this.#client || !endoSameRunnerAuthorityV0(target.runner, this.controlRunner))
 			throw new PiControlTargetChangedErrorV0("runner-changed");
 		if (target.runStartId !== this.runStartId) throw new PiControlTargetChangedErrorV0("run-changed");
-		if (target.idleEpoch !== undefined && target.idleEpoch !== this.promptIdleEpoch)
+		if (
+			(target.idleEpoch !== undefined && target.idleEpoch !== this.promptIdleEpoch) ||
+			(target.runEpoch !== undefined && target.runEpoch !== this.runEpoch)
+		)
 			throw new PiControlTargetChangedErrorV0("run-changed");
 	}
 

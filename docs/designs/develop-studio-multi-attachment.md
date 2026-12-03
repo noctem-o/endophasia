@@ -99,9 +99,29 @@ generation. A refusal is `stale-prompt-target` (409 before proposal, the same na
 if the fact changed after the proposal). Durable Pi prompt evidence retains the existing `runtime-refused` reason
 so historical work-attempt projection contracts stay exact. A read or precondition is never an authority grant.
 
+Steer and Queue target the **observed active run**, never “the next run.” These scoped routes add an independent
+read fence without adding a member to `status`:
+
+| Scoped workbench route | Run fence and result |
+| :--- | :--- |
+| `GET intervention/target` | Paired only. Returns `EndoWorkbenchRunTargetV0` (`endo.workbench-run-target.v0`): `{schemaVersion,target,runId,idleGeneration}`. The last two members are opaque 64-character lowercase hexadecimal strings, or both null if there is no established active run. `idleGeneration` witnesses the active run's idle/start/settlement generation, not its progress within the run and not the pin used to start a prompt. |
+| `POST intervention/propose` with `steer` or `queue` | Keep the existing JSON body. Send `X-Endo-Target: <target>` and `X-Endo-Run-Target: <runId>.<idleGeneration>` from the control recipient's observation. Missing or superseded pins return 409 `stale-run-target`; malformed or duplicate header syntax returns 400 `bad-request`. The broker rechecks both observed values at admission and the exact run and local generation again before the native request, including after approval. A pending request invalidated by the run change reports `stale-run-target` on its scoped receipt; the status summary and persisted refusal vocabulary stay compatible. |
+| `POST interrupt/request` | Unchanged: uses the separate native `interrupt/target` identifier and nonce, not `X-Endo-Run-Target`. Generic scoped Stop remains `exact-interrupt-required`. |
+
+The page must keep the run pin with the operation aimed at that recipient. It must not fetch a new pin on behalf of a
+stale operation, or reuse a pin from another attachment even if the same label is displayed. An explicit new action
+against the newly observed run may use its new pin.
+
+Pi Queue is its native `follow_up` submitted to the observed active run. Pi decides when to consume it after the current
+work and steering drain; its acknowledgement is not consumption or proof of a native effect. The Pi fence is checked at
+the owning broker's RPC-write boundary; it is not a new native atomic steer/queue primitive. Studio never stages work
+for an idle or future run, never replays it, and carries no queue or authority to a replacement process. Codex has no
+equivalent queue, so a current, well-formed Queue request is still `not-offered`; a current run pin never grants a
+capability or bypasses a terminal question.
+
 Router refusals are `invalid-selector` (400), `attachment-not-found` (404), `attachment-gone` (410),
 `attachment-unavailable` (503), `attachment-busy` (429), `attachment-outcome-unknown` (504), `stale-target` (409),
-`stale-prompt-target` (409), and `exact-interrupt-required` (409). Existing transport and broker refusals remain
+`stale-prompt-target` (409), `stale-run-target` (409), and `exact-interrupt-required` (409). Existing transport and broker refusals remain
 distinct. A late or lost reply after forwarding a POST is unknown; the router never retries it. Each attachment has its
 own request deadline and limited concurrent work, and the HTTP body and reply are bounded.
 

@@ -14,7 +14,12 @@ import {
 	ENDO_LIVE_ATTACHMENT_SELECTOR_V0,
 	type EndoLiveAttachmentsV0,
 } from "../protocol/live-attachments.ts";
-import type { EndoCockpitWorkbenchV0, EndoWorkbenchPromptTargetV0 } from "../protocol/workbench-http.ts";
+import {
+	type EndoCockpitWorkbenchV0,
+	type EndoWorkbenchPromptTargetV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
+} from "../protocol/workbench-http.ts";
 import { endoStoreSessionLogV0 } from "../storage/event-store-read.ts";
 import { readWorkbenchStatus } from "../studio-ui/src/model/workbench-wire.ts";
 import { LIVE_FIXTURE_KEY, openCodexLiveFixture, openPiLiveFixture } from "./helpers/live-attachment-fixture.ts";
@@ -49,6 +54,7 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 		pin?: string,
 		cookie?: string,
 		idleGeneration?: string,
+		runTarget?: string,
 	) =>
 		fetch(`${target(selector)}/${route}`, {
 			method: body === undefined ? "GET" : "POST",
@@ -58,6 +64,7 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 				...(pin === undefined ? {} : { "X-Endo-Target": pin }),
 				...(cookie === undefined ? {} : { Cookie: cookie }),
 				...(idleGeneration === undefined ? {} : { "X-Endo-Prompt-Target": idleGeneration }),
+				...(runTarget === undefined ? {} : { "X-Endo-Run-Target": runTarget }),
 			},
 			body: body === undefined ? undefined : JSON.stringify(body),
 		});
@@ -84,7 +91,15 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 		expect(seen.idleGeneration).toMatch(/^[a-f0-9]{64}$/);
 		return seen.idleGeneration!;
 	};
-	return { base, server, discovery, call, status, pair, target, idle };
+	const run = async (selector: string, grant: string) => {
+		const answer = await call(selector, "intervention/target", undefined, grant);
+		expect(answer.status).toBe(200);
+		const view = (await answer.json()) as EndoWorkbenchRunTargetV0;
+		const pin = endoWorkbenchRunPinV0(view);
+		expect(pin).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}$/);
+		return pin!;
+	};
+	return { base, server, discovery, call, status, pair, target, idle, run };
 }
 
 it("marks the served HTML exactly when the same listener mounts versioned discovery", async () => {
@@ -261,7 +276,10 @@ it("routes independent live Pi and Codex workbench brokers, keeps credentials se
 		.toMatchObject({ state: "confirmed-interrupted", targetTurnId: stop.targetTurnId });
 	expect(pi.session.runActive).toBe(true);
 	const steer = { operation: "steer", message: "PI_AFTER_CODEX_STOP", nonce: nonce(4) };
-	expect((await http.call(p, "intervention/propose", steer, pa.grant, piPin)).status).toBe(202);
+	const pinnedPiRun = await http.run(p, pa.grant);
+	expect(
+		(await http.call(p, "intervention/propose", steer, pa.grant, piPin, undefined, undefined, pinnedPiRun)).status,
+	).toBe(202);
 	expect(await pi.session.waitForSettled(10_000)).toBe(true);
 	const piTranscript = await (await http.call(p, "transcript", undefined, pa.grant)).text();
 	const codexWire = JSON.parse(readFileSync(codexLog, "utf8")) as Array<{ msg?: { method?: string } }>;
@@ -384,10 +402,68 @@ it("routes independent live Pi and Codex workbench brokers, keeps credentials se
 			]),
 		});
 		expect(readFileSync(piLog, "utf8")).not.toContain("PI_STALE_AFTER_APPROVAL");
+
+		const steerApproval = Promise.withResolvers<void>();
+		const releaseSteer = Promise.withResolvers<void>();
+		cleanups.push(() => releaseSteer.resolve());
+		piApprovalBarrier = () => {
+			steerApproval.resolve();
+			return releaseSteer.promise;
+		};
+		const runBeforeApproval = await http.run(p, piGrant);
+		const lateSteer = await http.call(
+			p,
+			"intervention/propose",
+			{ operation: "steer", message: "PI_STEER_MUST_NOT_CROSS_APPROVAL", nonce: nonce(9) },
+			piGrant,
+			piPin,
+			undefined,
+			undefined,
+			runBeforeApproval,
+		);
+		expect(lateSteer.status).toBe(202);
+		const { proposalId: lateSteerId } = (await lateSteer.json()) as { proposalId: string };
+		await steerApproval.promise;
+		const firstSettled = pi.session.waitForSettled(5_000);
+		await pi.session.steer("PI_INTERVENING_FIRST_DONE");
+		expect(await firstSettled).toBe(true);
+		expect(await pi.session.prompt("PI_INTERVENING_REPLACEMENT")).toBe("started");
+		const rpcCount = (type: string) =>
+			readFileSync(piLog, "utf8")
+				.split("\n")
+				.filter((line) => line === type).length;
+		const before = rpcCount("steer");
+		releaseSteer.resolve();
+		await expect
+			.poll(async () => await (await http.call(p, `intervention/${lateSteerId}`, undefined, piGrant)).json())
+			.toMatchObject({ state: "refused", reason: "stale-run-target" });
+		expect(rpcCount("steer")).toBe(before);
+
+		const replacementRun = await http.run(p, piGrant);
+		expect(replacementRun).not.toBe(runBeforeApproval);
+		const beforeQueue = rpcCount("follow_up");
+		const queue = await http.call(
+			p,
+			"intervention/propose",
+			{ operation: "queue", message: "PI_NATIVE_FOLLOW_UP", nonce: nonce(10) },
+			piGrant,
+			piPin,
+			undefined,
+			undefined,
+			replacementRun,
+		);
+		expect(queue.status).toBe(202);
+		const { proposalId: queueId } = (await queue.json()) as { proposalId: string };
+		await expect
+			.poll(async () => await (await http.call(p, `intervention/${queueId}`, undefined, piGrant)).json())
+			.toMatchObject({ state: "accepted", disposition: "queued" });
+		expect(rpcCount("follow_up")).toBe(beforeQueue + 1);
 	} finally {
-		const settled = pi.session.waitForSettled(5_000);
-		await pi.session.steer("PI_INTERVENING_DONE");
-		expect(await settled).toBe(true);
+		if (pi.session.runActive) {
+			const settled = pi.session.waitForSettled(5_000);
+			await pi.session.stop();
+			expect(await settled).toBe(true);
+		}
 	}
 }, 45_000);
 
@@ -541,6 +617,7 @@ it("keeps scoped routes behind the same loopback guards and refuses ambiguous cr
 		[`${http.base}/attachments`, post, 405],
 		[`${http.base}/workbench/prompt/propose`, post, 404],
 		[`${url}/prompt/propose`, post, 409],
+		[`${url}/intervention/propose`, { ...post, headers: { ...post.headers, "X-Endo-Run-Target": "malformed" } }, 400],
 	];
 	for (const [path, options, status] of faults) {
 		const response = await fetch(path, options);

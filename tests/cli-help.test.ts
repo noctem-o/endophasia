@@ -34,6 +34,22 @@ describe("endo help and version", () => {
 		expect(endoVersionV0()).toBe(manifest.version);
 		expect(readdirSync(dir)).toEqual([]);
 	});
+	it("answers command and family help without starting a harness or creating a store", () => {
+		for (const args of [
+			["develop", "--help"],
+			["codex", "session", "--help"],
+			["codex", "-h"],
+			["harness", "attach", "--help"],
+			["workspace", "open", "--help"],
+			["studio", "--help"],
+		]) {
+			const result = endo(args, dir);
+			expect(result.status, args.join(" ")).toBe(0);
+			expect(result.stdout).toMatch(new RegExp(`usage: endo ${args[0]}`, "i"));
+			expect(result.stderr).toBe("");
+		}
+		expect(readdirSync(dir)).toEqual([]);
+	});
 	it("an unknown or missing command is an invalid invocation (exit 2), including inherited property names", () => {
 		for (const args of [["no-such-command"], [], ["constructor"], ["toString"]]) {
 			const result = endo(args, dir);

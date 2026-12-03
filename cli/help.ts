@@ -25,7 +25,20 @@ export function endoVersionV0(from: string = dirname(fileURLToPath(import.meta.u
 }
 
 export const ENDO_USAGE_LINE_V0 =
-	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
+	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|codex|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
+
+export const ENDO_DEVELOP_USAGE_V0 =
+	"usage: endo develop [<root> | --root dir] [--harness pi|codex] [--cwd dir] [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short]\n" +
+	"       Pi: [--pi path] [--provider p --model m] [--tools a,b|none]\n" +
+	"       Codex: [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]";
+
+export const ENDO_CODEX_SESSION_USAGE_V0 =
+	"usage: endo codex session [<root> | --root dir] --cwd <dir> [--attachment id] [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]\n" +
+	"       --workbench [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] (defaults --cwd to the current directory)";
+
+export function endoIsHelpV0(argv: readonly string[]): boolean {
+	return argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h");
+}
 
 export function endoHelpV0(): string {
 	return `endo — Endophasia, an experimental research instrument (alpha; not a stable product).

@@ -45,7 +45,7 @@ import { DSH_COMMANDS_V0 } from "./dsh.ts";
 import { EXPERIMENT_COMMANDS_V0 } from "./experiment.ts";
 import { experimentProtectedReportCommand, experimentProtectedRunCommand } from "./experiment-protected.ts";
 import { developCommand, HARNESS_COMMANDS_V0 } from "./harness.ts";
-import { ENDO_USAGE_LINE_V0, endoHelpV0, endoVersionV0 } from "./help.ts";
+import { ENDO_USAGE_LINE_V0, endoHelpV0, endoIsHelpV0, endoVersionV0 } from "./help.ts";
 import { PROXY_COMMANDS_V0, replayCommand } from "./replay.ts";
 import {
 	RESOURCE_COMMANDS_V0,
@@ -63,10 +63,15 @@ import { TRAJECTORY_COMMANDS_V0 } from "./trajectory.ts";
 function family(
 	table: Record<string, (argv: readonly string[]) => void | Promise<void>>,
 	usage: string,
+	ownHelp?: string,
 ): (argv: readonly string[]) => void | Promise<void> {
 	return (argv) => {
 		const [sub, ...rest] = argv;
 		const dispatch = typeof sub === "string" && Object.hasOwn(table, sub) ? table[sub] : undefined;
+		if (endoIsHelpV0(argv) || (dispatch !== undefined && sub !== ownHelp && endoIsHelpV0(rest))) {
+			process.stdout.write(`${usage}\n`);
+			return;
+		}
 		if (dispatch === undefined) throw new TypeError(usage);
 		return dispatch(rest);
 	};
@@ -83,7 +88,11 @@ const COMMANDS_V0: Record<string, (argv: readonly string[]) => void | Promise<vo
 	harness: family(HARNESS_COMMANDS_V0, "usage: endo harness <status|overview|identify|check|study|attach> <root> ..."),
 	codex: (argv) =>
 		import("./codex.ts").then((module) =>
-			family(module.CODEX_COMMANDS_V0, "usage: endo codex <check|session> [<root> | --root dir] ...")(argv),
+			family(
+				module.CODEX_COMMANDS_V0,
+				"usage: endo codex <check|session> [<root> | --root dir] ...",
+				"session",
+			)(argv),
 		),
 	// The live workbench in one word: `harness attach --control --workbench`, unchanged (cli/harness.ts).
 	develop: developCommand,
@@ -96,6 +105,7 @@ const COMMANDS_V0: Record<string, (argv: readonly string[]) => void | Promise<vo
 			family(
 				module.WORKSPACE_COMMANDS_V0,
 				"usage: endo workspace open [<root> | --root dir] --project <id> ...",
+				"open",
 			)(argv),
 		),
 	doctor: doctorCommand,

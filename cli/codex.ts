@@ -33,6 +33,7 @@ import {
 } from "../runtime/contracts/execution-protection.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
+import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
 import { budgetWords, protectionWords, requireWorkbenchTerminalV0, workbenchAuthorityBudgetV0 } from "./workbench.ts";
@@ -153,6 +154,10 @@ export async function codexCheckCommand(argv: readonly string[]): Promise<void> 
  * `endo codex session [<root> | --root dir] --cwd <dir> [--attachment codex.default] [--executable <path>] [--model <id>] [--effort low] [--sandbox read-only|workspace-write] [--ephemeral] [--workbench [--project <id>] [--confirm phrase|short]]`
  */
 export async function codexSessionCommand(argv: readonly string[]): Promise<void> {
+	if (endoIsHelpV0(argv)) {
+		process.stdout.write(`${ENDO_CODEX_SESSION_USAGE_V0}\n`);
+		return;
+	}
 	const taken = takeEndoRootV0(argv, 0, VALUE_FLAGS);
 	const { flags, booleans } = parseFlags(taken.rest);
 	const workbench = booleans.has("--workbench");
@@ -206,9 +211,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	}
 	const cwdRaw = flags.get("--cwd") ?? (workbench ? process.cwd() : undefined);
 	if (cwdRaw === undefined || cwdRaw.length === 0) {
-		throw new TypeError(
-			"usage: endo codex session [<root> | --root dir] --cwd <dir> [--model <id>] [--effort <level>] [--workbench]",
-		);
+		throw new TypeError(ENDO_CODEX_SESSION_USAGE_V0);
 	}
 	requireWorkbenchTerminalV0();
 	const projectScope = realpathSync(resolve(cwdRaw));

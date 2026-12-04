@@ -75,6 +75,7 @@ import {
 	type PiFingerprintOptionsV0,
 	piIdentityEnvironmentV0,
 } from "./identity.ts";
+import { PiNativeInputFenceV0 } from "./input-fence.ts";
 import { type PiLifecycleStateV0, piLifecycleInitialStateV0, piLifecycleStepV0 } from "./lifecycle.ts";
 import {
 	mapAttachmentEventV0,
@@ -634,6 +635,50 @@ export class PiSessionAttachmentV0 {
 	#promptWrites = 0;
 	#runTransitions = 0;
 	#promptPending: PiRpcClientV0 | null = null;
+	/**
+	 * What stops an accepted steer or queue of one run from reaching a later, unrelated run: no prompt opens a run while input accepted
+	 * earlier on this attachment may still be pending in Pi's own queues (input-fence.ts). Attachment-local; consulted at a prompt's
+	 * boundary only, never across an inference and never on Pi's settle.
+	 */
+	readonly #input = new PiNativeInputFenceV0(
+		{
+			clearQueue: async () => {
+				const client = this.#client;
+				if (client === null) throw new TypeError("Pi is not running; reconnect first");
+				this.#attachmentEvent("control.requested", { capability: "steering.clear-queue", action: "clear_queue" });
+				try {
+					return await client.clearQueue();
+				} catch (error) {
+					this.#attachmentEvent("control.refused", {
+						capability: "steering.clear-queue",
+						action: "clear_queue",
+						reason: "failed",
+					});
+					throw error;
+				}
+			},
+			pending: async () => {
+				const client = this.#client;
+				if (client === null) throw new TypeError("Pi is not running; reconnect first");
+				return (await client.getState()).pendingMessageCount;
+			},
+		},
+		(event) => {
+			// Counts only: a queued message is user content, and it never enters a record.
+			if (event.kind === "cleared")
+				this.#attachmentEvent("control.accepted", {
+					capability: "steering.clear-queue",
+					action: "clear_queue",
+					disposition: `cleared:${event.steering}:${event.followUp}`,
+				});
+			else
+				this.#attachmentEvent("control.unknown", {
+					capability: "steering.clear-queue",
+					action: "clear_queue",
+					reason: "native-input-unverified",
+				});
+		},
+	);
 	#starting: Promise<void> | null = null;
 	// Retain shutdown ownership after the leader exits: its stdout and owned descendants may still be draining.
 	#ownedClient: PiRpcClientV0 | null = null;
@@ -953,6 +998,7 @@ export class PiSessionAttachmentV0 {
 		this.#client = client;
 		this.#ownedClient = client;
 		this.#context = context;
+		this.#input.reset();
 		client.subscribe((event) => {
 			if (this.#client === client) this.#onEvent(event);
 		});
@@ -1075,6 +1121,9 @@ export class PiSessionAttachmentV0 {
 			expected: this.#closed,
 		});
 		this.#client = null;
+		// A new process has its own empty queues: nothing the ended one held carries over, and nothing it left uncertain can be
+		// established from a process that is gone.
+		this.#input.reset();
 		for (const resolve of [...this.#exitWaiters]) resolve();
 		this.#exitWaiters.clear();
 	}
@@ -1279,6 +1328,23 @@ export class PiSessionAttachmentV0 {
 		const client = this.#client;
 		if (client === null) throw new TypeError("Pi is not running; reconnect first");
 		this.#requireControlTarget(client, target);
+		// A prompt opens a run. With no run open, nothing accepted for an earlier run may still be waiting in Pi's queues, or this
+		// run would receive it: the fence establishes that first, or refuses and opens no run. While a run is open the queued input
+		// is that run's own (a continuation Pi has yet to reach), so nothing is cleared here.
+		if (!this.runActive) {
+			try {
+				await this.#input.beforeRun();
+			} catch (error) {
+				this.#attachmentEvent("control.refused", {
+					capability: "session.prompt",
+					action: "prompt",
+					reason: "failed",
+				});
+				throw error;
+			}
+			if (this.#client !== client) throw new TypeError("Pi is not running; reconnect first");
+		}
+		this.#requireControlTarget(client, target);
 		this.#attachmentEvent("control.requested", { capability: "session.prompt", action: "prompt" });
 		this.#requireControlTarget(client, target);
 		this.#promptWrites += 1;
@@ -1295,12 +1361,32 @@ export class PiSessionAttachmentV0 {
 		return disposition;
 	}
 
+	/**
+	 * A steer or queue the gate or Pi answered with a refusal before anything was accepted queued nothing: the fence does not have to
+	 * account for it. Anything else (a protocol fault, a reply that never came, a closed input) leaves the message's fate unknown.
+	 */
+	#nothingQueued(error: unknown): boolean {
+		return (
+			error instanceof PiControlTargetChangedErrorV0 ||
+			error instanceof PiCapabilityNotAdmittedErrorV0 ||
+			error instanceof PiRpcRefusalV0
+		);
+	}
+
 	steer(message: string, target?: PiControlTargetV0): Promise<string> {
-		return this.#control("steering.steer", "steer", (client) => client.steer(message), target);
+		return this.#input.send(
+			"steering.steer",
+			() => this.#control("steering.steer", "steer", (client) => client.steer(message), target),
+			(error) => this.#nothingQueued(error),
+		);
 	}
 
 	followUp(message: string, target?: PiControlTargetV0): Promise<string> {
-		return this.#control("steering.follow-up", "follow_up", (client) => client.followUp(message), target);
+		return this.#input.send(
+			"steering.follow-up",
+			() => this.#control("steering.follow-up", "follow_up", (client) => client.followUp(message), target),
+			(error) => this.#nothingQueued(error),
+		);
 	}
 
 	/** Untargeted: Pi aborts whatever is current (steering.stop is at most PARTIAL for this reason). */

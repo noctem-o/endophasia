@@ -1469,6 +1469,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				);
 			}
 		}
+		// The proposal is authorized and past the initial gate: show `dispatching` immediately (including during any async
+		// input-fence check) while keeping attempt binding, `workbench.prompt-dispatched`, and `#afterRun` strictly after
+		// the fence succeeds.
+		p.view = { ...p.view, state: "dispatching" };
 		const promptTarget: PiControlTargetV0 = {
 			runner: p.runner,
 			runStartId: null,
@@ -1560,7 +1564,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (before !== null)
 				this.#recordObservation(p.attempt.attemptId, "before-send", "send-approved", authorized.id, p, before);
 		}
-		p.view = { ...p.view, state: "dispatching" };
 		let dispatched: EndoEventV0;
 		try {
 			dispatched = session.recordWorkbench(

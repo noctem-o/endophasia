@@ -18,7 +18,9 @@ class Queue {
 	/** The counts each clear empties. */
 	empties: { steering: number; followUp: number }[] = [];
 	/** Runs while a clear's reply is outstanding, so a write can complete after it. */
-	duringClear: (() => void) | null = null;
+	duringClear: (() => void | Promise<void>) | null = null;
+	/** Runs while get_state's reply is outstanding, so a write can start, complete or fail during pending(). */
+	duringPending: (() => void | Promise<void>) | null = null;
 	failClear = false;
 	failPending = false;
 
@@ -26,13 +28,14 @@ class Queue {
 		if (this.failClear) throw new Error("clear_queue timed out");
 		const cleared = this.empties.shift() ?? { steering: 0, followUp: 0 };
 		this.cleared.push(cleared);
-		this.duringClear?.();
+		await this.duringClear?.();
 		return cleared;
 	}
 
 	async pending(): Promise<number> {
 		if (this.failPending) throw new Error("get_state timed out");
 		this.pendingReads += 1;
+		await this.duringPending?.();
 		return this.pendingNow;
 	}
 }
@@ -181,5 +184,123 @@ describe("the native input fence", () => {
 		expect(subject.blocked).toBeNull();
 		queue.pendingNow = 0;
 		await expect(subject.beforeRun()).resolves.toBeUndefined();
+	});
+
+	it("clears again when a registered send completes while pending() is in flight", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		await accepted(subject);
+		queue.duringPending = async () => {
+			queue.duringPending = null;
+			await subject.send(
+				"steering.follow-up",
+				async () => "accepted:during-pending",
+				() => false,
+			);
+		};
+		await expect(subject.beforeRun()).resolves.toBeUndefined();
+		expect(queue.cleared).toHaveLength(2);
+		expect(queue.pendingReads).toBe(2);
+		expect(records).toEqual([{ kind: "cleared", round: 2, steering: 0, followUp: 0 }]);
+		expect(subject.owed).toBe(false);
+	});
+
+	it("waits and clears again when a registered send remains in flight after pending() returns zero", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		await accepted(subject);
+		let finishInFlight!: () => void;
+		let late: Promise<string> | null = null;
+		queue.duringPending = () => {
+			queue.duringPending = null;
+			late = subject.send(
+				"steering.steer",
+				() =>
+					new Promise<string>((resolve) => {
+						finishInFlight = () => resolve("accepted:still-in-flight");
+					}),
+				() => false,
+			);
+			queueMicrotask(() => finishInFlight());
+		};
+		await expect(subject.beforeRun()).resolves.toBeUndefined();
+		await late;
+		expect(queue.cleared).toHaveLength(2);
+		expect(queue.pendingReads).toBe(2);
+		expect(records).toEqual([{ kind: "cleared", round: 2, steering: 0, followUp: 0 }]);
+		expect(subject.owed).toBe(false);
+	});
+
+	it("refuses immediately and never wipes uncertainty when a send fails uncertainly during clearQueue()", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		await accepted(subject);
+		queue.duringClear = async () => {
+			queue.duringClear = null;
+			await subject
+				.send(
+					"steering.steer",
+					async () => {
+						throw new Error("socket write lost during clear");
+					},
+					() => false,
+				)
+				.catch(() => {});
+		};
+		await expect(subject.beforeRun()).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+		expect(queue.cleared).toHaveLength(1);
+		expect(queue.pendingReads).toBe(0);
+		expect(subject.blocked).toBeInstanceOf(PiNativeInputUnverifiedV0);
+		expect(records).toEqual([{ kind: "refused", detail: expect.stringContaining("steering.steer") }]);
+	});
+
+	it("refuses immediately and never wipes uncertainty when a send fails uncertainly during pending()", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		await accepted(subject);
+		queue.duringPending = async () => {
+			queue.duringPending = null;
+			await subject
+				.send(
+					"steering.follow-up",
+					async () => {
+						throw new Error("socket write lost during pending");
+					},
+					() => false,
+				)
+				.catch(() => {});
+		};
+		await expect(subject.beforeRun()).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+		expect(queue.cleared).toHaveLength(1);
+		expect(queue.pendingReads).toBe(1);
+		expect(subject.blocked).toBeInstanceOf(PiNativeInputUnverifiedV0);
+		expect(records).toEqual([{ kind: "refused", detail: expect.stringContaining("steering.follow-up") }]);
+	});
+
+	it("stays persistently refused across repeated beforeRun() calls after an uncertain write until reset()", async () => {
+		const queue = new Queue();
+		const { subject } = fence(queue);
+		await accepted(subject);
+		queue.duringPending = async () => {
+			queue.duringPending = null;
+			await subject
+				.send(
+					"steering.steer",
+					async () => {
+						throw new Error("lost reply");
+					},
+					() => false,
+				)
+				.catch(() => {});
+		};
+		await expect(subject.beforeRun()).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+		const clearsAfterFirst = queue.cleared.length;
+		const pendingAfterFirst = queue.pendingReads;
+		await expect(subject.beforeRun()).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+		await expect(subject.beforeRun()).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+		expect(queue.cleared).toHaveLength(clearsAfterFirst);
+		expect(queue.pendingReads).toBe(pendingAfterFirst);
+		expect(subject.owed).toBe(true);
+		expect(subject.blocked).toBeInstanceOf(PiNativeInputUnverifiedV0);
 	});
 });

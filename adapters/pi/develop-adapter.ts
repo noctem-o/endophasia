@@ -51,6 +51,7 @@ import {
 } from "../../runtime/contracts/develop-adapter.ts";
 import type { ProcessCleanupV0 } from "../rpc-jsonl/process-group.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
+import { PiNativeInputUnverifiedV0 } from "./input-fence.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
 import { PiRpcRefusalV0 } from "./rpc.ts";
 
@@ -661,6 +662,15 @@ export class PiDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					};
 			}
 		} catch (error) {
+			if (error instanceof PiNativeInputUnverifiedV0) {
+				return {
+					status: "refused",
+					operation: request.kind,
+					stage: "admission",
+					code: "operation-unavailable",
+					reason: error.message,
+				};
+			}
 			if (error instanceof PiRpcRefusalV0) {
 				return {
 					status: "refused",

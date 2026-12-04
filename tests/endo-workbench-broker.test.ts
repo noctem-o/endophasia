@@ -2,6 +2,7 @@
 // (propose, terminal approval, the gate at the moment of sending, dispatch, acceptance). A controllable stand-in for the session and for
 // the terminal approver: no Pi, no model, no network.
 import { describe, expect, it } from "vitest";
+import { PiNativeInputUnverifiedV0 } from "../adapters/pi/input-fence.ts";
 import {
 	LIVE_TRANSCRIPT_MAX_BYTES_V0,
 	LIVE_TRANSCRIPT_MAX_ITEMS_V0,
@@ -656,6 +657,233 @@ describe("disposal", () => {
 		expect(JSON.stringify(broker.transcript.view())).not.toContain(SECRET);
 		expect(session.onLiveEvent).toBeNull();
 		expect((await call("POST", "pair", { code: broker.issuePairingCode().code })).status).toBe(401);
+		await broker.dispose();
+	});
+});
+
+describe("native input fence refusal and async pre-dispatch re-validation (MA2-F02)", () => {
+	it("refuses before prompt-dispatched and attempt binding when preparePrompt throws PiNativeInputUnverifiedV0, with zero provenance contamination", async () => {
+		const session = new FakeSession();
+		let blocked = false;
+		Object.defineProperty(session, "nativeInputBlocked", { get: () => blocked });
+		(session as FakeSession & { preparePrompt?: () => Promise<void> }).preparePrompt = async () => {
+			blocked = true;
+			throw new PiNativeInputUnverifiedV0("steering.steer: Pi did not answer the write");
+		};
+		const approval = new Approval();
+		let authorizeCalls = 0;
+		const provenanceRecorded: { attemptId: string; point: string; trigger: string }[] = [];
+		const broker = new WorkbenchBrokerV0({
+			session,
+			key: OTHER_KEY,
+			attachment: "pi.default",
+			approver: approval.approver,
+			control: { mode: "everyday", workspaceRoot: "/tmp/ma2-f02-ws" },
+			attempts: {
+				check: () => ({
+					ok: true,
+					value: {
+						attemptId: "endo.attempt.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+						taskId: "task-1",
+						taskRevision: 1,
+						preparedOnRevision: 1,
+						brief: "Run the prepared work attempt.",
+					} as never,
+				}),
+				authorize: () => {
+					authorizeCalls += 1;
+					return { ok: true } as never;
+				},
+			},
+			provenance: {
+				take: async () => ({ status: "unavailable", reason: "synthetic" }) as never,
+				record: (attemptId, input) => {
+					provenanceRecorded.push({ attemptId, point: input.point, trigger: input.trigger });
+				},
+			},
+		});
+		const code = broker.issuePairingCode({ control: true }).code;
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code } })).body as {
+				grant: string;
+			}
+		).grant;
+		// Exercise an attempt prompt (approved on terminal) so attempt binding and provenance guarantees are both checked.
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["attempt", "propose"],
+			query: "",
+			grant,
+			body: { attemptId: "endo.attempt.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+		});
+		expect(proposed.status).toBe(202);
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		await approval.waitForRequest();
+		approval.answer("allow");
+		const settledView = await broker.settled(proposalId);
+		expect(settledView).toMatchObject({ state: "refused", reason: "capability-unavailable", approved: true });
+		expect(settledView?.attempt?.bound).toBe(false);
+		expect(session.promptCalls).toEqual([]);
+		expect(authorizeCalls).toBe(0);
+		expect(session.records.map((r) => r.kind)).toEqual([
+			"workbench.session-control-granted",
+			"workbench.prompt-proposed",
+			"workbench.prompt-authorized",
+			"workbench.prompt-refused",
+		]);
+		expect(session.records.at(-1)?.payload).toMatchObject({ proposalId, reason: "capability-unavailable" });
+		// A later unrelated run starting and settling must never record provenance for the refused attempt.
+		session.live_({ type: "agent_start", record: {} });
+		session.live_({ type: "agent_settled", record: { aborted: false } });
+		await settle();
+		expect(provenanceRecorded).toEqual([]);
+		// Subsequent status advertises prompt as unavailable with an actionable recovery sentence.
+		const status = (await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: null })).body as {
+			offers: { prompt: { offered: boolean; reason: string | null } };
+		};
+		expect(status.offers.prompt.offered).toBe(false);
+		expect(status.offers.prompt.reason).toMatch(/verified empty.*restart Pi/i);
+		// A follow-up prompt proposal is refused before opening a proposal.
+		const second = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "should be refused at offer gate" },
+		});
+		expect(second.status).toBe(409);
+		await broker.dispose();
+	});
+
+	it("settles as refused (never unknown) if session.prompt itself throws PiNativeInputUnverifiedV0", async () => {
+		const session = new FakeSession();
+		session.prompt = async () => {
+			throw new PiNativeInputUnverifiedV0("Pi did not answer clear_queue");
+		};
+		const approval = new Approval();
+		const broker = new WorkbenchBrokerV0({
+			session,
+			key: OTHER_KEY,
+			attachment: "pi.default",
+			approver: approval.approver,
+			control: { mode: "everyday", workspaceRoot: "/tmp/ma2-f02-fallback" },
+		});
+		const code = broker.issuePairingCode({ control: true }).code;
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code } })).body as {
+				grant: string;
+			}
+		).grant;
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "fallback fence refusal" },
+		});
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		const settledView = await broker.settled(proposalId);
+		expect(settledView).toMatchObject({ state: "refused", reason: "capability-unavailable" });
+		expect(session.records.map((r) => r.kind)).toContain("workbench.prompt-refused");
+		await broker.dispose();
+	});
+
+	it("refuses dispatch if session authority is revoked while the asynchronous input fence is running", async () => {
+		const session = new FakeSession();
+		let releaseFence!: () => void;
+		let enteredFence!: () => void;
+		const fenceEntered = new Promise<void>((resolve) => {
+			enteredFence = resolve;
+		});
+		(session as FakeSession & { preparePrompt?: () => Promise<void> }).preparePrompt = () => {
+			enteredFence();
+			return new Promise<void>((resolve) => {
+				releaseFence = resolve;
+			});
+		};
+		const approval = new Approval();
+		const broker = new WorkbenchBrokerV0({
+			session,
+			key: OTHER_KEY,
+			attachment: "pi.default",
+			approver: approval.approver,
+			control: { mode: "everyday", workspaceRoot: "/tmp/ma2-f02-revoke" },
+		});
+		const code = broker.issuePairingCode({ control: true }).code;
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code } })).body as {
+				grant: string;
+			}
+		).grant;
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "must not send after revoke during fence" },
+		});
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		await fenceEntered;
+		// Revoke session authority on the terminal while preparePrompt() is awaiting Pi's queue verification.
+		expect(broker.revokeSessionControl()).toBe(true);
+		releaseFence();
+		const settledView = await broker.settled(proposalId);
+		expect(settledView).toMatchObject({ state: "refused", reason: "not-authorized" });
+		expect(session.promptCalls).toEqual([]);
+		expect(session.records.map((r) => r.kind)).not.toContain("workbench.prompt-dispatched");
+		expect(session.records.at(-1)?.kind).toBe("workbench.prompt-refused");
+		await broker.dispose();
+	});
+
+	it("refuses dispatch if attachment runner identity changes while the asynchronous input fence is running", async () => {
+		const session = new FakeSession();
+		let releaseFence!: () => void;
+		let enteredFence!: () => void;
+		const fenceEntered = new Promise<void>((resolve) => {
+			enteredFence = resolve;
+		});
+		(session as FakeSession & { preparePrompt?: () => Promise<void> }).preparePrompt = () => {
+			enteredFence();
+			return new Promise<void>((resolve) => {
+				releaseFence = resolve;
+			});
+		};
+		const approval = new Approval();
+		const broker = new WorkbenchBrokerV0({
+			session,
+			key: OTHER_KEY,
+			attachment: "pi.default",
+			approver: approval.approver,
+			control: { mode: "everyday", workspaceRoot: "/tmp/ma2-f02-runner" },
+		});
+		const code = broker.issuePairingCode({ control: true }).code;
+		const grant = (
+			(await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code } })).body as {
+				grant: string;
+			}
+		).grant;
+		const proposed = await broker.handle({
+			method: "POST",
+			route: ["prompt", "propose"],
+			query: "",
+			grant,
+			body: { message: "must not send after runner change during fence" },
+		});
+		const proposalId = (proposed.body as { proposalId: string }).proposalId;
+		await fenceEntered;
+		// Replace the runner fingerprint while preparePrompt() is in flight: authority ends with runner-changed and prompt is refused.
+		session.fingerprint = { ...session.fingerprint!, id: "endo.fingerprint.replacement" };
+		releaseFence();
+		const settledView = await broker.settled(proposalId);
+		expect(settledView).toMatchObject({ state: "refused", reason: "runner-changed" });
+		expect(session.promptCalls).toEqual([]);
+		expect(session.records.map((r) => r.kind)).not.toContain("workbench.prompt-dispatched");
+		expect(
+			session.records.some(
+				(r) => r.kind === "workbench.session-control-ended" && r.payload.reason === "runner-changed",
+			),
+		).toBe(true);
+		expect(session.records.at(-1)?.kind).toBe("workbench.prompt-refused");
 		await broker.dispose();
 	});
 });

@@ -120,6 +120,7 @@ import {
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import { PiControlTargetChangedErrorV0, type PiControlTargetV0 } from "./attachment.ts";
 import { PiDevelopAdapterV0 } from "./develop-adapter.ts";
+import { PiNativeInputUnverifiedV0 } from "./input-fence.ts";
 import { LIVE_TRANSCRIPT_SCHEMA_V3, LiveTranscriptV0 } from "./live-transcript.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
 import { PiRpcRefusalV0 } from "./rpc.ts";
@@ -152,6 +153,8 @@ export interface WorkbenchSessionV0 {
 	readonly runActive: boolean;
 	readonly promptIdleEpoch?: string | null;
 	readonly runEpoch?: string | null;
+	readonly nativeInputBlocked?: boolean;
+	preparePrompt?(target?: PiControlTargetV0): Promise<void>;
 	prompt(message: string, target?: PiControlTargetV0): Promise<string>;
 	recordWorkbench(
 		kind: EndoWorkbenchKindV0,
@@ -765,6 +768,12 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#disposed || this.#ended || !session.live || session.piSessionId === null || this.#runner() === null)
 			return { offered: false, reason: "The session has no admitted connection now." };
 		if (this.#closing) return { offered: false, reason: "The session is closing." };
+		if (session.nativeInputBlocked === true)
+			return {
+				offered: false,
+				reason:
+					"Earlier Pi steering or queued input could not be verified empty. Reconnect or restart Pi before starting a new run.",
+			};
 		if (this.#interventions?.awaitingApproval())
 			return {
 				offered: false,
@@ -1460,6 +1469,55 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				);
 			}
 		}
+		const promptTarget: PiControlTargetV0 = {
+			runner: p.runner,
+			runStartId: null,
+			...(p.idleEpoch === null ? {} : { idleEpoch: p.idleEpoch }),
+		};
+		// Establish the native Pi input fence BEFORE binding any attempt, recording `workbench.prompt-dispatched`, or arming
+		// `#afterRun`, so a deterministic fence refusal records refusal (never dispatch or unknown) and burns no attempt.
+		if (session.preparePrompt !== undefined) {
+			try {
+				await session.preparePrompt(promptTarget);
+			} catch (error) {
+				if (error instanceof PiControlTargetChangedErrorV0) {
+					return settle(
+						error.reason === "run-changed"
+							? p.idleEpoch === null
+								? "run-active"
+								: "stale-prompt-target"
+							: error.reason,
+						authorized.id,
+					);
+				}
+				if (error instanceof PiNativeInputUnverifiedV0) return settle("capability-unavailable", authorized.id);
+				return settle(runnerRefusal() ?? "session-ended", authorized.id);
+			}
+			// Re-verify standing session authority, expiry, runner/session identity, idle epoch, and adapter admission after
+			// awaiting the asynchronous input fence: authority or attachment identity may have changed while the fence ran.
+			if (this.#now() >= p.view.expiresAtMs) return settle("authorization-expired", authorized.id);
+			// Observe the standing authority first so any runner/session/protection loss records `session-control-ended` now,
+			// while reporting the most specific refusal reason (`session-ended`/`runner-changed` before generic `not-authorized`).
+			const authorityPermits =
+				covered === null ||
+				(p.grant !== null && this.#authority.permitsAuthorizedDispatch(p.grant, covered.authorityId));
+			const afterFence = gate();
+			if (afterFence !== null) return settle(afterFence, authorized.id);
+			if (!authorityPermits) return settle("not-authorized", authorized.id);
+			const afterFenceAdmitted = adapterPromptCheck();
+			if (!afterFenceAdmitted.admitted) {
+				return settle(
+					afterFenceAdmitted.code === "run-active"
+						? "run-active"
+						: afterFenceAdmitted.code === "authority-expired"
+							? "authorization-expired"
+							: afterFenceAdmitted.code === "not-connected" || afterFenceAdmitted.code === "stale-attachment"
+								? "session-ended"
+								: "not-authorized",
+					authorized.id,
+				);
+			}
+		}
 		// An attempt is bound to this request now: after the approval and the gate, BEFORE the send is recorded. The attempt is checked again
 		// (its task, project and brief may have changed while the operator read it), and its authorisation is written once. From here a send
 		// may follow; the log, which records the send before it is made, says whether one was.
@@ -1530,11 +1588,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (this.#afterRun?.binding.proposalId === p.view.proposalId && !this.#afterRun.started) this.#afterRun = null;
 		};
 		try {
-			const disposition = await session.prompt(text, {
-				runner: p.runner,
-				runStartId: null,
-				...(p.idleEpoch === null ? {} : { idleEpoch: p.idleEpoch }),
-			});
+			const disposition = await session.prompt(text, promptTarget);
 			if (!(ENDO_WORKBENCH_DISPOSITIONS_V0 as readonly string[]).includes(disposition)) {
 				// Pi answered, in a form this version does not know: not an acceptance, and not a refusal either.
 				p.view = { ...p.view, state: "unknown" };
@@ -1552,8 +1606,8 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				// recorded acceptance is best effort once the runtime has answered; the view says what Pi replied
 			}
 		} catch (error) {
-			// Only Pi's own explicit refusal is a refusal. A timeout, a lost connection or a protocol fault rejected a request that was
-			// already written: the work may have started, so the outcome is unknown, never "not sent".
+			// Only an explicit pre-dispatch fence/target refusal or Pi's own refusal is a refusal. A timeout, a lost connection or a
+			// protocol fault rejected a request that was already written: the work may have started, so the outcome is unknown, never "not sent".
 			if (error instanceof PiControlTargetChangedErrorV0) {
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
 				settle(
@@ -1564,6 +1618,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 						: error.reason,
 					dispatched.id,
 				);
+			} else if (error instanceof PiNativeInputUnverifiedV0) {
+				// The native input fence refused before writing `prompt` to Pi: no run follows this send.
+				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
+				settle("capability-unavailable", dispatched.id);
 			} else if (error instanceof PiRpcRefusalV0) {
 				// Pi refused it: no run follows this send.
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;

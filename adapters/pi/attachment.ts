@@ -803,6 +803,11 @@ export class PiSessionAttachmentV0 {
 		return this.live && this.#client?.runGuard?.ready === true;
 	}
 
+	/** True when the native input fence could not verify Pi's queues empty and refuses new runs until a new Pi process starts. */
+	get nativeInputBlocked(): boolean {
+		return this.#input.blocked !== null;
+	}
+
 	get guardedRunTarget(): string | null {
 		return this.exactWorkbenchInterrupt && this.runStartId !== null ? (this.#client?.runGuard?.target ?? null) : null;
 	}
@@ -1323,14 +1328,16 @@ export class PiSessionAttachmentV0 {
 		}
 	}
 
-	/** Send a prompt. This starts agent work; it is the operator's explicit action, not a capability check. */
-	async prompt(message: string, target?: PiControlTargetV0): Promise<string> {
+	/**
+	 * Establish the native input fence before a prompt is bound or recorded as dispatched.
+	 * With no run open, nothing accepted for an earlier run may still be waiting in Pi's queues, or this run would receive it:
+	 * the fence establishes that first, or refuses and opens no run. While a run is open the queued input is that run's own,
+	 * so nothing is cleared here.
+	 */
+	async preparePrompt(target?: PiControlTargetV0): Promise<void> {
 		const client = this.#client;
 		if (client === null) throw new TypeError("Pi is not running; reconnect first");
 		this.#requireControlTarget(client, target);
-		// A prompt opens a run. With no run open, nothing accepted for an earlier run may still be waiting in Pi's queues, or this
-		// run would receive it: the fence establishes that first, or refuses and opens no run. While a run is open the queued input
-		// is that run's own (a continuation Pi has yet to reach), so nothing is cleared here.
 		if (!this.runActive) {
 			try {
 				await this.#input.beforeRun();
@@ -1344,6 +1351,14 @@ export class PiSessionAttachmentV0 {
 			}
 			if (this.#client !== client) throw new TypeError("Pi is not running; reconnect first");
 		}
+		this.#requireControlTarget(client, target);
+	}
+
+	/** Send a prompt. This starts agent work; it is the operator's explicit action, not a capability check. */
+	async prompt(message: string, target?: PiControlTargetV0): Promise<string> {
+		await this.preparePrompt(target);
+		const client = this.#client;
+		if (client === null) throw new TypeError("Pi is not running; reconnect first");
 		this.#requireControlTarget(client, target);
 		this.#attachmentEvent("control.requested", { capability: "session.prompt", action: "prompt" });
 		this.#requireControlTarget(client, target);

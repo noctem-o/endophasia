@@ -120,12 +120,14 @@ describe.runIf(executable !== undefined && executable.length > 0)(
 				requestTimeoutMs: 60_000,
 				digestKey: KEY,
 			});
+			const identified = await pi.identify();
+			const version = identified.fingerprint?.reported.version ?? "unknown";
 			await pi.checkLocal();
 			await pi.studyLive({ authorized: true, stepTimeoutMs: 60_000 });
 			const session = await pi.openSession();
 			cleanups.push(() => session.close());
 			const desk = new PiInterventionDeskV0(session, KEY);
-			return { session, desk };
+			return { session, desk, version };
 		}
 
 		/** Accept one intervention for the open run, through the desk's own proposal → authorization → apply chain. */
@@ -135,25 +137,54 @@ describe.runIf(executable !== undefined && executable.length > 0)(
 			return desk.apply(proposal.proposalId, authorization.authorizationId);
 		}
 
-		/** End the open run exactly: the guarded stop the scoped routes require. */
-		async function exactStop(desk: PiInterventionDeskV0) {
-			const target = desk.interruptTarget();
-			expect(target).toMatch(/^[a-f0-9-]{36}$/);
-			const proposal = desk.propose({ operation: "stop" });
-			const authorization = desk.authorize(proposal.proposalId, localOperatorAuthorityV0(proposal.proposalDigest));
-			return desk.applyGuardedStop(proposal.proposalId, authorization.authorizationId, target!);
+		/**
+		 * End the open run using the exact stop path admitted for this Pi version:
+		 * - On pinned Pi 1.7.0, strictly assert and exercise the exact guarded Stop (`applyGuardedStop`).
+		 * - On unpinned installed versions (e.g. Pi 1.8.0), assert exact Stop stays fail-closed and use ordinary session Stop
+		 *   so the native input fence itself is still verified without enabling Pi 1.8.0 exact Stop without conformance.
+		 */
+		async function stopRun(
+			session: PiSessionAttachmentV0,
+			desk: PiInterventionDeskV0,
+			version: string,
+		): Promise<"exact-guarded-stop" | "ordinary-session-stop"> {
+			if (version === "1.7.0") {
+				expect(session.exactWorkbenchInterrupt).toBe(true);
+				const target = desk.interruptTarget();
+				expect(target).toMatch(/^[a-f0-9-]{36}$/);
+				const proposal = desk.propose({ operation: "stop" });
+				const authorization = desk.authorize(
+					proposal.proposalId,
+					localOperatorAuthorityV0(proposal.proposalDigest),
+				);
+				expect(
+					await desk.applyGuardedStop(proposal.proposalId, authorization.authorizationId, target!),
+				).toMatchObject({
+					status: "accepted",
+					disposition: null,
+				});
+				return "exact-guarded-stop";
+			}
+			// Fail-closed invariant: unpinned Pi versions must not advertise or enable exact Studio Stop without conformance.
+			expect(session.exactWorkbenchInterrupt).toBe(false);
+			expect(desk.interruptTarget()).toBeNull();
+			await session.stop();
+			return "ordinary-session-stop";
 		}
 
 		it.each(["queue", "steer"] as const)(
-			"does not deliver a %s accepted before an exact Stop into an unrelated later run",
+			"does not deliver a %s accepted before Stop (exact guarded on Pi 1.7.0; ordinary session Stop on other versions) into an unrelated later run",
 			async (operation) => {
-				const { session, desk } = await attached();
+				const { session, desk, version } = await attached();
 				const settled = session.waitForSettled(30_000);
 				void session.prompt("Count to forty slowly for Run 1").catch(() => {});
 				await untilStreaming(session);
 				const canary = `FENCE_CANARY_${operation.toUpperCase()}_${Math.random().toString(16).slice(2, 10)}`;
 				expect(await accept(desk, operation, canary)).toMatchObject({ status: "accepted", disposition: "queued" });
-				expect(await exactStop(desk)).toMatchObject({ status: "accepted", disposition: null });
+				const stopKind = await stopRun(session, desk, version);
+				console.info(
+					`[pi-native-input-fence-live] operation=${operation} piVersion=${version} stopPath=${stopKind}`,
+				);
 				await settled.catch(() => {});
 				await session.waitForSettled(30_000);
 

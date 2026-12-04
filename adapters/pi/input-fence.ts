@@ -116,9 +116,7 @@ export class PiNativeInputFenceV0 {
 	beforeRun(): Promise<void> {
 		if (this.#blocked !== null) return Promise.reject(this.#blocked);
 		if (!this.#owed && this.#inFlight.size === 0 && this.#uncertain === null) return Promise.resolve();
-		this.#clearing ??= this.#establish().finally(() => {
-			this.#clearing = null;
-		});
+		this.#clearing ??= this.#establish();
 		return this.#clearing;
 	}
 
@@ -132,35 +130,46 @@ export class PiNativeInputFenceV0 {
 	}
 
 	async #establish(): Promise<void> {
-		for (let round = 1; round <= PI_NATIVE_INPUT_ROUNDS_V0; round++) {
-			await this.#awaitSends();
-			if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
-			if (this.#inFlight.size > 0)
-				return this.#refuse("a steer or queue was written to Pi and its reply had not come back");
-			const completed = this.#completed;
-			let cleared: { steering: number; followUp: number };
-			try {
-				cleared = await this.#source.clearQueue();
-			} catch (error) {
-				return this.#refuse(`Pi did not answer clear_queue (${message(error)})`);
+		try {
+			for (let round = 1; round <= PI_NATIVE_INPUT_ROUNDS_V0; round++) {
+				await this.#awaitSends();
+				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
+				if (this.#inFlight.size > 0)
+					return this.#refuse("a steer or queue was written to Pi and its reply had not come back");
+				if (!this.#owed) return;
+				const completed = this.#completed;
+				let cleared: { steering: number; followUp: number };
+				try {
+					cleared = await this.#source.clearQueue();
+				} catch (error) {
+					return this.#refuse(`Pi did not answer clear_queue (${message(error)})`);
+				}
+				// An uncertain write leaves the queue's state unknown: refuse immediately rather than guess.
+				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
+				// A write answered after the clear was sent may have queued its message behind it: clear again, bounded.
+				if (this.#completed !== completed || this.#inFlight.size > 0) continue;
+				let pending: number;
+				try {
+					pending = await this.#source.pending();
+				} catch (error) {
+					return this.#refuse(`Pi did not answer get_state after clear_queue (${message(error)})`);
+				}
+				// Re-check after awaiting get_state: a write that ran, remained in flight, or failed uncertainly during pending()
+				// may have queued input behind the zero observation.
+				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
+				if (this.#completed !== completed || this.#inFlight.size > 0) continue;
+				if (pending === 0) {
+					this.#owed = false;
+					this.#completed = 0;
+					this.#uncertain = null;
+					this.#record({ kind: "cleared", round, steering: cleared.steering, followUp: cleared.followUp });
+					return;
+				}
 			}
-			// A write answered after the clear was sent may have queued its message behind it: clear again, bounded.
-			if (this.#completed !== completed || this.#inFlight.size > 0) continue;
-			let pending: number;
-			try {
-				pending = await this.#source.pending();
-			} catch (error) {
-				return this.#refuse(`Pi did not answer get_state after clear_queue (${message(error)})`);
-			}
-			if (pending === 0) {
-				this.#owed = false;
-				this.#completed = 0;
-				this.#uncertain = null;
-				this.#record({ kind: "cleared", round, steering: cleared.steering, followUp: cleared.followUp });
-				return;
-			}
+			return this.#refuse(`Pi still reported pending messages after ${PI_NATIVE_INPUT_ROUNDS_V0} bounded clears`);
+		} finally {
+			this.#clearing = null;
 		}
-		return this.#refuse(`Pi still reported pending messages after ${PI_NATIVE_INPUT_ROUNDS_V0} bounded clears`);
 	}
 
 	#refuse(detail: string): never {

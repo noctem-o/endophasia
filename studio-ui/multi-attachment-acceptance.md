@@ -54,3 +54,22 @@ ENDO_REQUIRE_BROWSER=1 ENDO_MULTI_ATTACHMENT_SHOTS_DIR=<scratch> \
 The test uses the repository’s DevTools Chromium driver, the existing local synthetic harnesses, and the CLI join transport.
 It selects only capability-relative attachment paths. Pairing and held text are held per slot in memory; scoped retention is
 issued by the broker, not by Studio. Same-origin script compromise can still act within that shared origin.
+
+## MA-F02 / MA-F03 remediation checkpoint
+
+Studio candidate `17e9f2f4a1c35cfd616ffbde78bc9f5ca6389d64` still carries runtime
+`ccbaabdfdd9f1aeb7ff3c617152e1dd4ffd0de45`. This is Studio-side evidence, not a declaration that native Pi queue leakage
+(MA-F01) has been corrected. The original table above remains bound to its stated revisions.
+
+| ID | New witness at the Studio candidate | Scope |
+| --- | --- | --- |
+| MA11 | Release and Discard both pass painted hit-testing at 1366×768. After explicit Pi control, Chromium pointer clicks discard with zero native prompt writes and release a fresh held prompt with exactly one Pi write. The original held-epoch refusal still runs on separate synthetic brokers. | L4; the Codex native approval remains pending through both clicks. |
+| MA12 | The named Codex rail pill keeps 84.22 CSS px of visible identity, an untruncated “Approval” label, a pending count, and the full state in its accessible name. The native approval exposes zero decision buttons. | L4; approval is still terminal-only. |
+| MA25 | The joined 35-row Chromium matrix has 0 CSS px document overflow, a 24.5 CSS px rail, and full-height, hit-testable held actions in all seven held/native viewport/DPR pairs. Eight held items still scroll inside a 138 CSS px Review list. Two and three registrations with long labels keep at least 103.64 CSS px name boxes; the 390×844 fixture scrolls its rail without scrolling the document horizontally. | Joined L4 witness passes on this revision. The historical single-attachment, full-load phone sample remains separate and unreproduced; a local passing replay does not explain it. |
+| MA25 (MA-F03) | Chromium distinguishes no selection, no available recordings after complete inventory, a selected unreadable recording, and a selected verified source with zero sessions. A failed inventory remains a warning; a truly legacy joined store still reads the legacy route. The fresh joined per-attachment page makes zero unscoped Sessions requests. | L4; no automatic read or mutation target selection and no authority change. |
+
+Chromium `158.0.8127.107`, Node `22.19.0`, provider-free synthetic fixtures. Capture manifest:
+`8b60d0d296c9ac8c8645ca6a926c4e0e4434e746078d10965c33c5954790c89a`.
+At 1366×768, the paired held/native scene retains the baseline 168.2 CSS px Review and 146.8 CSS px conversation heights,
+and now shows all 21.25 CSS px of each action instead of 5.875 CSS px. In the split-control capture Release is fully visible
+but disabled as intended; the click witness explicitly selects Pi.

@@ -10028,6 +10028,12 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 	font-variant-numeric: tabular-nums;
 }
 
+.review-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
 .review-consequence {
 	font-style: normal;
 }
@@ -10132,6 +10138,30 @@ body:has(.coordinator[data-appearance="field"][data-atmosphere="storm"]) .topbar
 
 .develop[data-multi-attachment="true"] .review-text {
 	max-height: 3.25em;
+}
+
+.develop[data-multi-attachment="true"] .rail-name {
+	flex-shrink: 0;
+}
+
+.develop[data-multi-attachment="true"] .rail-state {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+@media (min-width: 1024px) {
+	.develop[data-multi-attachment="true"] .rail-state {
+		flex-shrink: 0;
+		max-width: 12ch;
+	}
+}
+
+.rail-item[data-state="terminal-approval"] {
+	max-width: 34ch;
+}
+
+.rail-item[data-state="terminal-approval"] .rail-state {
+	flex-shrink: 0;
 }
 
 .develop[data-multi-attachment="true"] .rail-item[data-state="terminal-approval"] .rail-state,

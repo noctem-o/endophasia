@@ -474,7 +474,7 @@ export function DevelopWorkspace({
 		const key = id.startsWith("recording:") ? id.slice("recording:".length) : null;
 		if (key === null) return;
 		omp.choose(null);
-		develop.selectStreamByKey(key === "legacy" ? undefined : key);
+		develop.selectStreamByKey(key === "legacy" && routed === null ? undefined : key);
 		setSessionView("recorded");
 		if (narrow) dispatch({ type: "stage", stage: "activity" });
 	};

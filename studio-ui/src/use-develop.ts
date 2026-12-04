@@ -5,7 +5,9 @@ import type { CockpitStream, CockpitStreamKey } from "../../cockpit/stream-contr
 import { fetchCockpitStreams, fetchDevelop } from "./api.ts";
 import { type DevelopRequest, initialDevelop, paced, reduceDevelop } from "./model/develop.ts";
 
-export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" = "legacy") {
+const emptyInventory = { keys: [], rows: [], problem: null, scoped: false };
+
+export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" | "joined" = "legacy") {
 	const [state, dispatch] = useReducer(reduceDevelop, undefined, initialDevelop);
 	const latest = useRef(state);
 	latest.current = state;
@@ -18,8 +20,11 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		/** The same streams with their standing, for the attachment rail: what each recording holds, and how current it is. */
 		rows: CockpitStream[];
 		problem: string | null;
-	}>({ keys: [], rows: [], problem: null });
+		scoped: boolean;
+	}>(emptyInventory);
 	const selectedStream = useRef(stream);
+	const legacyDefault = useRef(false);
+	const discover = mode === "per-attachment" || mode === "joined";
 	const previousMode = useRef(mode);
 	const focusAfterRead = useRef<string | null>(null);
 	const cancel = useCallback(() => {
@@ -29,74 +34,91 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		running.current = null;
 		dispatch({ type: "cancel" });
 	}, []);
-	const load = useCallback((read: DevelopRequest, discoverStreams = false) => {
-		if (paced(latest.current, performance.now())) return;
-		focusAfterRead.current = document.activeElement instanceof HTMLElement ? document.activeElement.id : null;
-		running.current?.abort();
-		const controller = new AbortController();
-		running.current = controller;
-		const id = ++sequence.current;
-		dispatch({ type: "start", id, read });
-		void (async () => {
-			if (discoverStreams) {
-				const inventory = await fetchCockpitStreams(controller.signal);
-				if (sequence.current !== id) return;
-				if (inventory?.mode !== "per-attachment") {
-					setStreamInventory((previous) => ({
-						...previous,
-						problem: "Attachment inventory unavailable. Reload the list to try again.",
-					}));
-				} else {
-					const keys = inventory.streams.map(({ key }) => key);
-					const selection = selectedStream.current;
-					if (selection !== undefined && !keys.includes(selection)) {
-						if (inventory.discoveryComplete) {
-							selectedStream.current = undefined;
-							setStream(undefined);
+	const load = useCallback(
+		(read: DevelopRequest, discoverStreams = false) => {
+			if (paced(latest.current, performance.now())) return;
+			focusAfterRead.current = document.activeElement instanceof HTMLElement ? document.activeElement.id : null;
+			running.current?.abort();
+			const controller = new AbortController();
+			running.current = controller;
+			const id = ++sequence.current;
+			dispatch({ type: "start", id, read });
+			void (async () => {
+				if (discoverStreams) {
+					const inventory = await fetchCockpitStreams(controller.signal);
+					if (sequence.current !== id) return;
+					legacyDefault.current = mode === "joined" && inventory?.mode === "legacy";
+					if (legacyDefault.current) {
+						setStreamInventory(emptyInventory);
+					} else if (inventory?.mode !== "per-attachment") {
+						setStreamInventory((previous) => ({
+							...previous,
+							problem: "Attachment inventory unavailable. Reload the list to try again.",
+						}));
+					} else {
+						if (mode === "joined" && selectedStream.current === undefined && latest.current.inventory !== null) {
 							latest.current = initialDevelop();
 							dispatch({ type: "reset" });
 							dispatch({ type: "start", id, read });
-						} else {
-							keys.push(selection);
 						}
+						const keys = inventory.streams.map(({ key }) => key);
+						const selection = selectedStream.current;
+						if (selection !== undefined && !keys.includes(selection)) {
+							if (inventory.discoveryComplete) {
+								selectedStream.current = undefined;
+								setStream(undefined);
+								latest.current = initialDevelop();
+								dispatch({ type: "reset" });
+								dispatch({ type: "start", id, read });
+							} else {
+								keys.push(selection);
+							}
+						}
+						setStreamInventory({
+							keys,
+							rows: inventory.streams,
+							scoped: true,
+							problem: inventory.discoveryComplete
+								? null
+								: "Attachment inventory incomplete. Other attachments may exist. Reload the list to try again.",
+						});
 					}
-					setStreamInventory({
-						keys,
-						rows: inventory.streams,
-						problem: inventory.discoveryComplete
-							? null
-							: "Attachment inventory incomplete. Other attachments may exist. Reload the list to try again.",
-					});
 				}
-			}
-			const reply = await fetchDevelop(read, controller.signal, selectedStream.current);
-			if (sequence.current !== id) return;
-			running.current = null;
-			dispatch({ type: "finish", id, reply, now: performance.now(), at: new Date() });
-		})();
-	}, []);
+				if (mode === "joined" && !legacyDefault.current && selectedStream.current === undefined) {
+					running.current = null;
+					dispatch({ type: "discovered", id });
+					return;
+				}
+				const reply = await fetchDevelop(read, controller.signal, selectedStream.current);
+				if (sequence.current !== id) return;
+				running.current = null;
+				dispatch({ type: "finish", id, reply, now: performance.now(), at: new Date() });
+			})();
+		},
+		[mode],
+	);
 	useEffect(() => {
 		if (active && !entered.current) {
 			entered.current = true;
-			load({ kind: "list" }, mode === "per-attachment");
+			load({ kind: "list" }, discover);
 		}
 		if (!active) {
-			if (mode === "per-attachment") entered.current = false;
+			if (discover) entered.current = false;
 			cancel();
 		}
-	}, [active, mode, load, cancel]);
+	}, [active, discover, load, cancel]);
 	useLayoutEffect(() => {
 		if (previousMode.current === mode) return;
 		previousMode.current = mode;
 		cancel();
 		selectedStream.current = undefined;
 		setStream(undefined);
-		setStreamInventory({ keys: [], rows: [], problem: null });
+		setStreamInventory(emptyInventory);
 		latest.current = initialDevelop();
 		dispatch({ type: "reset" });
 		entered.current = active;
-		if (active) load({ kind: "list" }, mode === "per-attachment");
-	}, [active, mode, cancel, load]);
+		if (active) load({ kind: "list" }, discover);
+	}, [active, mode, discover, cancel, load]);
 	useEffect(
 		() => () => {
 			sequence.current += 1;
@@ -149,6 +171,12 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		availableStreams: streamInventory.keys,
 		streamRows: streamInventory.rows,
 		streamInventoryProblem: streamInventory.problem,
+		recordingChoice:
+			mode === "joined" && stream === undefined && streamInventory.scoped && streamInventory.problem === null
+				? streamInventory.rows.length === 0
+					? ("none-available" as const)
+					: ("not-selected" as const)
+				: null,
 		/** Select a stream by the key as text, for callers that hold a string (the attachment rail) rather than a typed key. */
 		selectStreamByKey: (selection: string | undefined) => {
 			select(selection as CockpitStreamKey | undefined);
@@ -156,7 +184,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		selectStream: (selection: CockpitStreamKey | undefined) => {
 			select(selection);
 		},
-		refresh: () => load({ kind: "list" }, mode === "per-attachment"),
+		refresh: () => load({ kind: "list" }, discover),
 		more: () => {
 			const held = latest.current.inventory;
 			if (held?.page.nextCursor && held.generation !== null)

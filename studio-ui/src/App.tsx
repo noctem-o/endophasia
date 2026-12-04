@@ -69,12 +69,12 @@ export function App(): ReactElement {
 	// reload is the contours again.
 	const [atmosphere, setAtmosphere] = useState<Atmosphere>(DEFAULT_ATMOSPHERE);
 	const compare = useCompare(workspace === "compare");
-	const develop = useDevelop(workspace === "develop", observe.streams);
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const liveDevelop = workspace === "develop" && routedView === "live";
 	const directory = useAttachmentDirectory(liveDevelop);
 	const routed = directory.kind === "routed";
+	const develop = useDevelop(workspace === "develop", routed ? "joined" : observe.streams);
 	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");
 	const [brokers, setBrokers] = useState<ReadonlyMap<string, BrokerWorkbench>>(() => new Map());
 	const report = useCallback((id: string, wb: BrokerWorkbench | null) => {

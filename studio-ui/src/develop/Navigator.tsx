@@ -176,7 +176,11 @@ export function Navigator({
 						disabled={reading || develop.paced}
 						onClick={develop.refresh}
 					>
-						{reading ? "Reading…" : inventory === null ? "Read sessions" : "Reload list"}
+						{reading
+							? "Reading…"
+							: inventory === null && develop.recordingChoice === null
+								? "Read sessions"
+								: "Reload list"}
 					</button>
 				</>
 			}
@@ -191,6 +195,13 @@ export function Navigator({
 			)}
 			{state.problem === null ? null : <Note tone="error">{state.problem}</Note>}
 			{state.notice === null ? null : <Note tone="warn">{state.notice}</Note>}
+			{reading || inventory !== null || develop.recordingChoice === null ? null : (
+				<p className="dim small develop-empty">
+					{develop.recordingChoice === "none-available"
+						? "No recordings are available from this store."
+						: "Select a recording from the attachment rail to read its sessions."}
+				</p>
+			)}
 			{reading && inventory === null ? (
 				<output className="loading">
 					<span className="spinner" aria-hidden="true" /> Reading recorded sessions…
@@ -198,7 +209,8 @@ export function Navigator({
 			) : null}
 			{inventory === null ? null : (
 				<>
-					{inventory.source.condition.state === "readable" ? null : (
+					{inventory.source.condition.state === "readable" ||
+					inventory.source.condition.state === "empty" ? null : (
 						<p className="note note-warn" data-testid="develop-source-note">
 							<ConditionTag
 								state={inventory.source.condition.state}
@@ -217,7 +229,9 @@ export function Navigator({
 									? "Recorded sessions unavailable"
 									: inventory.source.condition.state === "absent"
 										? "No event store here"
-										: "No recorded sessions"}
+										: inventory.source.condition.state === "degraded"
+											? "No verified sessions in the readable part"
+											: "No recorded sessions"}
 							</h3>
 							<p>
 								{inventory.source.condition.state === "unopenable"

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -8,9 +8,10 @@ import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.t
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
 import { type EndoWorkbenchRunTargetV0, endoWorkbenchRunPinV0 } from "../protocol/workbench-http.ts";
+import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
-import { removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
+import { ingestAll, removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
 import { installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -73,6 +74,8 @@ const recording = "[data-testid=rail-item][data-attachment-kind=recording]";
 const exists = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
 const rail = (id: string) => `${live}[data-attachment-id="${id}"]`;
 const controlTarget = "[data-testid=control-target]";
+const unscopedSessions = (page: Page) =>
+	page.seen.requests.filter((url) => new URL(url).pathname.endsWith("/api/v0/develop/sessions"));
 
 const fill = (page: Page, selector: string, text: string) =>
 	page.eval(`(() => {
@@ -133,6 +136,37 @@ async function sendPrompt(page: Page, text: string) {
 	await page.click("[data-testid=send]");
 }
 
+async function clickVisible(page: Page, selector: string) {
+	const at = await page.eval<{ x: number; y: number; hit: boolean; scrollTop: number }>(`(() => {
+		const button = ${exists(selector)};
+		const rect = button.getBoundingClientRect();
+		const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+		return { x, y, hit: !button.disabled && button.contains(document.elementFromPoint(x, y)),
+			scrollTop: button.closest('.review-list').scrollTop };
+	})()`);
+	expect(at).toMatchObject({ hit: true, scrollTop: 0 });
+	const url = await page.eval<string>("location.href");
+	const { targetInfos } = (await browser.send("Target.getTargets")) as {
+		targetInfos: { targetId: string; type: string; url: string }[];
+	};
+	const targets = targetInfos.filter((target) => target.type === "page" && target.url === url);
+	expect(targets).toHaveLength(1);
+	const { sessionId } = (await browser.send("Target.attachToTarget", {
+		targetId: targets[0]!.targetId,
+		flatten: true,
+	})) as { sessionId: string };
+	try {
+		for (const type of ["mousePressed", "mouseReleased"])
+			await browser.send(
+				"Input.dispatchMouseEvent",
+				{ type, x: at.x, y: at.y, button: "left", clickCount: 1 },
+				sessionId,
+			);
+	} finally {
+		await browser.send("Target.detachFromTarget", { sessionId });
+	}
+}
+
 interface Layout {
 	width: number;
 	height: number;
@@ -142,6 +176,15 @@ interface Layout {
 	railHeight: number | null;
 	reviewHeight: number | null;
 	horizontalOverflow: number;
+	approvalNames: {
+		width: number;
+		visibleWidth: number;
+		name: string;
+		label: string;
+		pending: string;
+		stateFits: boolean;
+	}[];
+	reviewActions: { name: string; height: number; visibleHeight: number; hit: boolean; disabled: boolean }[];
 }
 
 interface CaptureRow extends Layout {
@@ -165,6 +208,28 @@ async function captureMatrix(
 				const e = document.querySelector(selector);
 				return e === null ? null : Math.round(e.getBoundingClientRect().height * 10) / 10;
 			};
+			const approvalNames = [...document.querySelectorAll('.rail-item[data-state=terminal-approval]')].map(item => {
+				const name = item.querySelector('.rail-name');
+				const rect = name.getBoundingClientRect();
+				const rail = item.closest('.rail-list').getBoundingClientRect();
+				const state = item.querySelector('.rail-state');
+				return {
+					width: rect.width, visibleWidth: Math.max(0, Math.min(rect.right, rail.right, innerWidth) - Math.max(0, rail.left, rect.left)),
+					name: name.textContent, label: item.getAttribute('aria-label'), pending: item.querySelector('.rail-pending')?.textContent ?? '',
+					stateFits: state.clientWidth >= state.scrollWidth && state.getBoundingClientRect().right <= rail.right,
+				};
+			});
+			const reviewActions = [...document.querySelectorAll('.review-actions button')].map(button => {
+				const list = button.closest('.review-list');
+				const clip = list.getBoundingClientRect();
+				const rect = button.getBoundingClientRect();
+				return {
+					name: button.textContent, height: rect.height,
+					visibleHeight: Math.max(0, Math.min(clip.top + list.clientHeight, innerHeight, rect.bottom) - Math.max(0, clip.top, rect.top)),
+					hit: button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+					disabled: button.disabled,
+				};
+			});
 			return {
 				width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
 				conversationColumnHeight: heightOf('.develop-live'),
@@ -172,6 +237,8 @@ async function captureMatrix(
 				railHeight: heightOf('[data-testid=attachment-rail]'),
 				reviewHeight: heightOf('[data-testid=review-dock]'),
 				horizontalOverflow: Math.max(0, document.documentElement.scrollWidth - innerWidth),
+				approvalNames,
+				reviewActions,
 			};
 		})()`);
 		const label = `${scene}: ${width}×${height} @ ${dpr}`;
@@ -182,6 +249,18 @@ async function captureMatrix(
 		if (options.expandedReview) {
 			expect(measures.reviewHeight, label).toBeGreaterThan(0);
 			expect(measures.reviewHeight, label).toBeLessThanOrEqual(Math.min(0.34 * height, 300) + 40);
+		}
+		if (scene === "03-held-pi-native-codex") {
+			expect(measures.approvalNames, label).toHaveLength(1);
+			const approval = measures.approvalNames[0]!;
+			expect.soft(approval.visibleWidth, `${label}: ${JSON.stringify(approval)}`).toBeGreaterThanOrEqual(40);
+			expect(approval).toMatchObject({ name: "codex.default", pending: "1", stateFits: true });
+			expect(approval.label).toContain("codex.default, live, awaiting terminal approval");
+			expect(measures.reviewActions.map(({ name }) => name)).toEqual(["Release prompt", "Discard"]);
+			for (const action of measures.reviewActions) {
+				expect.soft(action.visibleHeight, `${label}: ${JSON.stringify(action)}`).toBeCloseTo(action.height);
+				expect.soft(action.hit, `${label}: ${JSON.stringify(action)}`).toBe(true);
+			}
 		}
 		let image: CaptureRow["image"] = null;
 		if (index === options.screenshotAt) {
@@ -324,6 +403,167 @@ suite("Studio layout measurements in Chromium", () => {
 });
 
 suite("routed attachment Studio in Chromium", () => {
+	it("distinguishes unselected, undiscovered, unreadable and verified-empty recordings", async () => {
+		const root = tempRoot("endo-studio-recording-states-");
+		initEndoEventStoreV0(root);
+		const server = await serve(root, { ui, liveAttachments: new EndoLiveAttachmentRegistryV0() });
+		const page = await openDevelop(server.baseUrl);
+		const sessions = "#develop-sessions";
+		const has = (selector: string, text: string) =>
+			`${exists(selector)}?.textContent.includes(${JSON.stringify(text)})`;
+		const sessionReads = () =>
+			page.seen.requests.map((url) => new URL(url).pathname).filter((path) => path.endsWith("/develop/sessions"));
+		await page.waitFor(has(sessions, "No recordings are available"));
+		expect(sessionReads()).toEqual([]);
+		expect(await page.eval<number>(`document.querySelectorAll('${recording}').length`)).toBe(0);
+
+		await page.block(["*/api/v0/streams"]);
+		await page.click("#develop-refresh");
+		await page.waitFor(has("#main", "Attachment inventory unavailable"));
+		expect(await page.text(sessions)).not.toContain("No recordings are available");
+		expect(await page.text(sessions)).not.toContain("No recorded sessions");
+		expect(sessionReads()).toEqual([]);
+		await page.block([]);
+
+		for (const attachment of ["pi.verified-empty", "pi.unreadable"]) {
+			const writer = attachEndoEventStoreWriterV0(root, attachment);
+			try {
+				writer.store.ingest({ ...concurrentEvent(attachment), coordinates: {} });
+			} finally {
+				writer.close();
+			}
+		}
+		const unreadable = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.unreadable" });
+		renameSync(unreadable, join(root, "withheld-synthetic-stream"));
+		await page.click("#develop-refresh");
+		await page.waitFor(has(sessions, "Select a recording"));
+		expect(await page.text("#main")).not.toContain("Attachment inventory unavailable");
+		expect(await page.text(sessions)).not.toContain("Recorded sessions unavailable");
+		expect(await page.eval<boolean>(`!${exists(`${recording}[data-viewed=true]`)} && !${exists(composer)}`)).toBe(
+			true,
+		);
+		expect(sessionReads()).toEqual([]);
+
+		await page.click(`${recording}[data-attachment-id="recording:attachment:pi.unreadable"]`);
+		await page.waitFor(has(sessions, "Recorded sessions unavailable"));
+		expect(await page.text("[data-testid=develop-source-note]")).toContain("unopenable");
+		expect(await page.text(sessions)).not.toContain("No recorded sessions");
+
+		renameSync(join(root, "withheld-synthetic-stream"), unreadable);
+		await page.click(`${recording}[data-attachment-id="recording:attachment:pi.verified-empty"]`);
+		await page.waitFor(exists("#develop-refresh:enabled"));
+		expect(await page.text("[data-testid=develop-empty]")).toContain("No recorded sessions");
+		expect(await page.eval<boolean>(`!${exists("[data-testid=develop-source-note]")} && !${exists(composer)}`)).toBe(
+			true,
+		);
+		expect(sessionReads().map((path) => path.slice(path.indexOf("/api/v0/")))).toEqual([
+			"/api/v0/streams/attachment:pi.unreadable/develop/sessions",
+			"/api/v0/streams/attachment:pi.verified-empty/develop/sessions",
+		]);
+	});
+
+	it("still reads an actual legacy store on a joined listener", async () => {
+		const root = tempRoot("endo-studio-joined-legacy-");
+		ingestAll(root, [concurrentEvent("pi.legacy")]);
+		const server = await serve(root, { ui, liveAttachments: new EndoLiveAttachmentRegistryV0() });
+		const page = await openDevelop(server.baseUrl);
+		await page.waitFor(exists("#develop-refresh:enabled"));
+		expect(unscopedSessions(page).length).toBe(1);
+		expect(await page.text("#develop-sessions")).toContain("pi.legacy");
+		expect(await page.text("#develop-sessions")).not.toContain("Select a recording");
+	});
+
+	it("keeps long names identifiable with approval, overflow and a degraded sibling", async () => {
+		const root = tempRoot("endo-studio-rail-layout-");
+		initEndoEventStoreV0(root);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const make = (name: string) => {
+			const session = Object.assign(new FakeSession(), { promptIdleEpoch: "synthetic-idle-epoch" });
+			const approval = new Approval();
+			const attachment = `pi.${name}`;
+			const broker = new WorkbenchBrokerV0({ session, key: OTHER_KEY, attachment, approver: approval.approver });
+			owned.push(() => broker.dispose());
+			const displayLabel = `${name}-long-synthetic-attachment-label`;
+			const registration = registry.register({
+				attachmentId: attachment,
+				displayLabel,
+				launchId: broker.launchId,
+				harness: "pi",
+				broker,
+			});
+			if (!registration.ok) throw new Error("Fixture registration failed");
+			return { broker, approval, displayLabel, ...registration };
+		};
+		const first = make("first");
+		const second = make("second");
+		const server = await serve(root, { ui, liveAttachments: registry });
+		const page = await openDevelop(server.baseUrl);
+		await page.resize(1366, 768);
+		await page.click(rail(second.selector));
+		await control(page, second.selector);
+		await pair(page, second.broker.issuePairingCode({ control: true }).code);
+		for (let i = 0; i < 8; i++) await hold(page, `Synthetic held prompt ${i + 1}.`);
+		await sendPrompt(page, "Ask for synthetic terminal approval.");
+		expect((await second.approval.waitForRequest()).message).toBe("Ask for synthetic terminal approval.");
+		await page.waitFor(exists(`${rail(second.selector)}[data-state=terminal-approval]`));
+		expect(await page.text(`${rail(second.selector)} .rail-pending`)).toBe("1");
+		const measureName = async (entry: { selector: string; displayLabel: string }, state: string) => {
+			const geometry = await page.eval<{ width: number; hit: boolean; label: string; title: string }>(`(() => {
+				const item = ${exists(rail(entry.selector))};
+				item.scrollIntoView({ block: 'nearest', inline: 'center' });
+				const rect = item.querySelector('.rail-name').getBoundingClientRect();
+				return { width: rect.width, hit: item.contains(document.elementFromPoint(rect.left + 10, rect.top + rect.height / 2)),
+					label: item.getAttribute('aria-label'), title: item.title };
+			})()`);
+			expect(geometry.width).toBeGreaterThanOrEqual(40);
+			expect(geometry.hit).toBe(true);
+			expect(geometry.label).toContain(`${entry.displayLabel}, live, ${state}`);
+			expect(geometry.title).toContain(`${entry.displayLabel} — ${state}`);
+			return { width: geometry.width, hit: geometry.hit, state, label: entry.displayLabel };
+		};
+		expect(await page.eval<number>(`document.querySelectorAll('${live}').length`)).toBe(2);
+		const two = [await measureName(first, "idle"), await measureName(second, "awaiting terminal approval")];
+		const list = await page.eval<{ height: number; overflow: number; items: number }>(`(() => {
+			const e = document.querySelector('.review-list');
+			return { height: e.clientHeight, overflow: e.scrollHeight - e.clientHeight,
+				items: e.querySelectorAll('[data-testid=review-item][data-kind=staged]').length };
+		})()`);
+		expect(list.items).toBe(8);
+		expect(list.height).toBeLessThanOrEqual(Math.ceil(768 * 0.18));
+		expect(list.overflow).toBeGreaterThan(0);
+
+		const third = make("third");
+		await page.waitFor(exists(`${rail(third.selector)}[data-state=idle]`));
+		expect(await page.eval<number>(`document.querySelectorAll('${live}').length`)).toBe(3);
+		const three = [
+			await measureName(first, "idle"),
+			await measureName(second, "awaiting terminal approval"),
+			await measureName(third, "idle"),
+		];
+		first.deregister("unavailable");
+		await page.waitFor(exists(`${rail(first.selector)}[data-state=unavailable]`));
+		await page.resize(390, 844);
+		const narrow = [
+			await measureName(first, "unavailable"),
+			await measureName(second, "awaiting terminal approval"),
+			await measureName(third, "idle"),
+		];
+		expect(await page.text(`${rail(second.selector)} .rail-pending`)).toBe("1");
+		const overflow = await page.eval<{ document: number; rail: number }>(`(() => {
+			const root = document.documentElement, rail = document.querySelector('.rail-list');
+			return { document: Math.max(0, root.scrollWidth - root.clientWidth), rail: rail.scrollWidth - rail.clientWidth };
+		})()`);
+		expect(overflow.document).toBe(0);
+		expect(overflow.rail).toBeGreaterThan(0);
+		if (output) {
+			mkdirSync(output, { recursive: true });
+			writeFileSync(
+				join(output, "routed-rail-layout.json"),
+				`${JSON.stringify({ uiManifestSha256, reviewList: list, two, three, narrow, overflow }, null, 2)}\n`,
+			);
+		}
+	}, 45_000);
+
 	it("in-process brokers preserve separate read, control, draft and held idle targets", async () => {
 		const root = tempRoot("endo-studio-routed-");
 		const piCwd = tempRoot("endo-studio-routed-pi-");
@@ -622,7 +862,8 @@ function ownedCli(argv: readonly string[], env: NodeJS.ProcessEnv, tty: boolean)
 
 suite("Studio over independently joined CLI processes", () => {
 	it("joins real fixture processes, retains pairing per attachment, and captures the five mission states", async () => {
-		await ensureCheckoutStudioUiDir();
+		const checkoutUi = verifyStudioUiArtifactDir(await ensureCheckoutStudioUiDir());
+		expect(checkoutUi.manifestSha256).toBe(uiManifestSha256);
 		const parent = tempRoot("endo-studio-joined-");
 		const root = join(parent, "store");
 		const home = join(parent, "home");
@@ -641,6 +882,7 @@ suite("Studio over independently joined CLI processes", () => {
 		);
 		expect(seed.status, "synthetic Pi study succeeds").toBe(0);
 		install.setScenario("hold-run-until-steer");
+		const piLog = join(parent, "pi-wire.log");
 		const studio = ownedCli(["studio", "--root", root, "--join", directory], env, false);
 		const base = (
 			await studio.wait(
@@ -649,7 +891,7 @@ suite("Studio over independently joined CLI processes", () => {
 		)[1]!;
 		const pi = ownedCli(
 			["develop", "--root", root, "--cwd", piCwd, "--pi", install.bin, "--join", directory],
-			env,
+			{ ...env, FAKE_PI_LOG: piLog },
 			true,
 		);
 		const codexLog = join(parent, "codex-wire.json");
@@ -691,6 +933,13 @@ suite("Studio over independently joined CLI processes", () => {
 		const c = directoryRows.find((row) => row.harness === "codex")!.selector;
 		await page.waitFor(exists(`${rail(p)}[data-state=idle]`));
 		await page.waitFor(exists(`${rail(c)}[data-state=idle]`));
+		await page.waitFor(exists("#develop-refresh:enabled"));
+		expect
+			.soft(unscopedSessions(page).length, "a fresh per-attachment Studio must not read unscoped sessions")
+			.toBe(0);
+		expect.soft(await page.text("#develop-sessions")).not.toContain("Recorded sessions unavailable");
+		expect.soft(await page.text("#develop-sessions")).toContain("Select a recording");
+		expect(await page.eval<string>(`${exists(controlTarget)}.value`)).toBe("");
 		await page.click(rail(p));
 		await control(page, p);
 		await pair(page, pCode[1]!);
@@ -719,18 +968,25 @@ suite("Studio over independently joined CLI processes", () => {
 				})),
 			);
 		};
+		const showReview = async (open: boolean) => {
+			const head = "[data-testid=review-dock-head]";
+			if (open) await page.waitFor(exists(head));
+			if ((await page.eval<boolean>(`${exists(head)}?.getAttribute('aria-expanded') === 'true'`)) !== open)
+				await page.click(head);
+			await page.waitFor(`(${exists(head)}?.getAttribute('aria-expanded') === 'true') === ${open}`);
+		};
 		expect(await page.text("[data-testid=composer-recipient]")).toContain("codex.default");
 		expect(await page.text("[data-testid=rail-binding]")).toContain(
 			"Reading pi.default · controls act on codex.default",
 		);
-		await page.click("[data-testid=review-dock-head]");
+		await showReview(false);
 		await capture("02-view-pi-control-codex", 3);
 
 		await sendPrompt(page, "Run a synthetic Codex check.");
 		codex.type((await codex.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!);
 		await codex.wait(/native-approval>/);
 		await page.waitFor(exists(`${rail(c)}[data-state=terminal-approval]`));
-		await page.click("[data-testid=review-dock-head]");
+		await showReview(true);
 		await page.waitFor(exists(`[data-kind=native][data-source="${c}"]`));
 		expect(await page.eval<boolean>(`Boolean(${exists(`[data-kind=staged][data-source="${p}"]`)})`)).toBe(true);
 		expect(
@@ -741,13 +997,31 @@ suite("Studio over independently joined CLI processes", () => {
 		expect(await page.eval<boolean>(`${exists("[data-testid=review-release]")}?.disabled`)).toBe(true);
 		await capture("03-held-pi-native-codex", 0, true);
 
+		await page.resize(1366, 768);
+		await control(page, p);
+		const piPrompts = () =>
+			readFileSync(piLog, "utf8")
+				.split("\n")
+				.filter((line) => line === "prompt").length;
+		const beforeRelease = piPrompts();
+		const nativeReview = `[data-kind=native][data-source="${c}"]`;
+		await page.waitFor(exists("[data-testid=review-release]:enabled"));
+		await clickVisible(page, "[data-testid=review-unstage]");
+		await page.waitFor(`!${exists("[data-testid=review-unstage]")}`);
+		expect(piPrompts()).toBe(beforeRelease);
+		expect(await page.eval<boolean>(`Boolean(${exists(nativeReview)})`)).toBe(true);
+		await hold(page, "Start the synthetic Pi run.");
+		await clickVisible(page, "[data-testid=review-release]");
+		await page.waitFor(exists(`${rail(p)}[data-state=running]`));
+		expect(piPrompts()).toBe(beforeRelease + 1);
+		await page.waitFor(`!${exists("[data-testid=review-release]")}`);
+		expect(await page.eval<boolean>(`Boolean(${exists(nativeReview)})`)).toBe(true);
+		expect(await page.text(`${rail(c)} .rail-pending`)).toBe("1");
+
 		codex.type("ALLOW ONCE");
 		await page.waitFor(exists(`${rail(c)}[data-state=running]`));
-		await control(page, p);
-		await sendPrompt(page, "Start the synthetic Pi run.");
-		await page.waitFor(exists(`${rail(p)}[data-state=running]`));
 		expect((await discovery()).attachments.map((row) => row.lifecycle)).toEqual(["working", "working"]);
-		await page.click("[data-testid=review-dock-head]");
+		await showReview(false);
 		await capture("01-two-active", 1);
 
 		await control(page, c);
@@ -782,7 +1056,7 @@ suite("Studio over independently joined CLI processes", () => {
 		await page.waitFor(`${exists(".live-scroll")}.textContent.includes("Synthetic Pi progress after Codex Stop.")`);
 		await page.click("[data-testid=mode-prompt]");
 		await page.waitFor(exists(`${rail(p)}[data-state=idle]`));
-		await page.click("[data-testid=review-dock-head]");
+		await showReview(true);
 		await page.waitFor(exists(`[data-kind=receipt][data-source="${c}"]`));
 		await capture("05-exact-stop-sibling-progress", 5, true);
 
@@ -790,7 +1064,7 @@ suite("Studio over independently joined CLI processes", () => {
 		await page.waitFor(exists(`${rail(c)}[data-state=unavailable]`));
 		expect(await page.eval<boolean>(`Boolean(${exists(`${rail(p)}[data-state=idle]`)})`)).toBe(true);
 		expect(await page.text(".live-scroll")).toContain("Synthetic Pi progress after Codex Stop.");
-		await page.click("[data-testid=review-dock-head]");
+		await showReview(false);
 		await capture("04-unavailable-healthy-sibling", 6);
 
 		await page.waitFor(exists(recording));

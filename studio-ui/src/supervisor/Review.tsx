@@ -136,26 +136,6 @@ export function ReviewDock({
 									{item.text}
 								</p>
 							)}
-							<p className="small review-scope">{item.scope}</p>
-							{/* The consequence and the boundary in full, one disclosure down: the surface says who decides before it is opened,
-							    and the conversation keeps the space while it is not. */}
-							<details className="review-why">
-								<summary data-testid="review-boundary-summary">{whoDecides(item)}</summary>
-								<p className="small dim review-consequence">{item.consequence}</p>
-								<p className="small review-boundary" data-testid="review-boundary">
-									{boundary(item)}
-								</p>
-								{item.detail.length === 0 ? null : (
-									<dl className="review-detail-facts">
-										{item.detail.map((d) => (
-											<div key={d.label}>
-												<dt>{d.label}</dt>
-												<dd className="mono">{d.value}</dd>
-											</div>
-										))}
-									</dl>
-								)}
-							</details>
 							{item.kind === "staged" && !readOnly ? (
 								<span className="review-actions">
 									<button
@@ -182,6 +162,26 @@ export function ReviewDock({
 									</button>
 								</span>
 							) : null}
+							<p className="small review-scope">{item.scope}</p>
+							{/* The consequence and the boundary in full, one disclosure down: the surface says who decides before it is opened,
+							    and the conversation keeps the space while it is not. */}
+							<details className="review-why">
+								<summary data-testid="review-boundary-summary">{whoDecides(item)}</summary>
+								<p className="small dim review-consequence">{item.consequence}</p>
+								<p className="small review-boundary" data-testid="review-boundary">
+									{boundary(item)}
+								</p>
+								{item.detail.length === 0 ? null : (
+									<dl className="review-detail-facts">
+										{item.detail.map((d) => (
+											<div key={d.label}>
+												<dt>{d.label}</dt>
+												<dd className="mono">{d.value}</dd>
+											</div>
+										))}
+									</dl>
+								)}
+							</details>
 							{item.control === null || item.kind === "staged" || readOnly ? null : (
 								<button
 									type="button"

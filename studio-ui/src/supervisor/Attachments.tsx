@@ -85,7 +85,7 @@ export function AttachmentRail({
 								aria-label={`${a.name}, ${a.kind === "live" ? "live" : "recording"}, ${STATE_WORD[a.state]}${
 									a.pending.total === 0 ? "" : `, ${a.pending.total} waiting on you`
 								}${isControlled ? ", your controls act on it" : ""}`}
-								title={`${a.name} — ${a.words}${isControlled ? " · your controls act on this attachment" : ""}${
+								title={`${a.name} — ${STATE_WORD[a.state]} · ${a.words}${isControlled ? " · your controls act on this attachment" : ""}${
 									index < 9 ? ` (Alt+${index + 1})` : ""
 								}`}
 								onClick={() => onSelect(a.id)}
@@ -96,7 +96,7 @@ export function AttachmentRail({
 									{facts(a)}
 								</span>
 								<span className="rail-state" data-state={a.state} aria-hidden="true">
-									{STATE_WORD[a.state]}
+									{a.state === "terminal-approval" ? "Approval" : STATE_WORD[a.state]}
 								</span>
 								{a.pending.total === 0 ? null : (
 									<span className="rail-pending" title={`${a.pending.total} waiting on you`}>

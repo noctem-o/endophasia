@@ -134,8 +134,8 @@ horizontal overflow. An exact-head passing run does not establish the cause of a
 
 ## Remediation-002 checkpoint (MA2-F01–MA2-F04)
 
-Restacked Studio source revision: `c7459c0ba2a9a307acc2c7eb119afb548830ff18`, merging Runtime `#208` at
-`f58095694223887acf54eed68399d72764040fb3` with zero divergence and the unchanged 22-file Studio delta. Packaged
+Restacked Studio source revision: `c4647585c61f7970de38601ef5c4bb3f8b800177`, merging Runtime `#208` at
+`c28c78eaf8636cc29689a29124e964187f6a91c7` with zero divergence and the unchanged 22-file Studio delta. Packaged
 frontend `studio-ui.manifest.json` SHA-256 remains `8b60d0d296c9ac8c8645ca6a926c4e0e4434e746078d10965c33c5954790c89a`.
 
 - **MA2-F01 (`adapters/pi/input-fence.ts`):** Re-checks `#uncertain` after `clearQueue()` and re-checks `#uncertain`,

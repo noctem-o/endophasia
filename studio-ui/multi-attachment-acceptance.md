@@ -55,21 +55,79 @@ The test uses the repository’s DevTools Chromium driver, the existing local sy
 It selects only capability-relative attachment paths. Pairing and held text are held per slot in memory; scoped retention is
 issued by the broker, not by Studio. Same-origin script compromise can still act within that shared origin.
 
-## MA-F02 / MA-F03 remediation checkpoint
+## Integrated remediation acceptance
 
-Studio candidate `17e9f2f4a1c35cfd616ffbde78bc9f5ca6389d64` still carries runtime
-`ccbaabdfdd9f1aeb7ff3c617152e1dd4ffd0de45`. This is Studio-side evidence, not a declaration that native Pi queue leakage
-(MA-F01) has been corrected. The original table above remains bound to its stated revisions.
+**PARTIAL — SPECIFIED FINDINGS REMAIN.** The combined product tested here is Studio merge
+`debb22f952380440522dce8e0a3fd7365067303f`, which includes runtime
+`d3eeb142314f1c0b7d4e4123b6306f029f5cc8bf`. Every row below reports fresh evidence on that Studio revision
+unless it explicitly cites the runtime revision. The original table is historical.
 
-| ID | New witness at the Studio candidate | Scope |
-| --- | --- | --- |
-| MA11 | Release and Discard both pass painted hit-testing at 1366×768. After explicit Pi control, Chromium pointer clicks discard with zero native prompt writes and release a fresh held prompt with exactly one Pi write. The original held-epoch refusal still runs on separate synthetic brokers. | L4; the Codex native approval remains pending through both clicks. |
-| MA12 | The named Codex rail pill keeps 84.22 CSS px of visible identity, an untruncated “Approval” label, a pending count, and the full state in its accessible name. The native approval exposes zero decision buttons. | L4; approval is still terminal-only. |
-| MA25 | The joined 35-row Chromium matrix has 0 CSS px document overflow, a 24.5 CSS px rail, and full-height, hit-testable held actions in all seven held/native viewport/DPR pairs. Eight held items still scroll inside a 138 CSS px Review list. Two and three registrations with long labels keep at least 103.64 CSS px name boxes; the 390×844 fixture scrolls its rail without scrolling the document horizontally. | Joined L4 witness passes on this revision. The historical single-attachment, full-load phone sample remains separate and unreproduced; a local passing replay does not explain it. |
-| MA25 (MA-F03) | Chromium distinguishes no selection, no available recordings after complete inventory, a selected unreadable recording, and a selected verified source with zero sessions. A failed inventory remains a warning; a truly legacy joined store still reads the legacy route. The fresh joined per-attachment page makes zero unscoped Sessions requests. | L4; no automatic read or mutation target selection and no authority change. |
+MA-F01 was pre-existing: Neon's three native Pi canaries entered Run 2's actual model requests on both main
+`57f84faddd019c99cb02feca73fdea21fa26351c` and old runtime `ccbaabdfdd9f1aeb7ff3c617152e1dd4ffd0de45`.
+On the corrected runtime, installed Pi 1.7.0 with a synthetic endpoint showed no Run 2 marker for those three cases and
+still delivered an ordinary within-run steer. That is L5 at the runtime revision, not the L4 Studio browser test.
+MA-F01 is **MITIGATED**, not closed; MA-F02 and MA-F03 pass their combined L4 remediation witnesses.
 
-Chromium `158.0.8127.107`, Node `22.19.0`, provider-free synthetic fixtures. Capture manifest:
-`8b60d0d296c9ac8c8645ca6a926c4e0e4434e746078d10965c33c5954790c89a`.
-At 1366×768, the paired held/native scene retains the baseline 168.2 CSS px Review and 146.8 CSS px conversation heights,
-and now shows all 21.25 CSS px of each action instead of 5.875 CSS px. In the split-control capture Release is fully visible
-but disabled as intended; the click witness explicitly selects Pi.
+For a fresh run with possibly pending registered Pi input, the attachment waits for native replies, clears both queues,
+and checks `pendingMessageCount === 0`, with at most three clear-and-check rounds. An unresolved write, failed clear
+or verification, or a queue that will not drain blocks a fresh run until a new owned Pi process starts. Stop does not
+wait on this fence, and it does not clear on ordinary within-run settlement. A direct native queue write by a Pi
+extension escapes registration. A registered write can also complete after the last verified clear. The zero count is
+a boundary observation, not an atomic guarantee through prompt admission. Closing both windows requires a Pi-side
+run-targeted queue or an atomic queue-empty acknowledgement at prompt admission. Same-UID IPC and same-origin browser
+credentials are not isolation boundaries.
+
+The ordinary process shards classify the installed-Pi fence suite as opt-in because those shards do not install Pi.
+The [runtime acceptance job](https://github.com/noctem-o/endophasia/actions/runs/47289808768/job/144895206609)
+instead pins Pi 1.7.0 and requires exactly four passing cases with zero failures, skips or todos. Both parts matter:
+if that dedicated step were removed or stopped enforcing zero skips, the ordinary shards could still report green
+without running the only installed-Pi fence witness.
+
+| ID | Standing | Evidence revision | Integrated witness and limit |
+| --- | --- | --- | --- |
+| MA01 | PASS | `debb22f952` | L4: standalone Studio, joined listener over a genuine legacy store, and clean tarball install preserved single-attachment/legacy reads. |
+| MA02 | PASS | `debb22f952` | L4: Chromium observes two and three live registrations plus independently listed recordings; discovery samples are not atomic. |
+| MA03 | PASS | `debb22f952` | L3/L4: v7 built-CLI and joined Chromium each drive three distinct Studio, Pi and Codex processes with synthetic harnesses. |
+| MA04 | PASS | `debb22f952` | L4: both synthetic runs are concurrently active; no timing or installed-provider claim. |
+| MA05 | PASS | `debb22f952` | L3/L4: v8 and Chromium show independent pairing, retention and revocation. Selecting a control target grants nothing. |
+| MA06 | PASS | `debb22f952` | L3: v8 refuses cross-attachment credentials and wrong explicit grants; this does not isolate same-origin scripts. |
+| MA07 | PASS | `debb22f952` | L4: Everyday Pi releases with authority and no extra terminal step; Strict Codex separately requires the terminal phrase. |
+| MA08 | PASS | `debb22f952` | L4: reading Pi and controlling Codex stay separate across click, keyboard and recorded playback. |
+| MA09 | PARTIAL | `debb22f952` (L5: `d3eeb14231`) | L4: distinct prompts reach the intended synthetic harnesses. The runtime L5 retest clears the three successor-input canaries; the native admission window still limits a universal clean-input claim. |
+| MA10 | PARTIAL | `debb22f952` (L5: `d3eeb14231`) | L3/L4: pinned Pi steering and follow-up remain offered, stale Pi run pins are refused and Codex Queue stays unsupported. L5 on the runtime revision confirms the three canaries absent and ordinary steer delivered; atomic Pi run targeting is not established. |
+| MA11 | PASS | `debb22f952` | L4 for held-prompt routing: stale held Pi epoch refuses, Release is gated by explicit Pi control, Discard sends zero writes, and pointer Release sends exactly one Pi prompt while Codex's approval stays pending. The runtime checks the fresh Pi run boundary; this does not remove MA-F01's native admission window. |
+| MA12 | PASS | `debb22f952` | L4: the named Codex approval remains terminal-only and has zero browser decision buttons. The count and full accessible lifecycle remain available. |
+| MA13 | PASS | `debb22f952` | L3/L4: v7 and Chromium confirm interruption on the selected Codex turn, with one dispatch from duplicate UI clicks. The Pi fence does not gate Stop. |
+| MA14 | PASS | `debb22f952` | L3/L4: Pi continues and receives the synthetic steer after exact Codex Stop, with activity observed on Pi. |
+| MA15 | PASS | `debb22f952` | L3: the Codex broker's concurrent Stop case does not report a normal completion as interruption. |
+| MA16 | PARTIAL | `debb22f952` | L3/L4: v8 and Chromium show a lost forwarded reply as unknown with no automatic mutation replay. The Pi fence refuses a fresh run after an unresolved registered write; native completion outside the last verified clear/read is not an absence-of-delivery guarantee. |
+| MA17 | PARTIAL | `debb22f952` (L5: `d3eeb14231`) | L3/L4: replaced registrations and stale observed epochs refuse independently. The new Pi fence bounds contamination before a successor prompt and passes the runtime L5 witness, but neither direct extension writes nor a registered write completing after the final check is atomically fenced. |
+| MA18 | PASS | `debb22f952` | L3/L4: v8 verifies budget and expiry independently, and Chromium revokes Pi while leaving Codex's authority intact. |
+| MA19 | PASS | `debb22f952` | L3/L4: v7 kills Pi without losing Codex; Chromium kills Codex without losing Pi. |
+| MA20 | PASS | `debb22f952` | L3: v7 rejects takeover of the crashed supervisor's stale socket; v8 replacement refuses its retired credentials and target. |
+| MA21 | PASS | `debb22f952` | L4: the browser reload retains only the pairing permitted by that attachment; the local draft and control target reset. |
+| MA22 | PASS | `debb22f952` | L3/L4: v8 verifies bounded IPC, route and credential checks. Chromium stays on the listener's origin. |
+| MA23 | PASS | `debb22f952` | L3/L4 within the tested surfaces: v7 canary scans, candidate capture checks, and clean-package secret checks passed. Queue cleanup records counts, not text. No exhaustive log or extension audit. |
+| MA24 | PARTIAL | `debb22f952` | L3/L4: v7 and Chromium read distinct canonical streams after sibling failure. Separate-root attachments remain live-only here, and a sound event stream or clear-count record does not prove uncompromised native input or per-message consumption. |
+| MA25 | PASS | `debb22f952` | L4 for the integrated joined matrix: 35 rows, zero horizontal document overflow, visible approval identity and both held controls reachable. Separate, historical single-attachment phone failure was not reproduced; this is not its root-cause finding. |
+| MA26 | PASS | `debb22f952` | L3: v7 confirms the three owned CLI PIDs exit and the stale crash endpoint is refused. Abrupt death can intentionally leave the socket pathname. |
+| MA27 | PASS | `debb22f952` | L4: Coordinator read-only Chromium keeps honest degraded and lost-authority states with zero model wakes. |
+| MA28 | PASS | `debb22f952` | L1: no `research/` diff from pinned main. No historical experiment or C4 criterion rerun or changed. |
+
+Chromium `158.0.8127.107`, Node `22.19.0`, test-owned synthetic harnesses. The recaptured Studio manifest is
+`8b60d0d296c9ac8c8645ca6a926c4e0e4434e746078d10965c33c5954790c89a`. All seven held/native sizes showed
+84.22 CSS px of Codex name and the full 21.25 CSS px of both buttons. At 1366×768 the dock stayed 168.2 CSS px
+and conversation 146.8 CSS px, matching the old layout. The controls had previously exposed just 5.875 CSS px
+and missed hit-testing. The split-control capture intentionally disables Release; a real pointer click is separately
+tested after choosing Pi. Eight held items still scroll within 138 CSS px. The three-registration narrow fixture
+keeps 103.64 CSS px name boxes and scrolls the rail, not the document.
+
+For MA-F03, the fresh joined page makes zero unscoped Sessions requests. Chromium distinguishes no recording
+selected, a complete inventory with none available, a selected unreadable source, and a selected readable source
+with zero sessions. Inventory failure remains a warning and the genuine legacy route works. No recording or
+mutation target is auto-selected, and no authority or CLI workflow changed in Studio.
+
+Three earlier local observations remain **UNDETERMINED**: the A/A launcher refused before checking readiness,
+the A/A dropped connection reported `identity-changed` instead of `network-failure`, and the phone run strip
+measured 259.75 CSS px from the viewport top instead of zero. The last is a vertical measurement, not evidence of
+horizontal overflow. An exact-head passing run does not establish the cause of any of these earlier samples.

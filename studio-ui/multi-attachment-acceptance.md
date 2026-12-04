@@ -131,3 +131,33 @@ Three earlier local observations remain **UNDETERMINED**: the A/A launcher refus
 the A/A dropped connection reported `identity-changed` instead of `network-failure`, and the phone run strip
 measured 259.75 CSS px from the viewport top instead of zero. The last is a vertical measurement, not evidence of
 horizontal overflow. An exact-head passing run does not establish the cause of any of these earlier samples.
+
+## Remediation-002 checkpoint (MA2-F01–MA2-F04)
+
+Restacked Studio source revision: `c7459c0ba2a9a307acc2c7eb119afb548830ff18`, merging Runtime `#208` at
+`f58095694223887acf54eed68399d72764040fb3` with zero divergence and the unchanged 22-file Studio delta. Packaged
+frontend `studio-ui.manifest.json` SHA-256 remains `8b60d0d296c9ac8c8645ca6a926c4e0e4434e746078d10965c33c5954790c89a`.
+
+- **MA2-F01 (`adapters/pi/input-fence.ts`):** Re-checks `#uncertain` after `clearQueue()` and re-checks `#uncertain`,
+  `#completed` and `#inFlight` after `pending()`, clearing `#clearing` synchronously inside `#establish()`'s `finally`
+  block. Verified by 5 new deterministic regression tests in `tests/pi-native-input-fence.test.ts` (15/15 PASS) and
+  re-execution of the audit's independent race reproduction (`BUG_REPRODUCED: false`). Does not eliminate the documented
+  out-of-band Pi-native extension or post-check admission window.
+- **MA2-F02 (`adapters/pi/attachment.ts`, `adapters/pi/workbench.ts`, `adapters/pi/develop-adapter.ts`):** Runs
+  `session.preparePrompt()` before attempt binding, `workbench.prompt-dispatched`, and `#afterRun` provenance watching,
+  re-validating standing session authority (`permitsAuthorizedDispatch`), expiry, runner/session identity, idle epoch
+  and adapter admission after the async fence completes. A `PiNativeInputUnverifiedV0` refusal settles as `refused`
+  (`capability-unavailable`, never `unknown`) with zero native `prompt()` writes, zero `workbench.prompt-dispatched`,
+  unburned attempt authorization, zero successor-run provenance contamination, and an actionable `offers.prompt`
+  reason when `nativeInputBlocked` is true. Verified by 4 new broker tests in `tests/endo-workbench-broker.test.ts`
+  (30/30 PASS).
+- **MA2-F03 (`tests/pi-native-input-fence-live.test.ts`):** Preserves strict `exact-guarded-stop` assertions on CI's
+  pinned Pi `1.7.0` and uses `ordinary-session-stop` on other installed Pi versions (`1.8.0`), explicitly asserting
+  `exactWorkbenchInterrupt === false` and `interruptTarget() === null` so Pi `1.8.0` exact Stop stays fail-closed
+  without conformance. Verified locally on installed Pi `1.8.0` (4/4 PASS, 0 skips) against the loopback synthetic
+  endpoint; Pi `1.7.0` exact-Stop coverage stays enforced by hosted CI.
+- **MA2-F04 (Studio restack & metadata):** On Node `v22.19.0`, `npm run build`, `typecheck`, `lint`, `test:inventory`
+  (366 files), 12 focused runtime/broker/authority suites (246/246 PASS), 3 integrated Chromium Studio suites
+  (`develop-multi-attachment-studio-browser.test.ts` 6/6, `coordinator-studio-f1-browser.test.ts` 1/1,
+  `endo-studio-ui-source.test.ts` 14/14 — 21/21 PASS), and `npm run test:package` all passed. No real provider
+  inference was executed; E4 C4 remains FAILED and Gate D remains closed.

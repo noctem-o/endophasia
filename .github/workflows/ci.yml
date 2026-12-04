@@ -298,6 +298,14 @@ jobs:
           export ENDO_PI_EXECUTABLE="$ENDO_ACCEPT_PI_GUARD"
           npx --no-install vitest run tests/pi-real-runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/pi-stop.json"
           jq -e '.success and .numPassedTests == 3 and .numFailedTests == 0 and .numPendingTests == 0' "$RUNNER_TEMP/pi-stop.json"
+      # An instruction accepted for one run must never be handed to an unrelated later one. The markers are read from the request Pi
+      # actually sent to the synthetic endpoint, and the control scene fails if the fence withdrew steer or queue. Zero skips required:
+      # the suite is exempt from the default process shards only because it needs this installed Pi.
+      - name: Verify the native input fence on installed Pi 1.7.0
+        run: |
+          export ENDO_PI_EXECUTABLE="$ENDO_ACCEPT_PI_GUARD"
+          npx --no-install vitest run tests/pi-native-input-fence-live.test.ts --reporter=json --outputFile="$RUNNER_TEMP/pi-fence.json"
+          jq -e '.success and .numPassedTests == 4 and .numFailedTests == 0 and .numPendingTests == 0 and .numTodoTests == 0' "$RUNNER_TEMP/pi-fence.json"
       - name: Verify one-click Studio Stop on installed Pi in Chromium
         env:
           ENDO_REQUIRE_BROWSER: "1"

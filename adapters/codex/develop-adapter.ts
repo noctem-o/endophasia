@@ -1023,6 +1023,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		const threadId = this.#threadId;
 		if (request.kind === "stop") return this.#interrupt(this.#client, threadId, request.targetTurnId!, authority);
 
+		let dispatchedPromptEpoch: number | undefined;
 		try {
 			switch (request.kind) {
 				case "prompt": {
@@ -1042,6 +1043,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					);
 					this.#promptInFlight = true;
 					this.#promptEpoch += 1;
+					dispatchedPromptEpoch = this.#promptEpoch;
 					try {
 						const res = await this.#client.turnStart({
 							threadId,
@@ -1054,6 +1056,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 								"prompt",
 								dispatchedInstance,
 								"Codex connection instance changed or disconnected before turn/start reply settled.",
+								dispatchedPromptEpoch,
 							);
 						}
 						const turn = res.turn as Record<string, unknown>;
@@ -1063,6 +1066,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 								"prompt",
 								dispatchedInstance,
 								"Codex turn/start returned an invalid turn.id.",
+								dispatchedPromptEpoch,
 							);
 						}
 						// Guard against same-chunk turn/start + turn/completed race: never resurrect a finished turn!
@@ -1079,7 +1083,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							consequenceObserved: false,
 						};
 					} finally {
-						this.#promptInFlight = false;
+						if (this.#instanceId === dispatchedInstance) this.#promptInFlight = false;
 					}
 				}
 				case "steer": {
@@ -1151,6 +1155,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				request.kind,
 				dispatchedInstance,
 				error instanceof Error ? error.message : "Codex transport failed mid-dispatch.",
+				dispatchedPromptEpoch,
 			);
 		}
 	}
@@ -2386,8 +2391,17 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		operation: EndoDevelopOperationRequestV0["kind"],
 		instanceId: string,
 		reason: string,
+		promptEpoch?: number,
 	): EndoDevelopDispatchOutcomeV0 {
-		if (operation === "prompt" && this.#instanceId === instanceId) this.#promptUncertain = true;
+		// Only mark the prompt uncertain if no newer lifecycle notification (turn/started, turn/completed, or instance
+		// rotation) has already advanced `#promptEpoch` and resolved the prompt's lifecycle state.
+		if (
+			operation === "prompt" &&
+			this.#instanceId === instanceId &&
+			(promptEpoch === undefined || this.#promptEpoch === promptEpoch)
+		) {
+			this.#promptUncertain = true;
+		}
 		this.#emitObservation(
 			{
 				kind: "evidence-gap",

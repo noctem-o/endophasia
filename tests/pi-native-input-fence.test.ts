@@ -303,4 +303,71 @@ describe("the native input fence", () => {
 		expect(subject.owed).toBe(true);
 		expect(subject.blocked).toBeInstanceOf(PiNativeInputUnverifiedV0);
 	});
+
+	it("ignores stale send rejections and completions from a previous process generation after reset()", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		let rejectOld!: (error: Error) => void;
+		let resolveOld!: (value: string) => void;
+		const oldFailed = subject.send(
+			"steering.steer",
+			() =>
+				new Promise<string>((_resolve, reject) => {
+					rejectOld = reject;
+				}),
+			() => false,
+		);
+		const oldSucceeded = subject.send(
+			"steering.follow-up",
+			() =>
+				new Promise<string>((resolve) => {
+					resolveOld = resolve;
+				}),
+			() => false,
+		);
+		// Pi reconnects to a fresh process with empty queues before the dead connection's stdout finishes draining.
+		subject.reset();
+		rejectOld(new Error("previous process stdout drained after exit"));
+		resolveOld("accepted:stale");
+		await expect(oldFailed).rejects.toThrow(/previous process stdout drained/);
+		await expect(oldSucceeded).resolves.toBe("accepted:stale");
+
+		// The new process's fence must remain completely unpoisoned and require zero queue RPCs.
+		expect(subject.owed).toBe(false);
+		expect(subject.blocked).toBeNull();
+		await expect(subject.beforeRun()).resolves.toBeUndefined();
+		expect(queue.cleared).toEqual([]);
+		expect(queue.pendingReads).toBe(0);
+		expect(records).toEqual([]);
+	});
+
+	it("ignores stale beforeRun() clear/pending failures from a previous process generation after reset()", async () => {
+		const queue = new Queue();
+		const { subject, records } = fence(queue);
+		await accepted(subject);
+		let enteredClear!: () => void;
+		const clearEntered = new Promise<void>((resolve) => {
+			enteredClear = resolve;
+		});
+		let failOldClear!: (error: Error) => void;
+		queue.duringClear = () => {
+			enteredClear();
+			return new Promise<void>((_resolve, reject) => {
+				failOldClear = reject;
+			});
+		};
+		const oldRun = subject.beforeRun();
+		await clearEntered;
+		// Pi reconnects while the previous process's clear_queue is still pending.
+		subject.reset();
+		queue.duringClear = null;
+		failOldClear(new Error("old clear_queue failed after exit"));
+		await expect(oldRun).rejects.toBeInstanceOf(PiNativeInputUnverifiedV0);
+
+		// The new process must stay unblocked and unaffected by the old clear failure.
+		expect(subject.owed).toBe(false);
+		expect(subject.blocked).toBeNull();
+		expect(records).toEqual([]);
+		await expect(subject.beforeRun()).resolves.toBeUndefined();
+	});
 });

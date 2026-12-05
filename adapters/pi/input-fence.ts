@@ -66,6 +66,8 @@ export class PiNativeInputFenceV0 {
 	#uncertain: string | null = null;
 	#clearing: Promise<void> | null = null;
 	#blocked: PiNativeInputUnverifiedV0 | null = null;
+	/** Monotonic owned-process generation: invalidated by `reset()` so draining completions from a dead process cannot poison the new one. */
+	#generation = 0;
 
 	constructor(source: PiNativeInputV0, record: (event: PiNativeInputRecordV0) => void) {
 		this.#source = source;
@@ -85,6 +87,7 @@ export class PiNativeInputFenceV0 {
 	 * write, a stale target): every other rejection leaves the message's fate unknown.
 	 */
 	async send<T>(path: string, write: () => Promise<T>, nothingQueued: (error: unknown) => boolean): Promise<T> {
+		const generation = this.#generation;
 		let release!: () => void;
 		const done = new Promise<void>((resolve) => {
 			release = resolve;
@@ -93,18 +96,20 @@ export class PiNativeInputFenceV0 {
 		try {
 			const value = await write();
 			// Pi replied: the handler ran to its answer, and an accepted steer or queue may now be in the native queue.
-			this.#owed = true;
-			this.#completed += 1;
+			if (this.#generation === generation) {
+				this.#owed = true;
+				this.#completed += 1;
+			}
 			return value;
 		} catch (error) {
-			if (!nothingQueued(error)) {
+			if (this.#generation === generation && !nothingQueued(error)) {
 				this.#owed = true;
 				this.#uncertain = `${path}: Pi did not answer the write, so nothing establishes whether the message entered its queue`;
 			}
 			throw error;
 		} finally {
 			release();
-			this.#inFlight.delete(done);
+			if (this.#generation === generation) this.#inFlight.delete(done);
 		}
 	}
 
@@ -116,23 +121,29 @@ export class PiNativeInputFenceV0 {
 	beforeRun(): Promise<void> {
 		if (this.#blocked !== null) return Promise.reject(this.#blocked);
 		if (!this.#owed && this.#inFlight.size === 0 && this.#uncertain === null) return Promise.resolve();
-		this.#clearing ??= this.#establish();
+		const generation = this.#generation;
+		this.#clearing ??= this.#establish(generation);
 		return this.#clearing;
 	}
 
 	/** A new owned process has its own empty queues: nothing the previous one held carries over. */
 	reset(): void {
+		this.#generation += 1;
 		this.#owed = false;
 		this.#completed = 0;
 		this.#uncertain = null;
+		this.#clearing = null;
 		this.#blocked = null;
 		this.#inFlight.clear();
 	}
 
-	async #establish(): Promise<void> {
+	async #establish(generation: number): Promise<void> {
+		const stale = () =>
+			new PiNativeInputUnverifiedV0("Pi process reset while verifying the previous process's queue");
 		try {
 			for (let round = 1; round <= PI_NATIVE_INPUT_ROUNDS_V0; round++) {
 				await this.#awaitSends();
+				if (this.#generation !== generation) throw stale();
 				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
 				if (this.#inFlight.size > 0)
 					return this.#refuse("a steer or queue was written to Pi and its reply had not come back");
@@ -142,8 +153,10 @@ export class PiNativeInputFenceV0 {
 				try {
 					cleared = await this.#source.clearQueue();
 				} catch (error) {
+					if (this.#generation !== generation) throw stale();
 					return this.#refuse(`Pi did not answer clear_queue (${message(error)})`);
 				}
+				if (this.#generation !== generation) throw stale();
 				// An uncertain write leaves the queue's state unknown: refuse immediately rather than guess.
 				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
 				// A write answered after the clear was sent may have queued its message behind it: clear again, bounded.
@@ -152,8 +165,10 @@ export class PiNativeInputFenceV0 {
 				try {
 					pending = await this.#source.pending();
 				} catch (error) {
+					if (this.#generation !== generation) throw stale();
 					return this.#refuse(`Pi did not answer get_state after clear_queue (${message(error)})`);
 				}
+				if (this.#generation !== generation) throw stale();
 				// Re-check after awaiting get_state: a write that ran, remained in flight, or failed uncertainly during pending()
 				// may have queued input behind the zero observation.
 				if (this.#uncertain !== null) return this.#refuse(this.#uncertain);
@@ -168,7 +183,7 @@ export class PiNativeInputFenceV0 {
 			}
 			return this.#refuse(`Pi still reported pending messages after ${PI_NATIVE_INPUT_ROUNDS_V0} bounded clears`);
 		} finally {
-			this.#clearing = null;
+			if (this.#generation === generation) this.#clearing = null;
 		}
 	}
 

@@ -328,6 +328,27 @@ function handleMessage(msg) {
 		const turnId = `019a0000-0000-7000-8000-${String(turnSeq).padStart(12, "0")}`;
 		activeTurnId = turnId;
 		const turn = { id: turnId, rootTurnId: turnId, items: [], itemsView: "complete", status: "inProgress", error: null };
+		if (scenarios.has("turn-start-invalid-after-complete") && turnSeq === 1) {
+			activeTurnId = null;
+			send({ method: "turn/started", params: { threadId, turn } });
+			send({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } });
+			setTimeout(() => {
+				send({ id, result: { turn: { ...turn, id: "" } } });
+			}, 25);
+			return;
+		}
+		if (scenarios.has("turn-start-timeout-after-complete") && turnSeq === 1) {
+			activeTurnId = null;
+			send({ method: "turn/started", params: { threadId, turn } });
+			send({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } });
+			// Intentionally drop the turn/start reply so the client times out after lifecycle already completed.
+			return;
+		}
+		if (scenarios.has("turn-start-invalid-without-lifecycle") && turnSeq === 1) {
+			activeTurnId = null;
+			send({ id, result: { turn: { ...turn, id: "" } } });
+			return;
+		}
 		if (scenarios.has("same-chunk-turn-failed")) {
 			activeTurnId = null;
 			process.stdout.write(

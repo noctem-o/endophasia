@@ -24,7 +24,7 @@ import { endoStudioHelpV0 } from "./help.ts";
 import { takeEndoRootV0 } from "./root-args.ts";
 
 export const ENDO_STUDIO_USAGE_V0 =
-	"usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir] [--protected-runs dir]";
+	"usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir] [--protected-runs dir] [--join directory]";
 
 export interface EndoStudioArgsV0 {
 	readonly root: string;
@@ -39,6 +39,7 @@ export interface EndoStudioArgsV0 {
 	readonly representations: string | null;
 	/** Optional directory of completed protected experiments named with `--protected-runs`, or null (explicit opt-in only). */
 	readonly protectedRuns: string | null;
+	readonly joinDirectory?: string;
 }
 
 /** A port as written without leading zeros, 0 to 65535: the range the server accepts, enforced before a key is created. */
@@ -60,7 +61,7 @@ export function parseEndoStudioArgsV0(
 	const taken = takeEndoRootV0(
 		argv,
 		0,
-		new Set(["--port", "--key-file", "--omp-sessions", "--representations", "--protected-runs"]),
+		new Set(["--port", "--key-file", "--omp-sessions", "--representations", "--protected-runs", "--join"]),
 		env,
 	);
 	let port: number | undefined;
@@ -68,6 +69,7 @@ export function parseEndoStudioArgsV0(
 	let ompSessions: string | undefined;
 	let representations: string | undefined;
 	let protectedRuns: string | undefined;
+	let joinDirectory: string | undefined;
 	const value = (rest: readonly string[], index: number, flag: string): string => {
 		const given = rest[index + 1];
 		if (given === undefined || given.startsWith("--")) throw new TypeError(`the flag ${flag} needs a value`);
@@ -102,9 +104,16 @@ export function parseEndoStudioArgsV0(
 			protectedRuns = value(taken.rest, index, "--protected-runs");
 			if (protectedRuns.length === 0) throw new TypeError("the protected runs directory is empty");
 			index += 1;
+		} else if (arg === "--join") {
+			if (joinDirectory !== undefined) throw new TypeError("--join was given more than once");
+			joinDirectory = value(taken.rest, index, "--join");
+			if (joinDirectory.length === 0) throw new TypeError("--join needs a new directory");
+			index += 1;
 		} else if (arg.startsWith("-")) throw new TypeError(`unknown option: ${arg}`);
 		else throw new TypeError(`unexpected argument: ${arg} (a store is named first, or with --root)`);
 	}
+	if (joinDirectory !== undefined && keyFile !== undefined)
+		throw new TypeError("--join uses the default Studio digest key, shared by the joining terminals");
 	return {
 		root: taken.root,
 		defaultNote: taken.defaultNote,
@@ -113,6 +122,7 @@ export function parseEndoStudioArgsV0(
 		ompSessions: ompSessions ?? null,
 		representations: representations ?? null,
 		protectedRuns: protectedRuns ?? null,
+		...(joinDirectory === undefined ? {} : { joinDirectory }),
 	};
 }
 
@@ -208,7 +218,12 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 		}
 		protectedRuns = { root, open: (key) => new ProtectedExperimentObserverV0({ root, key }) };
 	}
-	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>>;
+	const joining =
+		args.joinDirectory === undefined
+			? undefined
+			: (await import("./studio-join.ts")).createEndoStudioJoinV0(args.joinDirectory, args.root);
+	let launched: Awaited<ReturnType<typeof launchEndoCockpitV0>> | undefined;
+	let relay: Awaited<ReturnType<NonNullable<typeof joining>["start"]>> | undefined;
 	try {
 		launched = await launchEndoCockpitV0({
 			root: args.root,
@@ -218,17 +233,28 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 			...(representations === undefined ? {} : { representations }),
 			...(protectedRuns === undefined ? {} : { protectedRuns }),
 			uiDirectory,
+			...(joining === undefined ? {} : { liveAttachments: joining.registry, start: "develop" as const }),
 			onKey: (key) => {
 				if (key.created) process.stderr.write(`studio: created Studio's own digest key ${key.path}\n`);
 			},
 			onError: () => process.stderr.write("studio: an internal error occurred (the request was refused)\n"),
 		});
+		relay = await joining?.start(launched.key.path);
 	} catch (error) {
+		await launched?.server.close();
 		throw new Error(startupFailure(error, args.port));
 	}
 	const { server } = launched;
 	// Stop handling is attached before the address is shown, so the address is never visible while Ctrl-C cannot stop Studio cleanly.
-	const stopped = serveUntilSignalV0(server);
+	const stopped = serveUntilSignalV0(
+		relay === undefined
+			? server
+			: {
+					close: async () => {
+						await Promise.all([server.close(), relay.close()]);
+					},
+				},
+	);
 	// The notes come first and the address last: it is the line to find and copy, and a reader that has seen it has seen the notes.
 	process.stderr.write(
 		"studio: the address below is private to this launch; anyone who can read it can read what this store records. Ctrl-C stops Studio\n",
@@ -241,7 +267,10 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 		process.stderr.write(
 			"studio: inspecting completed protected experiments in the directory you named: read-only, independently verified on each read. It cannot run, rerun, or modify experiments\n",
 		);
-	process.stdout.write(`Endophasia Studio (read-only, loopback only): ${server.baseUrl}/\n`);
+	if (relay !== undefined)
+		process.stderr.write("studio: terminals may explicitly join this window using the same --join directory\n");
+	const modeWord = relay === undefined ? "read-only" : "joined attachments";
+	process.stdout.write(`Endophasia Studio (${modeWord}, loopback only): ${server.baseUrl}/\n`);
 	await stopped;
 	process.stderr.write("studio: stopped\n");
 	// The signal listeners stay attached until the end, but Node removes them while it tears the process down after the event loop has

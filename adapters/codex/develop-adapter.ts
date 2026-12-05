@@ -380,6 +380,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#sessionTreeId: string | null = null;
 	#activeTurn: { turnId: string; state: EndoAdapterTurnStateV0 } | null = null;
 	#promptInFlight = false;
+	#promptEpoch = 0;
+	#promptUncertain = false;
 	readonly #completedTurns = new Map<string, EndoAdapterTurnStateV0>();
 	#connected = false;
 	#disconnectedReason: string | null = "Codex adapter has not opened a live App Server connection yet.";
@@ -461,6 +463,14 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	get activeTurnId(): string | null {
 		return this.#activeTurn?.turnId ?? null;
+	}
+
+	get promptIdleEpoch(): number | null {
+		return this.#activeTurn === null && !this.#promptInFlight && !this.#promptUncertain ? this.runEpoch : null;
+	}
+
+	get runEpoch(): number | null {
+		return this.#connected ? this.#promptEpoch : null;
 	}
 
 	get initializeResult(): CodexInitializeResultV0 | null {
@@ -750,6 +760,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#instanceId = newInstanceId;
 		this.#activeTurn = null;
 		this.#promptInFlight = false;
+		this.#promptUncertain = false;
+		this.#promptEpoch += 1;
 		this.#guard.rotateInstance(newInstanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
 		return newInstanceId;
 	}
@@ -971,7 +983,20 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		request: EndoDevelopOperationRequestV0,
 		authority: EndoDevelopAuthorityProofV0 | null,
 		options?: EndoDevelopAdmissionOptionsV0,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
+		if (
+			expectedEpoch !== undefined &&
+			((request.kind === "prompt" && this.promptIdleEpoch !== expectedEpoch) ||
+				(request.kind === "steer" && this.runEpoch !== expectedEpoch))
+		)
+			return {
+				status: "refused",
+				operation: request.kind,
+				stage: "admission",
+				code: "target-turn-mismatch",
+				reason: "The observed turn generation changed before dispatch.",
+			};
 		const admission = this.admitOperation(request, authority, options);
 		if (!admission.admitted) {
 			return {
@@ -998,6 +1023,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		const threadId = this.#threadId;
 		if (request.kind === "stop") return this.#interrupt(this.#client, threadId, request.targetTurnId!, authority);
 
+		let dispatchedPromptEpoch: number | undefined;
 		try {
 			switch (request.kind) {
 				case "prompt": {
@@ -1016,6 +1042,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						"authority-decision",
 					);
 					this.#promptInFlight = true;
+					this.#promptEpoch += 1;
+					dispatchedPromptEpoch = this.#promptEpoch;
 					try {
 						const res = await this.#client.turnStart({
 							threadId,
@@ -1028,6 +1056,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 								"prompt",
 								dispatchedInstance,
 								"Codex connection instance changed or disconnected before turn/start reply settled.",
+								dispatchedPromptEpoch,
 							);
 						}
 						const turn = res.turn as Record<string, unknown>;
@@ -1037,6 +1066,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 								"prompt",
 								dispatchedInstance,
 								"Codex turn/start returned an invalid turn.id.",
+								dispatchedPromptEpoch,
 							);
 						}
 						// Guard against same-chunk turn/start + turn/completed race: never resurrect a finished turn!
@@ -1053,7 +1083,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							consequenceObserved: false,
 						};
 					} finally {
-						this.#promptInFlight = false;
+						if (this.#instanceId === dispatchedInstance) this.#promptInFlight = false;
 					}
 				}
 				case "steer": {
@@ -1125,6 +1155,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				request.kind,
 				dispatchedInstance,
 				error instanceof Error ? error.message : "Codex transport failed mid-dispatch.",
+				dispatchedPromptEpoch,
 			);
 		}
 	}
@@ -1599,6 +1630,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				const turn = isRecord(params.turn) ? params.turn : null;
 				const turnId = turn !== null ? sanitizeOptional(turn.id, 256) : null;
 				if (turnId === null) break;
+				this.#promptEpoch += 1;
+				this.#promptUncertain = false;
 				this.#activeTurn = { turnId, state: "in-progress" };
 				this.#recordCanonical(
 					"codex.turn-started",
@@ -1622,6 +1655,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			case "turn/completed": {
 				const turn = isRecord(params.turn) ? params.turn : null;
 				const turnId = (turn !== null ? sanitizeOptional(turn.id, 256) : null) ?? this.#activeTurn?.turnId ?? null;
+				this.#promptEpoch += 1;
+				this.#promptUncertain = false;
 				const status = (turn !== null ? sanitizeOptional(turn.status, 64) : null) ?? "unclassified";
 				const turnError = turn !== null && isRecord(turn.error) ? turn.error : null;
 				const codexErrorInfo = turnError !== null ? sanitizeOptional(turnError.codexErrorInfo, 128) : null;
@@ -2356,7 +2391,17 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		operation: EndoDevelopOperationRequestV0["kind"],
 		instanceId: string,
 		reason: string,
+		promptEpoch?: number,
 	): EndoDevelopDispatchOutcomeV0 {
+		// Only mark the prompt uncertain if no newer lifecycle notification (turn/started, turn/completed, or instance
+		// rotation) has already advanced `#promptEpoch` and resolved the prompt's lifecycle state.
+		if (
+			operation === "prompt" &&
+			this.#instanceId === instanceId &&
+			(promptEpoch === undefined || this.#promptEpoch === promptEpoch)
+		) {
+			this.#promptUncertain = true;
+		}
 		this.#emitObservation(
 			{
 				kind: "evidence-gap",

@@ -73,13 +73,17 @@ import {
 	ENDO_WORKBENCH_SCHEMA_V0,
 	type EndoWorkbenchAuthorizedByV0,
 	type EndoWorkbenchKindV0,
-	type EndoWorkbenchRefusalReasonV0,
 	endoWorkbenchTerminalCommandInV0,
 } from "../../protocol/workbench.ts";
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
+	type EndoScopedWorkbenchPromptRefusalV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0 } from "../../runtime/contracts/canonical-json.ts";
@@ -116,6 +120,7 @@ import {
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import { PiControlTargetChangedErrorV0, type PiControlTargetV0 } from "./attachment.ts";
 import { PiDevelopAdapterV0 } from "./develop-adapter.ts";
+import { PiNativeInputUnverifiedV0 } from "./input-fence.ts";
 import { LIVE_TRANSCRIPT_SCHEMA_V3, LiveTranscriptV0 } from "./live-transcript.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
 import { PiRpcRefusalV0 } from "./rpc.ts";
@@ -146,6 +151,10 @@ export interface WorkbenchSessionV0 {
 	readonly live: boolean;
 	/** A run is open, by the live lifecycle. */
 	readonly runActive: boolean;
+	readonly promptIdleEpoch?: string | null;
+	readonly runEpoch?: string | null;
+	readonly nativeInputBlocked?: boolean;
+	preparePrompt?(target?: PiControlTargetV0): Promise<void>;
 	prompt(message: string, target?: PiControlTargetV0): Promise<string>;
 	recordWorkbench(
 		kind: EndoWorkbenchKindV0,
@@ -298,7 +307,7 @@ export interface WorkbenchCommandViewV0 {
 	/** HOW it was authorised: `terminal` (the operator typed for this request), `session-authority` (nobody did), or the historical spelling. */
 	authorizedBy: EndoWorkbenchAuthorizedByV0;
 	/** Why it was refused, when it was. */
-	reason: EndoWorkbenchRefusalReasonV0 | null;
+	reason: EndoScopedWorkbenchPromptRefusalV0 | null;
 	/** The runtime's disposition, when it accepted. Acceptance is not completion. */
 	disposition: string | null;
 	bytes: number;
@@ -332,6 +341,7 @@ interface Proposal {
 	runner: EndoRunnerAuthorityV0;
 	/** The page grant it was requested under, or null when the operator requested it on the attached terminal itself. */
 	grant: string | null;
+	idleEpoch: string | null;
 	/** The work attempt whose brief this is, as checked when it was requested; null for a typed prompt. */
 	attempt: DevelopAttemptCandidateV0 | null;
 	/** Why the attempt could not be bound at the moment of sending, when it could not. For the terminal's own account. */
@@ -595,6 +605,19 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		return this.#authority.revoke("revoked-on-terminal");
 	}
 
+	revokeStudioJoin(): void {
+		this.revokeSessionControl();
+		this.#pairing.clear();
+		this.#retention = null;
+		this.#codeTarget = null;
+		this.#pairedTarget = null;
+		this.#interventionReceipts.clear();
+		this.#interrupts.clear();
+		if (this.#command?.grant != null) this.#command.abort.abort();
+		this.#interventions?.beginClose();
+		this.transcript.clear();
+	}
+
 	get #exactInterrupt(): boolean {
 		return this.#o.interventions?.exactWorkbenchInterrupt === true;
 	}
@@ -640,6 +663,25 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		return createHash("sha256")
 			.update(JSON.stringify([this.launchId, this.#o.attachment, this.#o.session.piSessionId, this.#runner()]))
 			.digest("hex");
+	}
+
+	#promptTarget(epoch: string | null): string | null {
+		return epoch === null
+			? null
+			: sha256(JSON.stringify([ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, this.#target(), epoch]));
+	}
+
+	#runTarget(): EndoWorkbenchRunTargetV0 {
+		const target = this.#target();
+		const run = this.#o.session.runStartId;
+		const epoch = this.#o.session.runEpoch ?? null;
+		const schemaVersion = ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0;
+		return {
+			schemaVersion,
+			target,
+			runId: run === null || epoch === null ? null : sha256(JSON.stringify([schemaVersion, target, run])),
+			idleGeneration: run === null || epoch === null ? null : sha256(JSON.stringify([schemaVersion, target, epoch])),
+		};
 	}
 
 	/**
@@ -726,6 +768,12 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#disposed || this.#ended || !session.live || session.piSessionId === null || this.#runner() === null)
 			return { offered: false, reason: "The session has no admitted connection now." };
 		if (this.#closing) return { offered: false, reason: "The session is closing." };
+		if (session.nativeInputBlocked === true)
+			return {
+				offered: false,
+				reason:
+					"Earlier Pi steering or queued input could not be verified empty. Reconnect or restart Pi before starting a new run.",
+			};
 		if (this.#interventions?.awaitingApproval())
 			return {
 				offered: false,
@@ -895,8 +943,18 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				? reply(200, this.#status(true, request.grant))
 				: refuse(409, "no-session-control");
 		}
+		if (a === "prompt" && b === "target" && more.length === 0 && request.method === "GET" && request.query === "")
+			return reply(200, {
+				schemaVersion: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+				target: this.#target(),
+				idleGeneration: this.#promptTarget(this.#o.session.promptIdleEpoch ?? null),
+			});
 		if (a === "prompt" && b === "propose" && more.length === 0 && request.method === "POST" && request.query === "")
-			return this.#propose(request.grant as string, isRecord(request.body) ? request.body : null);
+			return this.#propose(
+				request.grant as string,
+				isRecord(request.body) ? request.body : null,
+				request.promptTarget,
+			);
 		if (a === "attempt" && b === "propose" && more.length === 0 && request.method === "POST" && request.query === "")
 			return this.#proposeAttempt(request.grant as string, isRecord(request.body) ? request.body : null);
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "")
@@ -923,9 +981,16 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (this.#interventions !== null && a === "intervention" && b !== undefined) {
 			const body = isRecord(request.body) ? request.body : null;
 			if (request.query === "" && more.length === 0) {
+				if (request.method === "GET" && b === "target") return reply(200, this.#runTarget());
 				if (request.method === "POST" && b === "propose") {
 					const grant = request.grant as string;
-					const answer = this.#interventions.propose(grant, body);
+					const runEpoch = request.runTarget === undefined ? undefined : (this.#o.session.runEpoch ?? undefined);
+					if (
+						request.runTarget !== undefined &&
+						(runEpoch === undefined || request.runTarget !== endoWorkbenchRunPinV0(this.#runTarget()))
+					)
+						return refuse(409, "stale-run-target");
+					const answer = this.#interventions.propose(grant, body, undefined, runEpoch);
 					const receipt = isRecord(answer.body) ? answer.body.proposalId : undefined;
 					if (typeof receipt === "string") {
 						this.#interventionReceipts.set(receipt, grant);
@@ -1014,7 +1079,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		});
 	}
 
-	#propose(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	#propose(grant: string, body: Record<string, unknown> | null, expected?: string): { status: number; body: unknown } {
 		const members = body === null ? "" : Object.keys(body).sort().join();
 		if (body === null || (members !== "message" && members !== "message,nonce") || typeof body.message !== "string")
 			return refuse(400, "bad-request");
@@ -1035,8 +1100,10 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		)
 			return refuse(400, "bad-request");
 		const offer = this.#promptOffer();
+		const epoch = expected === undefined ? null : (this.#o.session.promptIdleEpoch ?? null);
+		if (expected !== undefined && this.#promptTarget(epoch) !== expected) return refuse(409, "stale-prompt-target");
 		if (!offer.offered) return refuse(409, "not-offered");
-		const opened = this.#open(grant, message, null, nonce as string | null);
+		const opened = this.#open(grant, message, null, nonce as string | null, epoch);
 		return opened === null ? refuse(503, "not-recording") : reply(202, opened.view);
 	}
 
@@ -1104,6 +1171,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		message: string,
 		attempt: DevelopAttemptCandidateV0 | null,
 		nonce: string | null = null,
+		idleEpoch: string | null = null,
 	): Proposal | null {
 		const session = this.#o.session;
 		const runner = this.#runner();
@@ -1164,6 +1232,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			attachment: this.#o.attachment,
 			runner,
 			grant,
+			idleEpoch,
 			attempt,
 			attemptRefusal: null,
 			attemptBound: false,
@@ -1211,13 +1280,17 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	/** Ask the operator, then gate and send. The only place a prompt leaves the broker. */
 	async #run(p: Proposal): Promise<void> {
 		const session = this.#o.session;
-		const settle = (reason: EndoWorkbenchRefusalReasonV0, derived: string): void => {
+		const settle = (reason: EndoScopedWorkbenchPromptRefusalV0, derived: string): void => {
 			p.message = null;
 			p.view = { ...p.view, state: "refused", reason };
 			try {
 				session.recordWorkbench(
 					"workbench.prompt-refused",
-					{ schemaVersion: ENDO_WORKBENCH_SCHEMA_V0, proposalId: p.view.proposalId, reason },
+					{
+						schemaVersion: ENDO_WORKBENCH_SCHEMA_V0,
+						proposalId: p.view.proposalId,
+						reason: reason === "stale-prompt-target" ? "runtime-refused" : reason,
+					},
 					[derived],
 				);
 			} catch {
@@ -1311,13 +1384,20 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		// The gate is checked again at the moment of sending: what was true when it was proposed may not be.
 		const approvedAtMs = this.#now();
 		if (approvedAtMs >= p.view.expiresAtMs) return settle("authorization-expired", authorized.id);
-		const gate = (): "session-ended" | "runner-changed" | "not-authorized" | "run-active" | null => {
+		const gate = ():
+			| "session-ended"
+			| "runner-changed"
+			| "not-authorized"
+			| "run-active"
+			| "stale-prompt-target"
+			| null => {
 			// Withdrawn (by the page before approval, or by closing): never sent, whatever else holds.
 			if (p.abort.signal.aborted) return "not-authorized";
 			const lost = runnerRefusal();
 			if (lost !== null) return lost;
 			// A page's request needs its grant still held; a request the operator made on the terminal needs none.
 			if (p.grant !== null && !this.#granted(p.grant)) return "not-authorized";
+			if (p.idleEpoch !== null && p.idleEpoch !== session.promptIdleEpoch) return "stale-prompt-target";
 			if (session.runActive) return "run-active";
 			return null;
 		};
@@ -1389,6 +1469,59 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				);
 			}
 		}
+		// The proposal is authorized and past the initial gate: show `dispatching` immediately (including during any async
+		// input-fence check) while keeping attempt binding, `workbench.prompt-dispatched`, and `#afterRun` strictly after
+		// the fence succeeds.
+		p.view = { ...p.view, state: "dispatching" };
+		const promptTarget: PiControlTargetV0 = {
+			runner: p.runner,
+			runStartId: null,
+			...(p.idleEpoch === null ? {} : { idleEpoch: p.idleEpoch }),
+		};
+		// Establish the native Pi input fence BEFORE binding any attempt, recording `workbench.prompt-dispatched`, or arming
+		// `#afterRun`, so a deterministic fence refusal records refusal (never dispatch or unknown) and burns no attempt.
+		if (session.preparePrompt !== undefined) {
+			try {
+				await session.preparePrompt(promptTarget);
+			} catch (error) {
+				if (error instanceof PiControlTargetChangedErrorV0) {
+					return settle(
+						error.reason === "run-changed"
+							? p.idleEpoch === null
+								? "run-active"
+								: "stale-prompt-target"
+							: error.reason,
+						authorized.id,
+					);
+				}
+				if (error instanceof PiNativeInputUnverifiedV0) return settle("capability-unavailable", authorized.id);
+				return settle(runnerRefusal() ?? "session-ended", authorized.id);
+			}
+			// Re-verify standing session authority, expiry, runner/session identity, idle epoch, and adapter admission after
+			// awaiting the asynchronous input fence: authority or attachment identity may have changed while the fence ran.
+			if (this.#now() >= p.view.expiresAtMs) return settle("authorization-expired", authorized.id);
+			// Observe the standing authority first so any runner/session/protection loss records `session-control-ended` now,
+			// while reporting the most specific refusal reason (`session-ended`/`runner-changed` before generic `not-authorized`).
+			const authorityPermits =
+				covered === null ||
+				(p.grant !== null && this.#authority.permitsAuthorizedDispatch(p.grant, covered.authorityId));
+			const afterFence = gate();
+			if (afterFence !== null) return settle(afterFence, authorized.id);
+			if (!authorityPermits) return settle("not-authorized", authorized.id);
+			const afterFenceAdmitted = adapterPromptCheck();
+			if (!afterFenceAdmitted.admitted) {
+				return settle(
+					afterFenceAdmitted.code === "run-active"
+						? "run-active"
+						: afterFenceAdmitted.code === "authority-expired"
+							? "authorization-expired"
+							: afterFenceAdmitted.code === "not-connected" || afterFenceAdmitted.code === "stale-attachment"
+								? "session-ended"
+								: "not-authorized",
+					authorized.id,
+				);
+			}
+		}
 		// An attempt is bound to this request now: after the approval and the gate, BEFORE the send is recorded. The attempt is checked again
 		// (its task, project and brief may have changed while the operator read it), and its authorisation is written once. From here a send
 		// may follow; the log, which records the send before it is made, says whether one was.
@@ -1431,7 +1564,6 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (before !== null)
 				this.#recordObservation(p.attempt.attemptId, "before-send", "send-approved", authorized.id, p, before);
 		}
-		p.view = { ...p.view, state: "dispatching" };
 		let dispatched: EndoEventV0;
 		try {
 			dispatched = session.recordWorkbench(
@@ -1459,7 +1591,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (this.#afterRun?.binding.proposalId === p.view.proposalId && !this.#afterRun.started) this.#afterRun = null;
 		};
 		try {
-			const disposition = await session.prompt(text, { runner: p.runner, runStartId: null });
+			const disposition = await session.prompt(text, promptTarget);
 			if (!(ENDO_WORKBENCH_DISPOSITIONS_V0 as readonly string[]).includes(disposition)) {
 				// Pi answered, in a form this version does not know: not an acceptance, and not a refusal either.
 				p.view = { ...p.view, state: "unknown" };
@@ -1477,11 +1609,22 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				// recorded acceptance is best effort once the runtime has answered; the view says what Pi replied
 			}
 		} catch (error) {
-			// Only Pi's own explicit refusal is a refusal. A timeout, a lost connection or a protocol fault rejected a request that was
-			// already written: the work may have started, so the outcome is unknown, never "not sent".
+			// Only an explicit pre-dispatch fence/target refusal or Pi's own refusal is a refusal. A timeout, a lost connection or a
+			// protocol fault rejected a request that was already written: the work may have started, so the outcome is unknown, never "not sent".
 			if (error instanceof PiControlTargetChangedErrorV0) {
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
-				settle(error.reason === "run-changed" ? "run-active" : error.reason, dispatched.id);
+				settle(
+					error.reason === "run-changed"
+						? p.idleEpoch === null
+							? "run-active"
+							: "stale-prompt-target"
+						: error.reason,
+					dispatched.id,
+				);
+			} else if (error instanceof PiNativeInputUnverifiedV0) {
+				// The native input fence refused before writing `prompt` to Pi: no run follows this send.
+				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;
+				settle("capability-unavailable", dispatched.id);
 			} else if (error instanceof PiRpcRefusalV0) {
 				// Pi refused it: no run follows this send.
 				if (this.#afterRun?.binding.proposalId === p.view.proposalId) this.#afterRun = null;

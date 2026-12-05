@@ -89,6 +89,7 @@ async function createCheckedFixture(
 		logFile?: string;
 		triggerFile?: string;
 		maxRecordBytes?: number;
+		requestTimeoutMs?: number;
 	} = {},
 ) {
 	const root = makeTempDir("endo-codex-store-");
@@ -127,6 +128,7 @@ async function createCheckedFixture(
 				? {}
 				: { onNativeApprovalRequest: options.onNativeApprovalRequest }),
 			...(options.maxRecordBytes === undefined ? {} : { maxRecordBytes: options.maxRecordBytes }),
+			...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
 		});
 	const stream =
 		options.format === "legacy" ? ({ kind: "legacy" } as const) : ({ kind: "attachment", attachmentId } as const);
@@ -1635,5 +1637,62 @@ describe("DEVELOP-CODEX-LIVE-001: neutral DEVELOP presentation & source boundari
 			/["']command\/exec["']|["']thread\/shellCommand["']|["']fs\/writeFile["']|["']fs\/readFile["']/,
 		);
 		expect(clientSrc).not.toMatch(/shell:\s*true/);
+	});
+
+	it("preserves resolved promptIdleEpoch when turn/started and turn/completed arrive before an invalid or timed-out turn/start reply", async () => {
+		// 1. Invalid turn/start reply arriving after turn/started + turn/completed must not restore #promptUncertain.
+		const fxInvalid = await createCheckedFixture({ scenario: "turn-start-invalid-after-complete" });
+		try {
+			await fxInvalid.adapter.open();
+			const ctrl = new CodexLiveControllerV0({
+				adapter: fxInvalid.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const first = await ctrl.requestPrompt("first turn resolves via notifications");
+			expect(first.status).toBe("unknown");
+			expect(fxInvalid.adapter.activeTurnId).toBeNull();
+			expect(fxInvalid.adapter.promptIdleEpoch).not.toBeNull();
+			// A subsequent prompt still succeeds because the idle epoch was not poisoned.
+			const second = await ctrl.requestPrompt("second turn after resolved lifecycle");
+			expect(second.status).toBe("accepted");
+		} finally {
+			await fxInvalid.adapter.close();
+		}
+
+		// 2. Timed-out turn/start reply after turn/started + turn/completed must not restore #promptUncertain.
+		const fxTimeout = await createCheckedFixture({
+			scenario: "turn-start-timeout-after-complete",
+			requestTimeoutMs: 350,
+		});
+		try {
+			await fxTimeout.adapter.open();
+			const ctrl = new CodexLiveControllerV0({
+				adapter: fxTimeout.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const first = await ctrl.requestPrompt("first turn completes before turn/start timeout");
+			expect(first.status).toBe("unknown");
+			expect(fxTimeout.adapter.activeTurnId).toBeNull();
+			expect(fxTimeout.adapter.promptIdleEpoch).not.toBeNull();
+			const second = await ctrl.requestPrompt("second turn after timeout with completed lifecycle");
+			expect(second.status).toBe("accepted");
+		} finally {
+			await fxTimeout.adapter.close();
+		}
+
+		// 3. Control: invalid turn/start reply with NO lifecycle resolution still keeps promptIdleEpoch null (fail-closed).
+		const fxUnresolved = await createCheckedFixture({ scenario: "turn-start-invalid-without-lifecycle" });
+		try {
+			await fxUnresolved.adapter.open();
+			const ctrl = new CodexLiveControllerV0({
+				adapter: fxUnresolved.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const first = await ctrl.requestPrompt("unresolved uncertain prompt");
+			expect(first.status).toBe("unknown");
+			expect(fxUnresolved.adapter.promptIdleEpoch).toBeNull();
+		} finally {
+			await fxUnresolved.adapter.close();
+		}
 	});
 });

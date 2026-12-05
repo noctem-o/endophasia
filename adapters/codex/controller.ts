@@ -43,7 +43,11 @@ export interface CodexApprovalPromptV0 {
  * `authorityId` it names is what the proof and the record carry. The other two are the operator's own typed confirmation, per request.
  */
 export type CodexOperationAuthorizationV0 =
-	| { readonly approved: true; readonly mechanism: "terminal-phrase" | "terminal-code" }
+	| {
+			readonly approved: true;
+			readonly mechanism: "terminal-phrase" | "terminal-code";
+			readonly permitsDispatch?: () => boolean;
+	  }
 	| {
 			readonly approved: true;
 			readonly mechanism: "session-authority";
@@ -183,8 +187,13 @@ export class CodexLiveControllerV0 {
 	}
 
 	/** Request operator terminal approval and dispatch a prompt (`turn/start`). */
-	requestPrompt(message: string, signal?: AbortSignal, context?: unknown): Promise<EndoDevelopDispatchOutcomeV0> {
-		return this.#requestGoverned({ kind: "prompt", message }, signal, context);
+	requestPrompt(
+		message: string,
+		signal?: AbortSignal,
+		context?: unknown,
+		expectedIdleEpoch?: number,
+	): Promise<EndoDevelopDispatchOutcomeV0> {
+		return this.#requestGoverned({ kind: "prompt", message }, signal, context, expectedIdleEpoch);
 	}
 
 	/** Request operator terminal approval and dispatch a targeted interruption (`turn/interrupt`). */
@@ -198,16 +207,18 @@ export class CodexLiveControllerV0 {
 		targetTurnId: string,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedRunEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		return this.#requestGoverned({ kind: "steer", message, targetTurnId }, signal, context);
+		return this.#requestGoverned({ kind: "steer", message, targetTurnId }, signal, context, expectedRunEpoch);
 	}
 
 	#requestGoverned(
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
-		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context));
+		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context, expectedEpoch));
 		this.#approvalQueue = task.catch(() => {});
 		return task;
 	}
@@ -216,7 +227,19 @@ export class CodexLiveControllerV0 {
 		request: Extract<EndoDevelopOperationRequestV0, { kind: "prompt" | "steer" | "stop" }>,
 		signal?: AbortSignal,
 		context?: unknown,
+		expectedEpoch?: number,
 	): Promise<EndoDevelopDispatchOutcomeV0> {
+		if (
+			expectedEpoch !== undefined &&
+			(request.kind === "prompt" ? this.adapter.promptIdleEpoch : this.adapter.runEpoch) !== expectedEpoch
+		)
+			return {
+				status: "refused",
+				operation: request.kind,
+				stage: "admission",
+				code: "target-turn-mismatch",
+				reason: "The observed turn generation changed before approval.",
+			};
 		const d = this.adapter.describe();
 		const s = this.adapter.snapshot();
 		const sessionKey = endoAdapterSessionKeyV0(d.session);
@@ -344,17 +367,22 @@ export class CodexLiveControllerV0 {
 				authorizedAtMs,
 				expiresAtMs: authorizedAtMs + this.#ttlMs,
 			};
-			if (decision.mechanism === "session-authority" && decision.permitsDispatch?.() === false) {
+			if (decision.permitsDispatch?.() === false) {
 				return {
 					status: "refused",
 					operation: request.kind,
 					stage: "admission",
 					code: "missing-authority",
-					reason: "Session authority ended before dispatch.",
+					reason: "The workbench grant or its authority ended before dispatch.",
 				};
 			}
 			// TOCTOU re-verification happens inside adapter.dispatch() against live descriptor & snapshot.
-			return await this.adapter.dispatch(request, proof, { mode: "production", nowMs: authorizedAtMs });
+			return await this.adapter.dispatch(
+				request,
+				proof,
+				{ mode: "production", nowMs: authorizedAtMs },
+				expectedEpoch,
+			);
 		} finally {
 			signal?.removeEventListener("abort", onExternalAbort);
 		}

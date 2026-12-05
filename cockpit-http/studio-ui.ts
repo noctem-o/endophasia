@@ -177,7 +177,7 @@ const incomplete = (what: string): never => {
  * anything but one of those files by `./<name>`. The rest of the policy (no inline script, no remote request) is the browser's, under
  * the page policy; this check makes a broken or substituted build fail at start instead of in the operator's browser.
  */
-export function loadEndoStudioUiFilesV0(directory: string): Record<string, Uint8Array> {
+export function loadEndoStudioUiFilesV0(directory: string, expectedSourceStamp?: string): Record<string, Uint8Array> {
 	let names: string[];
 	try {
 		names = readdirSync(directory);
@@ -212,9 +212,14 @@ export function loadEndoStudioUiFilesV0(directory: string): Record<string, Uint8
 			return incomplete("the manifest is malformed");
 		return value as Record<string, unknown>;
 	};
-	const top = record(manifest, ["entry", "files", "format"]);
+	const stamped = typeof manifest === "object" && manifest !== null && Object.hasOwn(manifest, "sourceSha256");
+	const top = record(manifest, stamped ? ["entry", "files", "format", "sourceSha256"] : ["entry", "files", "format"]);
 	if (top.format !== STUDIO_UI_MANIFEST_FORMAT || top.entry !== "index.html")
 		return incomplete("the manifest is of another format");
+	if (stamped && (typeof top.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(top.sourceSha256)))
+		return incomplete("the source stamp is malformed");
+	if (expectedSourceStamp !== undefined && top.sourceSha256 !== expectedSourceStamp)
+		throw new TypeError("the Studio checkout frontend is stale; run `npm run build:studio-ui`");
 	const listed = top.files;
 	if (!Array.isArray(listed) || listed.length === 0 || listed.length > STUDIO_MAX_FILES)
 		return incomplete("the manifest lists no files or too many");

@@ -21,9 +21,13 @@ import {
 } from "../../protocol/workbench.ts";
 import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
+	type EndoWorkbenchRunTargetV0,
+	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
@@ -219,6 +223,7 @@ interface ActiveInterventionRecord {
 	readonly sessionKey: string;
 	readonly instanceId: string;
 	readonly targetTurnId: string;
+	readonly runEpoch?: number;
 	readonly interrupt: boolean;
 	readonly abort: AbortController;
 	dispatched: boolean;
@@ -274,7 +279,7 @@ function summarizeScalarPolicy(value: unknown): string | null {
 	return null;
 }
 
-function mapPromptRefusalCode(code: string | undefined): string {
+function mapPromptRefusalCode(code: string | undefined, scoped: boolean): string {
 	switch (code) {
 		case "not-connected":
 		case "stale-attachment":
@@ -282,6 +287,8 @@ function mapPromptRefusalCode(code: string | undefined): string {
 			return "session-ended";
 		case "run-active":
 			return "run-active";
+		case "target-turn-mismatch":
+			return scoped ? "stale-prompt-target" : "runtime-refused";
 		case "capability-unavailable":
 		case "unsupported-operation":
 		case "stale-evidence":
@@ -457,17 +464,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					approved: true,
 					mechanism: "session-authority",
 					authorityId: covered.authorityId,
-					...(ctx!.interrupt
-						? {
-								permitsDispatch: () => {
-									const allowed =
-										this.#granted(grant) &&
-										this.#authority.permitsAuthorizedDispatch(grant, covered.authorityId);
-									if (!allowed) ctx!.record.grantLost = true;
-									return allowed;
-								},
-							}
-						: {}),
+					permitsDispatch: () => {
+						const allowed =
+							this.#granted(grant) && this.#authority.permitsAuthorizedDispatch(grant, covered.authorityId);
+						if (!allowed) ctx!.record.grantLost = true;
+						return allowed;
+					},
 				};
 			}
 			if (ctx?.interrupt === true) {
@@ -533,6 +535,16 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				ctx.record.view.approved = true;
 				ctx.record.view.authorizedBy = "terminal";
 				ctx.record.view.state = "dispatching";
+				const grant = ctx.record.grant;
+				if (grant !== null)
+					return {
+						...decision,
+						permitsDispatch: () => {
+							const allowed = this.#granted(grant);
+							if (!allowed) ctx.record.grantLost = true;
+							return allowed;
+						},
+					};
 			}
 			return decision;
 		};
@@ -598,8 +610,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 						// Abort any awaiting-approval stop/steer targeting the turn that just ended so it never blocks new prompts.
 						if (matchesTurn && rec.view.state === "awaiting-approval") {
 							rec.view.state = "refused";
-							rec.view.reason = "no-active-run";
-							rec.abort.abort("no-active-run");
+							rec.view.reason = rec.runEpoch === undefined ? "no-active-run" : "stale-run-target";
+							rec.abort.abort(rec.view.reason);
 						}
 					}
 				} else if (obs.body.event === "connection-lost" || obs.body.event === "session-detached") {
@@ -673,6 +685,16 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	revokePairing(): void {
 		this.#pairing.revoke();
 		this.#abortPageRequests("grant-revoked");
+	}
+
+	revokeStudioJoin(): void {
+		this.revokeSessionControl();
+		this.revokePairing();
+		this.#pairing.clear();
+		this.#retention = null;
+		this.#pairedTarget = null;
+		this.#codeTarget = null;
+		this.transcript.clear();
 	}
 
 	/** End the live session view: immediately drop all private transcript text, revoke grants, and abort pending requests. */
@@ -770,6 +792,21 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		if (holder === null || !this.#granted(holder)) return refuse(401, "grant-required");
 		const grant = holder;
 
+		if (a === "prompt" && b === "target" && more.length === 0 && request.method === "GET" && request.query === "")
+			return reply(200, {
+				schemaVersion: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
+				target: this.#target(),
+				idleGeneration: this.#promptTarget(this.#adapter.promptIdleEpoch),
+			});
+		if (
+			a === "intervention" &&
+			b === "target" &&
+			more.length === 0 &&
+			request.method === "GET" &&
+			request.query === ""
+		)
+			return reply(200, this.#runTarget());
+
 		if (a === "transcript" && b === undefined && request.method === "GET") {
 			const match = /^after=(0|[1-9][0-9]{0,15})$/.exec(request.query);
 			if (request.query !== "" && match === null) return refuse(400, "bad-request");
@@ -811,6 +848,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				return refuse(409, "not-offered");
 			}
 			if (a !== "prompt" && a !== "intervention") return refuse(404, "not-found");
+			const runEpoch = request.runTarget === undefined ? undefined : (this.#adapter.runEpoch ?? undefined);
+			if (
+				a === "intervention" &&
+				request.runTarget !== undefined &&
+				(runEpoch === undefined || request.runTarget !== endoWorkbenchRunPinV0(this.#runTarget()))
+			)
+				return refuse(409, "stale-run-target");
 			const terminal = typeof body?.message === "string" ? endoWorkbenchTerminalCommandInV0(body.message) : null;
 			if (terminal !== null) {
 				try {
@@ -818,7 +862,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} catch {}
 				return reply(400, { error: "terminal-command", command: terminal.command });
 			}
-			return a === "prompt" ? this.#proposePrompt(grant, body) : this.#proposeIntervention(grant, body);
+			return a === "prompt"
+				? this.#proposePrompt(grant, body, request.promptTarget)
+				: this.#proposeIntervention(grant, body, undefined, runEpoch);
 		}
 		if (a === "prompt" && b === "discard" && more.length === 0 && request.method === "POST" && request.query === "") {
 			return this.#discardPrompt(isRecord(request.body) ? request.body : null);
@@ -866,7 +912,11 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	// Prompt proposal & lifecycle
 	// -------------------------------------------------------------------------------------------------------------
 
-	#proposePrompt(grant: string, body: Record<string, unknown> | null): { status: number; body: unknown } {
+	#proposePrompt(
+		grant: string,
+		body: Record<string, unknown> | null,
+		expected?: string,
+	): { status: number; body: unknown } {
 		const members = body === null ? "" : Object.keys(body).sort().join();
 		if (body === null || (members !== "message" && members !== "message,nonce") || typeof body.message !== "string") {
 			return refuse(400, "bad-request");
@@ -888,6 +938,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return refuse(400, "bad-request");
 		}
 		const offer = this.#promptOffer();
+		const epoch = expected === undefined ? null : this.#adapter.promptIdleEpoch;
+		if (expected !== undefined && this.#promptTarget(epoch) !== expected) return refuse(409, "stale-prompt-target");
 		if (!offer.offered) return refuse(409, "not-offered");
 
 		const status = this.controller.status();
@@ -937,7 +989,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		};
 
 		void this.controller
-			.requestPrompt(message, record.abort.signal, ctxEntry)
+			.requestPrompt(message, record.abort.signal, ctxEntry, epoch ?? undefined)
 			.then((outcome) => {
 				if (outcome.status === "accepted") {
 					record.view.state = "accepted";
@@ -958,7 +1010,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} else if (this.#ended || this.#closing || this.#disposed) {
 					record.view.reason = "session-ended";
 				} else {
-					record.view.reason = mapPromptRefusalCode(outcome.code);
+					record.view.reason = mapPromptRefusalCode(outcome.code, epoch !== null);
 				}
 			})
 			.catch(() => {
@@ -1084,6 +1136,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		grant: string,
 		body: Record<string, unknown> | null,
 		interruptTarget?: string,
+		runEpoch?: number,
 	): { status: number; body: unknown } {
 		if (body === null) return refuse(400, "bad-request");
 		const keys = Object.keys(body).sort();
@@ -1194,6 +1247,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			instanceId: this.#adapter.instanceId,
 			targetTurnId,
 			interrupt: interruptTarget !== undefined,
+			...(runEpoch === undefined ? {} : { runEpoch }),
 			abort: new AbortController(),
 			dispatched: false,
 			done: Promise.resolve(),
@@ -1222,7 +1276,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		const runPromise = isStop
 			? this.controller.requestStop(targetTurnId, record.abort.signal, ctxEntry)
-			: this.controller.requestSteer(message as string, targetTurnId, record.abort.signal, ctxEntry);
+			: this.controller.requestSteer(message as string, targetTurnId, record.abort.signal, ctxEntry, runEpoch);
 
 		record.done = runPromise
 			.then((outcome) => {
@@ -1250,7 +1304,13 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				} else if (this.#ended || this.#closing || this.#disposed) {
 					record.view.reason = "session-ended";
 				} else {
-					record.view.reason = mapInterventionRefusalCode(outcome.code);
+					record.view.reason =
+						runEpoch !== undefined &&
+						(record.abort.signal.reason === "stale-run-target" ||
+							outcome.code === "target-turn-mismatch" ||
+							outcome.code === "no-active-run")
+							? "stale-run-target"
+							: mapInterventionRefusalCode(outcome.code);
 				}
 			})
 			.catch(() => {
@@ -1461,6 +1521,31 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			.digest("hex");
 	}
 
+	#promptTarget(epoch: number | null): string | null {
+		return epoch === null
+			? null
+			: createHash("sha256")
+					.update(JSON.stringify([ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, this.#target(), epoch]))
+					.digest("hex");
+	}
+
+	#runTarget(): EndoWorkbenchRunTargetV0 {
+		const target = this.#target();
+		const run = this.#adapter.activeTurnId;
+		const epoch = this.#adapter.runEpoch;
+		const schemaVersion = ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0;
+		const hash = (value: string | number) =>
+			createHash("sha256")
+				.update(JSON.stringify([schemaVersion, target, value]))
+				.digest("hex");
+		return {
+			schemaVersion,
+			target,
+			runId: run === null || epoch === null ? null : hash(run),
+			idleGeneration: run === null || epoch === null ? null : hash(epoch),
+		};
+	}
+
 	#status(paired: boolean, holder: string | null = null): Record<string, unknown> {
 		const cs = this.controller.status();
 		const connected = cs.connection === "connected" && !this.#ended;
@@ -1502,7 +1587,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			// The member a page built before this change still reads (see runtime/contracts/session-authority.ts).
 			sessionControl: endoLegacySessionControlV0(view),
 			command: paired && this.#command !== null ? { ...this.#command.view } : null,
-			interventions: paired ? [...this.#interventions.values()].map((r) => ({ ...r.view })) : [],
+			interventions: paired
+				? [...this.#interventions.values()].map(({ view }) => ({
+						...view,
+						reason: view.reason === "stale-run-target" ? "run-changed" : view.reason,
+					}))
+				: [],
 			transcript: { watermark: this.transcript.watermark, firstSeq: this.transcript.firstSeq },
 			codex: this.#codexInfo(paired),
 		};

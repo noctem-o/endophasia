@@ -25,7 +25,20 @@ export function endoVersionV0(from: string = dirname(fileURLToPath(import.meta.u
 }
 
 export const ENDO_USAGE_LINE_V0 =
-	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
+	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|codex|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
+
+export const ENDO_DEVELOP_USAGE_V0 =
+	"usage: endo develop [<root> | --root dir] [--harness pi|codex] [--cwd dir] [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory]\n" +
+	"       Pi: [--pi path] [--provider p --model m] [--tools a,b|none]\n" +
+	"       Codex: [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]";
+
+export const ENDO_CODEX_SESSION_USAGE_V0 =
+	"usage: endo codex session [<root> | --root dir] --cwd <dir> [--attachment id] [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]\n" +
+	"       --workbench [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory] (defaults --cwd to the current directory)";
+
+export function endoIsHelpV0(argv: readonly string[]): boolean {
+	return argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h");
+}
 
 export function endoHelpV0(): string {
 	return `endo — Endophasia, an experimental research instrument (alpha; not a stable product).
@@ -235,14 +248,13 @@ Requires Node >= 22.19.0.
 export function endoStudioHelpV0(): string {
 	return `endo studio — Endophasia Studio: a read-only browser interface over a recorded store.
 
-Usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir]
+Usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir] [--join directory]
        endo studio --help | -h
 
 Starts a server on 127.0.0.1 only and prints one private access address for this launch; open it in a browser on this machine.
-Studio currently shows a single read-only observation page: runtime identity, capability state, the session timeline and the
-state of each source, exactly as recorded. It does not yet implement the other modes Endophasia is meant to host. It writes
-nothing to the store, attaches to no harness, runs no model, calls no provider, loads nothing from the network and does not poll:
-it reads the store when the page opens and when you press Refresh.
+Without --join, Studio shows recorded runtime identity, capabilities and session timelines without any live control routes.
+With --join, it can route to sessions that their controlling terminals explicitly join. Studio itself writes nothing to the store.
+It starts no harness or model and calls no provider. Each joined terminal keeps its own pairing and approvals.
 
 Arguments:
   <root> | --root dir    the store to read; naming it both ways is an error. Default: the default store ($ENDO_STORE_ROOT, else
@@ -252,6 +264,8 @@ Arguments:
                          a free port, so the address differs on every launch.
   --key-file path        the comparison key Studio reads under. Default: cockpit-digest-key beside the installation digest key
                          (see "endo digest-key id"). It may not be the installation key, under any name, nor lie inside the store.
+  --join directory       Linux only. Create a new owner-only directory for independently launched terminals. Use the same
+                         directory with "endo develop --join", and keep the default Studio digest key in all terminals.
   --omp-sessions dir     also show Oh My Pi's saved sessions from this directory (OMP's default is ~/.omp/agent/sessions; a
                          profile or --session-dir moves it). Read-only and metadata only: counts, states, OMP's tool names, model names,
                          never a message, a title or a path. It is a snapshot of OMP's files each time the page asks, not a
@@ -264,7 +278,8 @@ Arguments:
                          reruns, or modifies experiments.
 
 Side effects: Studio is read-only with respect to the observed store. The first launch creates its dedicated key file if it
-does not exist (32 random bytes, mode 0600, in a 0700 directory) and says so on stderr; that is the only thing it writes. Help,
+does not exist (32 random bytes, mode 0600, in a 0700 directory) and says so on stderr. --join also creates its private socket
+directory. Help,
 invalid arguments and a page that is missing files create nothing.
 
 The access address printed on stdout is a secret for this launch: anyone who can read it can read what the store records, and it

@@ -35,6 +35,7 @@ describe("what loads when", () => {
 			"../adapters/omp/observer.ts",
 			"../adapters/observe-representation/observer.ts",
 			"../adapters/protected-experiment/observer.ts",
+			"./studio-join.ts",
 		]);
 		expect(code(studio).indexOf('import("../adapters/omp/observer.ts")')).toBeGreaterThan(
 			code(studio).indexOf("parseEndoStudioArgsV0(argv)"),
@@ -131,10 +132,10 @@ describe("what the user is told", () => {
 		const help = endoStudioHelpV0();
 		for (const phrase of [
 			/127\.0\.0\.1 only/,
-			/single read-only observation page/,
-			/does not yet implement the other modes/,
+			/Without --join, Studio shows recorded runtime identity, capabilities and session timelines without any live control routes/,
+			/With --join, it can route to sessions that their controlling terminals explicitly join/,
 			/nothing to the store/,
-			/does not poll/,
+			/Each joined terminal keeps its own pairing and approvals/,
 			/creates its dedicated key file/,
 			/mode 0600, in a 0700 directory/,
 			/secret for this launch/,

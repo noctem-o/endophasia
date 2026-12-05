@@ -54,6 +54,7 @@ export const PERMITTED_OPTIONAL_WHOLE_FILE_SKIPS = Object.freeze({
 	"tests/steering-raw-data.test.ts": "out-of-repository archived raw study dataset (rawDataAvailable)",
 	"tests/pi-real-replay.test.ts": "opt-in real Pi runtime replay (ENDO_PI_EXECUTABLE)",
 	"tests/pi-real-runtime.test.ts": "opt-in real Pi runtime suite (ENDO_PI_EXECUTABLE)",
+	"tests/pi-native-input-fence-live.test.ts": "opt-in real Pi native input fence suite (ENDO_PI_EXECUTABLE)",
 	"tests/acp-omp-real.test.ts": "opt-in real Oh My Pi ACP suite (ENDO_OMP_EXECUTABLE)",
 	"tests/coordinator-coordination-sandbox.test.ts": "requires /usr/bin/bwrap + unprivileged user namespaces",
 	"tests/protected-launch-window.test.ts": "requires /usr/bin/bwrap + unprivileged user namespaces / ENDO_REAL_SCOPES",

@@ -67,6 +67,7 @@ export type DevelopAction =
 	| { type: "reset" }
 	| { type: "start"; id: number; read: DevelopRequest }
 	| { type: "finish"; id: number; reply: DevelopReply; now: number; at: Date }
+	| { type: "discovered"; id: number }
 	| { type: "select"; selector: string }
 	| { type: "event"; sequence: number | null }
 	| { type: "filters"; filters: DevelopFilters }
@@ -127,6 +128,8 @@ export function reduceDevelop(state: DevelopState, action: DevelopAction): Devel
 			};
 		case "finish":
 			return finish(state, action);
+		case "discovered":
+			return state.request?.id === action.id ? { ...state, request: null } : state;
 	}
 }
 

@@ -2,6 +2,7 @@
 // nothing of it runs here. These checks cover every field the workbench renderers read. A body that does not match is refused whole,
 // and a failure becomes fixed text: no response body, grant or transcript text ever reaches a message.
 import type { ActivityDescriptor, PrivateActivity } from "../../../protocol/private-activity.ts";
+import type { EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 } from "../../../protocol/workbench-http.ts";
 import { type Check, count, eitherNull, list, obj, one, shape } from "./compare-wire.ts";
 
 import { isPrivateActivity, validActivityDescriptor } from "./private-activity-wire.ts";
@@ -288,13 +289,13 @@ const REASONS = [
 	"attempt-not-recorded",
 ];
 
-const command: Check = (v) =>
+const readCommandShape = (v: unknown, scoped: boolean) =>
 	shape(v, {
 		proposalId: (x) => typeof x === "string" && /^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(x),
 		state: one("awaiting-approval", "dispatching", "accepted", "refused", "unknown"),
 		approved: bool,
 		authorizedBy: eitherNull(one("terminal", "session-grant")),
-		reason: eitherNull(one(...REASONS)),
+		reason: eitherNull(scoped ? one(...REASONS, "stale-prompt-target") : one(...REASONS)),
 		disposition: eitherNull(one("started", "queued", "handled")),
 		bytes: (n) => count(n) && n <= 16384,
 		digestPrefix: (x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
@@ -479,16 +480,16 @@ const statusBase = {
 	mode,
 	protection,
 	sessionControl,
-	command: eitherNull(command),
 	interventions: (x: unknown) => Array.isArray(x) && x.length <= 40 && list(intervention)(x),
 	transcript: (t: unknown) => shape(t, { watermark: count, firstSeq: count }),
 };
 
-export function readWorkbenchStatus(v: unknown): WorkbenchStatus | null {
+export function readWorkbenchStatus(v: unknown, scoped = false): WorkbenchStatus | null {
+	const base = { ...statusBase, command: eitherNull((x) => readCommandShape(x, scoped)) };
 	const fields =
 		obj(v) && "target" in v
-			? { ...statusBase, target: eitherNull((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) }
-			: statusBase;
+			? { ...base, target: eitherNull((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) }
+			: base;
 	return shape(v, { ...fields, harness: one("pi") }) ||
 		shape(v, { ...fields, harness: one("codex"), codex: codexInfo })
 		? (v as unknown as WorkbenchStatus)
@@ -566,8 +567,8 @@ export const readWorkbenchGrant = (v: unknown): { grant: string; expiresAtMs: nu
 		? (v as unknown as { grant: string; expiresAtMs: number })
 		: null;
 
-export const readWorkbenchCommand = (v: unknown): WorkbenchCommand | null =>
-	command(v) && obj(v) ? (v as unknown as WorkbenchCommand) : null;
+export const readWorkbenchCommand = (v: unknown, scoped = false): WorkbenchCommand | null =>
+	readCommandShape(v, scoped) && obj(v) ? (v as unknown as WorkbenchCommand) : null;
 
 export const readWorkbenchIntervention = (v: unknown): WorkbenchIntervention | null =>
 	intervention(v) && obj(v) ? (v as unknown as WorkbenchIntervention) : null;
@@ -578,12 +579,14 @@ export type WorkbenchRequest =
 	| { kind: "pair"; code: string }
 	| { kind: "resume-pairing" }
 	/** `nonce` names this one act of the operator, so a repeated request is the same request and never a second send. No authority. */
-	| { kind: "propose"; message: string; nonce: string }
+	| { kind: "propose"; message: string; nonce: string; idleGeneration?: string }
+	| { kind: "prompt-target" }
 	/** Ask to send a prepared work attempt's brief: by its id only; the broker reads the brief from the attempt's own record. */
 	| { kind: "attempt"; attemptId: string }
 	| { kind: "command"; proposalId: string }
 	| { kind: "discard"; proposalId: string }
-	| { kind: "intervene"; operation: InterventionOperation; message: string | null; nonce: string }
+	| { kind: "run-target" }
+	| { kind: "intervene"; operation: InterventionOperation; message: string | null; nonce: string; runPin?: string }
 	/** Give up this page's session control. It can only reduce what the page may do; nothing here asks for more. */
 	| { kind: "relinquish" }
 	| { kind: "withdraw"; proposalId: string }
@@ -603,6 +606,8 @@ export type WorkbenchReply =
 	| { kind: "transcript"; record: WorkbenchTranscript }
 	| { kind: "grant"; record: { grant: string; expiresAtMs: number } }
 	| { kind: "command"; record: WorkbenchCommand }
+	| { kind: "prompt-target"; record: EndoWorkbenchPromptTargetV0 }
+	| { kind: "run-target"; record: EndoWorkbenchRunTargetV0 }
 	| { kind: "intervention"; record: WorkbenchIntervention }
 	| { kind: "authority"; record: WorkbenchAuthority }
 	| { kind: "interrupt-target"; record: WorkbenchInterruptTarget }
@@ -786,7 +791,17 @@ export const readWorkbenchInterrupt = (v: unknown): WorkbenchInterrupt | null =>
 };
 
 const FIXED: Record<string, string> = {
+	"invalid-selector": "This attachment address is invalid. Select a live attachment from the list.",
+	"attachment-not-found": "This registration is no longer known. Nothing was routed to a replacement.",
+	"attachment-gone": "The selected registration ended. A replacement requires its own selection and pairing.",
+	"attachment-unavailable": "This attachment is not answering. Other attachments may still be available.",
+	"attachment-busy": "This attachment is busy. The request was not forwarded.",
+	"attachment-outcome-unknown":
+		"The broker's reply was lost after forwarding. Check this attachment before asking again.",
 	"stale-target": "The selected attachment or runner changed. Refresh and review the live target before asking again.",
+	"stale-prompt-target": "The original idle target is no longer current. This prompt was not sent.",
+	"stale-run-target": "The observed run is no longer current. This intervention was not sent.",
+	"exact-interrupt-required": "This route requires an exact native run for Stop. Nothing was interrupted.",
 	"pairing-refused":
 		"That pairing code was not accepted. Type `pair` in the terminal that started this server for a new one.",
 	"grant-required": "This page is not paired. Enter the pairing code shown in the terminal that started this server.",
@@ -828,11 +843,11 @@ export function workbenchFailure(
 		retrySeconds:
 			status === 429 && retry !== null && /^(0|[1-9][0-9]{0,3})$/.test(retry) ? Math.min(3600, Number(retry)) : null,
 		message:
-			status === 429
+			FIXED[code] ??
+			(status === 429
 				? "The server is pacing requests. Wait, then try again."
-				: (FIXED[code] ??
-					(status >= 500
-						? "The workbench could not complete the request."
-						: "The workbench did not accept the request.")),
+				: status >= 500
+					? "The workbench could not complete the request."
+					: "The workbench did not accept the request."),
 	};
 }

@@ -1,6 +1,7 @@
 // What the Studio frontend's source is allowed to contain. The frontend shows text from a store, so it must have no way to turn that text
 // into markup, a request, a style or a script; it must reach nothing outside the Studio server; and it must run nothing in the
-// background. These are facts about the source, held here so a later change that breaks one fails a test rather than a review. (They are
+// background. Joined attachment discovery samples only while live DEVELOP is visible. These are facts about the source, held here so a
+// later change that breaks one fails a test rather than a review. (They are
 // the rules the page this frontend replaces was held to, carried over, plus the rules that are new with React.)
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -35,6 +36,7 @@ describe("the frontend's source", () => {
 				"api.ts",
 				"assets.d.ts",
 				"main.tsx",
+				"model/attachment-routing.ts",
 				"model/cells.ts",
 				"model/compare.ts",
 				"model/compare-wire.ts",
@@ -48,6 +50,7 @@ describe("the frontend's source", () => {
 				"coordinator/attention.ts",
 				"coordinator/read.ts",
 				"coordinator/use-coordinator.ts",
+				"use-attachment-directory.ts",
 				"use-compare.ts",
 				"use-develop.ts",
 				"use-evolve.ts",
@@ -132,6 +135,7 @@ describe("the frontend's source", () => {
 				"use-supervisor.ts",
 				"supervisor/Attachments.tsx",
 				"supervisor/Review.tsx",
+				"supervisor/WorkbenchSlots.tsx",
 				"use-representations.ts",
 			].sort(),
 		);
@@ -160,11 +164,55 @@ describe("the frontend's source", () => {
 		expect(operationsProtocol).not.toMatch(
 			/\b(import\(|require\(|fetch\(|process\.\w|Date\.now\(|Math\.random\()|from "node:/,
 		);
+		for (const [file, directImport] of [
+			["live-attachments.ts", { typeOnly: false, specifier: "./workbench-http.ts" }],
+			["workbench-http.ts", { typeOnly: true, specifier: "./workbench.ts" }],
+		] as const) {
+			const protocol = code(readFileSync(new URL(`../protocol/${file}`, import.meta.url), "utf8"));
+			expect(specifiers(protocol), file).toEqual([directImport]);
+			if (file === "live-attachments.ts")
+				expect(protocol).toContain(
+					'import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, type EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";',
+				);
+			expect(protocol, file).not.toMatch(
+				/\b(?:import\s*\(|require\s*\(|fetch\b|process\b|Date\.now\b|Math\.random\b|setTimeout\b|setInterval\b|requestAnimationFrame\b|window\b|document\b|crypto\b)|from "node:/,
+			);
+		}
+		const liveProtocol = /^(?:\.\.\/){2,3}protocol\/(?:live-attachments|workbench-http)\.ts$/;
+		const liveSpecifiers = Object.values(sources)
+			.flatMap(specifiers)
+			.filter(({ specifier }) => liveProtocol.test(specifier));
+		const liveImports = Object.entries(sources).flatMap(([name, text]) =>
+			[...text.matchAll(/(?:^|\n)\s*import\s+(type\s+)?\{\s*([^}]+)\}\s+from\s+"([^"]+)";/g)]
+				.filter((match) => liveProtocol.test(match[3]!))
+				.map(
+					([_, type, names, specifier]) =>
+						`${name}: ${type ?? ""}${names!.replace(/\s+/g, " ").trim().replace(/,$/, "")} from ${specifier}`,
+				),
+		);
+		expect(liveImports).toEqual([
+			"api.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
+			"api.ts: ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0 from ../../protocol/workbench-http.ts",
+			"model/attachment-routing.ts: ENDO_LIVE_ATTACHMENT_OPERATIONS_V0, ENDO_LIVE_ATTACHMENT_SELECTOR_V0, ENDO_LIVE_ATTACHMENTS_SCHEMA_V0, type EndoLiveAttachmentSelectorV0, type EndoLiveAttachmentV0 from ../../../protocol/live-attachments.ts",
+			"model/attachment-routing.ts: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0, type EndoWorkbenchPromptTargetV0, type EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/workbench-wire.ts: type EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/workbench.ts: endoWorkbenchRunPinV0 from ../../../protocol/workbench-http.ts",
+			"use-workbench.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
+		]);
+		expect(liveSpecifiers).toHaveLength(liveImports.length);
 		for (const [name, text] of Object.entries(sources)) {
 			for (const { typeOnly, specifier } of specifiers(text)) {
 				if (specifier.startsWith("./") || specifier.startsWith("../")) {
 					if (/protocol\//.test(specifier)) {
 						expect(specifier, `${name}: ${specifier}`).toMatch(/^(\.\.\/)+protocol\/[a-z-]+\.ts$/);
+						if (liveProtocol.test(specifier)) {
+							expect(
+								liveImports.some(
+									(entry) => entry.startsWith(`${name}: `) && entry.endsWith(` from ${specifier}`),
+								),
+							).toBe(true);
+							continue;
+						}
 						if (!typeOnly && specifier === "../../protocol/cockpit-fields.ts") {
 							expect(name).toBe("api.ts");
 							expect(text).toContain(
@@ -276,8 +324,8 @@ describe("the frontend's source", () => {
 		expect(api).toMatch(
 			/new URL\(\s*`\.\/api\/v0\/snapshot\?afterSequence=\$\{request\.afterSequence\}&limit=\$\{request\.limit\}`,\s*document\.baseURI/,
 		);
-		// DEVELOP-EVERYDAY-FIRST-001 adds three: the authority it reads, and the two halves of an interruption (ask, read back).
-		expect(api.match(/\/api\//g)?.length).toBe(37);
+		expect(api.match(/\/api\//g)?.length).toBe(23);
+		expect(api.match(/\bfetch\(/g)).toHaveLength(16);
 		expect(api).toContain("./api/v0/streams");
 		// Evolve Protected Experiment Inspector (EVOLVE-INSPECT-001): two fixed GET routes, gated by opaque selector, zero write routes.
 		expect(api).toContain("./api/v0/evolve/experiments");
@@ -292,21 +340,115 @@ describe("the frontend's source", () => {
 		expect(api).toContain("./api/v0/develop/omp/sessions");
 		expect(api).toMatch(/\.\/api\/v0\/develop\/omp\/session\/\$\{request\.selector\}/);
 		expect(api).toMatch(/if \(!ompSelector\(request\.selector\)\)/);
-		// The workbench routes: one fixed prefix, a closed list; the grant only in one header, never in a URL or the body.
-		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(23);
+		// The workbench has one legacy prefix and one scoped prefix; the only substitution is a grammar-checked selector.
+		const routing = sources["model/attachment-routing.ts"]!;
+		expect(api.match(/\.\/api\/v0\/workbench\//g)?.length).toBe(8);
+		expect(routing.match(/\/api\//g)).toHaveLength(2);
+		expect(routing.match(/\.\/api\/v0\/workbench\//g)).toHaveLength(1);
+		expect(routing.match(/\.\/api\/v0\/attachments\/\$\{selector\}\/workbench\//g)).toHaveLength(1);
+		expect(code(readFileSync(new URL("../protocol/live-attachments.ts", import.meta.url), "utf8"))).toContain(
+			"export const ENDO_LIVE_ATTACHMENT_SELECTOR_V0 = /^a1-[a-f0-9]{32}-[a-f0-9]{8}$/;",
+		);
+		expect(
+			routing
+				.slice(
+					routing.indexOf("export function workbenchPath"),
+					routing.indexOf("export function readPromptTarget"),
+				)
+				.trim(),
+		).toBe(
+			[
+				"export function workbenchPath(path: string, selector?: EndoLiveAttachmentSelectorV0): string {",
+				"\tif (selector !== undefined && !ENDO_LIVE_ATTACHMENT_SELECTOR_V0.test(selector))",
+				'\t\tthrow new TypeError("Invalid attachment selector");',
+				`\tconst prefix = selector === undefined ? "./api/v0/workbench/" : \`./api/v0/attachments/\${selector}/workbench/\`;`,
+				`\treturn \`\${prefix}\${path}\`;`,
+				"}",
+			].join("\n"),
+		);
+		expect(
+			Object.entries(sources)
+				.filter(([, text]) => /\bworkbenchPath\b/.test(text))
+				.map(([name]) => name),
+		).toEqual(["api.ts", "model/attachment-routing.ts"]);
+		expect(api.match(/\bworkbenchPath\b/g)).toHaveLength(2);
+		expect(api).toContain(
+			'import { readAttachmentDirectory, readPromptTarget, readRunTarget, workbenchPath } from "./model/attachment-routing.ts";',
+		);
 		// The authority is a READ, so the page displays what the broker says instead of deciding from `status`; the interruption is one
 		// operator act against a named run, whose body names no message, mode, scope or lifetime, and which only ever reduces activity.
-		expect(api).toContain('route = "./api/v0/workbench/authority";');
-		expect(api).toContain('route = "./api/v0/workbench/pair/resume";');
-		expect(api).toContain('route = "./api/v0/workbench/interrupt/target";');
 		expect(api.match(/credentials: "same-origin"/g)).toHaveLength(1);
 		const workbench = api.slice(
 			api.indexOf("export async function fetchWorkbench"),
-			api.indexOf("export async function fetchProject"),
+			api.indexOf("export async function fetchAttachmentDirectory"),
 		);
 		expect(workbench).toContain('credentials: "same-origin"');
-		expect(api).toContain('route = "./api/v0/workbench/interrupt/request";');
-		expect(api).toMatch(/\.\/api\/v0\/workbench\/interrupt\/\$\{request\.requestId\}/);
+		expect(workbench).toContain('method: body === null ? "GET" : "POST",');
+		expect(
+			workbench
+				.split("\n")
+				.filter((line) => /\broute\b/.test(line))
+				.map((line) => line.trim()),
+		).toEqual([
+			'let route = "status";',
+			`route = \`transcript\${request.after === 0 ? "" : \`?after=\${request.after}\`}\`;`,
+			'route = "pair";',
+			'route = "pair/resume";',
+			'route = "prompt/propose";',
+			'route = "prompt/target";',
+			'route = "intervention/target";',
+			'route = "session-control/revoke";',
+			'route = "attempt/propose";',
+			'route = "intervention/propose";',
+			`route = \`intervention/\${request.kind === "withdraw" ? "discard" : "check"}\`;`,
+			'route = "authority";',
+			'route = "interrupt/target";',
+			'route = "interrupt/request";',
+			`route = \`interrupt/\${request.requestId}\`;`,
+			`if (request.kind === "command") route = \`prompt/\${request.proposalId}\`;`,
+			'route = "prompt/discard";',
+			"const response = await fetch(new URL(workbenchPath(route, selector), document.baseURI), {",
+		]);
+		expect(workbench).toMatch(
+			/if \(!Number\.isSafeInteger\(request\.after\) \|\| request\.after < 0\) return bad\("[^"]+"\);\s*route = `transcript/,
+		);
+		expect(workbench).toMatch(
+			/if \(!\/\^endo\\\.evidence\\\.intervention\\\.proposal\\\.\[0-9a-f\]\{64\}\$\/\.test\(request\.requestId\)\)\s*return bad\("[^"]+"\);\s*route = `interrupt\//,
+		);
+		expect(workbench).toMatch(
+			/if \(!\/\^endo\\\.evidence\\\.workbench-prompt-\[0-9a-f\]\{32\}\$\/\.test\(request\.proposalId\)\)\s*return bad\("[^"]+"\);\s*if \(request\.kind === "command"\) route = `prompt\//,
+		);
+		expect(workbench).toMatch(
+			/if \(selector === undefined\) return bad\("[^"]+"\);\s*route = "intervention\/target";/,
+		);
+		expect(workbench).toMatch(
+			/if \(selector !== undefined\) \{\s*if \(stop\) return workbenchFailure\(409, \{ error: "exact-interrupt-required" \}, null\);\s*runPin = request\.runPin;\s*if \(runPin === undefined \|\| !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0\.test\(runPin\)\)\s*return workbenchFailure\(409, \{ error: "stale-run-target" \}, null\);\s*\}\s*route = "intervention\/propose";/,
+		);
+		expect(
+			workbench
+				.split("\n")
+				.filter((line) => /\brunPin\b/.test(line))
+				.map((line) => line.trim()),
+		).toEqual([
+			"let runPin: string | undefined;",
+			"runPin = request.runPin;",
+			"if (runPin === undefined || !ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0.test(runPin))",
+			"...(runPin === undefined ? {} : { [ENDO_WORKBENCH_RUN_TARGET_HEADER_V0]: runPin }),",
+		]);
+		const directory = api.slice(
+			api.indexOf("export async function fetchAttachmentDirectory"),
+			api.indexOf("export async function fetchProject"),
+		);
+		expect(directory).toContain('fetch(new URL("./api/v0/attachments", document.baseURI), {');
+		expect(directory).not.toMatch(/\b(?:method|headers|body):/);
+		expect(directory.match(/credentials: "[^"]+"/g)).toEqual(['credentials: "omit"']);
+		for (const option of [
+			'redirect: "error"',
+			'cache: "no-store"',
+			'referrerPolicy: "no-referrer"',
+			"AbortSignal.any([cancel,",
+		])
+			expect(directory).toContain(option);
 		expect(api).not.toMatch(/interrupt\/(approve|authorize|grant|extend|renew)/);
 		const coordinator = api.slice(api.indexOf("export async function fetchCoordinator"));
 		expect(coordinator).toMatch(/new URL\("\.\/api\/v0\/workbench\/workspace\/coordinator", document\.baseURI\)/);
@@ -328,19 +470,15 @@ describe("the frontend's source", () => {
 			expect(coordinator).toMatch(pattern);
 		// DEVELOP-UX-002: the one new route can only REDUCE what the page may do, and its body is empty. No route, member or header of the
 		// page's names a mode, a scope or a lifetime; the replay nonce is the only member added to a request.
-		expect(api).toContain('route = "./api/v0/workbench/session-control/revoke";\n\t\tbody = "{}";');
+		expect(workbench).toContain('route = "session-control/revoke";\n\t\tbody = "{}";');
 		expect(api).not.toMatch(/session-control\/(?!revoke)/);
 		expect(api).not.toMatch(
 			/JSON\.stringify\(\{[^}]*\b(mode|sessionControl|authorizedBy|expiresAtMs|operations|grant)\b/,
 		);
-		for (const route of ["status", "transcript", "pair", "prompt/propose", "prompt/discard", "intervention/propose"])
-			expect(api).toContain(`./api/v0/workbench/${route}`);
 		// Asking to send a prepared attempt (docs/designs/develop-attempt-workbench.md): one fixed route, its body the attempt's id alone,
 		// gated to the id's shape first. No brief, task, session or project travels from the page.
-		expect(api).toContain('"./api/v0/workbench/attempt/propose"');
-		expect(api).toContain("body = JSON.stringify({ attemptId: request.attemptId });");
-		expect(api).toMatch(/if \(!\/\^endo\\\.attempt\\\.\[0-9a-f\]\{32\}\$\/\.test\(request\.attemptId\)\)/);
-		expect(api).toMatch(/\.\/api\/v0\/workbench\/prompt\/\$\{request\.proposalId\}/);
+		expect(workbench).toContain("body = JSON.stringify({ attemptId: request.attemptId });");
+		expect(workbench).toMatch(/if \(!\/\^endo\\\.attempt\\\.\[0-9a-f\]\{32\}\$\/\.test\(request\.attemptId\)\)/);
 		// The workspace routes (the operator's tasks): one GET, and a closed list of six POSTs built from a task id and a revision the page
 		// holds, plus the operator's words. Nothing names a project, a path, a session, a launch or a command.
 		expect(api).toContain("./api/v0/workbench/workspace");
@@ -362,9 +500,9 @@ describe("the frontend's source", () => {
 		expect(api).toContain("./api/v0/workbench/project");
 		expect(api).toMatch(/\/diff\?snapshot=\$\{request\.snapshot\}&file=\$\{request\.id\}/);
 		expect(api).toMatch(/\^\[0-9a-f\]\{16\}\$/);
-		// Withdraw and check name their route from a closed pair, never from the page's input; the id is gated to the proposal shape first.
-		expect(api).toMatch(
-			/\.\/api\/v0\/workbench\/intervention\/\$\{request\.kind === "withdraw" \? "discard" : "check"\}/,
+		// Withdraw and check name their route from the closed pair above; the id is gated before it enters the body.
+		expect(workbench).toMatch(
+			/if \(!\/\^endo\\\.evidence\\\.intervention\\\.proposal\\\.\[0-9a-f\]\{64\}\$\/\.test\(request\.proposalId\)\)\s*return bad\("[^"]+"\);\s*route = `intervention\//,
 		);
 		expect(api).toContain('"X-Endo-Grant"');
 		expect(api).not.toMatch(/grant=|\?grant|localStorage|sessionStorage|document\.cookie/);
@@ -389,7 +527,7 @@ describe("the frontend's source", () => {
 			expect(api).toMatch(pattern);
 	});
 
-	it("starts one read at a time and never polls: one read at open, one timeout to resume after a 429, nothing else scheduled", () => {
+	it("keeps reads and timeouts on their allowlisted paths, with nothing scheduled in the background", () => {
 		const hook = sources["use-observe.ts"]!;
 		expect(hook.match(/setTimeout\(/g)?.length).toBe(1);
 		expect(hook).toMatch(/if \(running\.current \|\| pacedNow\(latest\.current, performance\.now\(\)\)\) return;/);
@@ -397,12 +535,50 @@ describe("the frontend's source", () => {
 		for (const [name, text] of Object.entries(sources))
 			if (
 				name !== "use-observe.ts" &&
+				name !== "use-attachment-directory.ts" &&
 				name !== "use-compare.ts" &&
 				name !== "use-develop.ts" &&
 				name !== "use-workbench.ts" &&
 				name !== "coordinator/use-coordinator.ts"
 			)
 				expect(text, name).not.toMatch(/setTimeout|setInterval/);
+		const discovery = sources["use-attachment-directory.ts"]!;
+		expect(discovery.match(/setTimeout\(/g)).toHaveLength(1);
+		expect(discovery.match(/clearTimeout\(/g)).toHaveLength(2);
+		expect(discovery).not.toMatch(/setInterval|requestAnimationFrame/);
+		expect(discovery).toContain('document.documentElement.dataset.attachments === "v0"');
+		expect(discovery).toMatch(
+			/useEffect\(\(\) => \{\s*if \(!active \|\| !routed\) return;\s*const life = new AbortController\(\);/,
+		);
+		expect(discovery).toMatch(
+			/if \(reading \|\| life\.signal\.aborted \|\| document\.hidden\) return;\s*reading = true;\s*const answer = await fetchAttachmentDirectory\(life\.signal\);\s*reading = false;\s*if \(life\.signal\.aborted\) return;/,
+		);
+		expect(discovery).toContain("if (!document.hidden) timer = setTimeout(() => void load(), 3000);");
+		expect(discovery).toMatch(
+			/const visible = \(\) => \{\s*if \(timer !== undefined\) clearTimeout\(timer\);\s*timer = undefined;\s*void load\(\);\s*\};\s*document\.addEventListener\("visibilitychange", visible\);\s*visible\(\);/,
+		);
+		expect(discovery).toMatch(
+			/return \(\) => \{\s*life\.abort\(\);\s*if \(timer !== undefined\) clearTimeout\(timer\);\s*document\.removeEventListener\("visibilitychange", visible\);\s*\};\s*\}, \[active, routed\]\);/,
+		);
+		expect(sources["App.tsx"]).toContain('const liveDevelop = workspace === "develop" && routedView === "live";');
+		expect(sources["App.tsx"]).toContain("const directory = useAttachmentDirectory(liveDevelop);");
+		expect(sources["App.tsx"]).toMatch(
+			/<WorkbenchSlot\s+key=\{entry\.selector\}\s+selector=\{entry\.selector\}\s+active=\{liveDevelop && entry\.broker === "available"\}/,
+		);
+		expect(sources["App.tsx"]).toContain("onRoutedView={setRoutedView}");
+		expect(sources["develop/DevelopWorkspace.tsx"]).toContain(
+			"const setSessionView = routed === null ? legacyWorkbench.setView : onRoutedView;",
+		);
+		expect(sources["develop/DevelopWorkspace.tsx"]).toMatch(
+			/onRecorded=\{\(\) => \{\s*omp\.choose\(null\);\s*setSessionView\("recorded"\);/,
+		);
+		expect(sources["supervisor/WorkbenchSlots.tsx"]).toContain("useWorkbench(active, false, selector)");
+		for (const [name, text] of Object.entries(sources)) {
+			if (!["api.ts", "use-attachment-directory.ts"].includes(name))
+				expect(text, name).not.toMatch(/\bfetchAttachmentDirectory\b/);
+			if (!["App.tsx", "use-attachment-directory.ts"].includes(name))
+				expect(text, name).not.toMatch(/\buseAttachmentDirectory\b/);
+		}
 		// Coordinator hook: opt-in bounded refresh OFF by default, ONE setTimeout strictly after completion, stops when hidden or grant lost.
 		const coordHook = sources["coordinator/use-coordinator.ts"]!;
 		expect(coordHook.match(/setTimeout\(/g)?.length).toBe(1);

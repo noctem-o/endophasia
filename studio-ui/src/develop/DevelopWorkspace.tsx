@@ -7,24 +7,24 @@
 // field shows, the ledger where there is nothing to read, and a beacon while something waits for the terminal.
 import { type ReactElement, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { EndoCockpitDevelopSessionRowV0 } from "../../../protocol/cockpit-develop.ts";
+import type { LiveRegistration } from "../model/attachment-routing.ts";
 import { attemptCourse, courseAttempt, liveCourse, recordedCourse } from "../model/course.ts";
 import { eventDetail } from "../model/detail.ts";
 import type { DevelopStage, LifecycleState } from "../model/develop.ts";
 import { type FieldSurface, fieldSignal } from "../model/field.ts";
 import { type LedgerInput, ledger } from "../model/ledger.ts";
 import type { RecordingStream } from "../model/supervisor.ts";
-import { attachmentsOf, reviewItems } from "../model/supervisor.ts";
+import { attachmentsOf, recordingAttachments, registeredAttachment, reviewItems } from "../model/supervisor.ts";
 import { type Atmosphere, DEFAULT_ATMOSPHERE } from "../model/weather.ts";
 import { anyOpen, stopInFlight } from "../model/workbench.ts";
 import { EventView } from "../observe/Inspector.tsx";
 import { AttachmentRail, railWorth } from "../supervisor/Attachments.tsx";
-import { ReviewDock } from "../supervisor/Review.tsx";
+import { ReviewDock, type ReviewEntry } from "../supervisor/Review.tsx";
 import { Panel } from "../ui/Panel.tsx";
 import { Note } from "../ui/text.tsx";
 import { useNarrow } from "../ui/use-narrow.ts";
 import type { OmpApi } from "../use-omp.ts";
 import type { ProjectApi } from "../use-project.ts";
-import type { Supervisor } from "../use-supervisor.ts";
 import type { WorkspaceApi } from "../use-workspace.ts";
 import { Activity } from "./Activity.tsx";
 import { projectView } from "./Changes.tsx";
@@ -98,7 +98,7 @@ export function DevelopWorkspace({
 	onObserve,
 	onCompare,
 	observeBlocked,
-	workbench,
+	workbench: legacyWorkbench,
 	project,
 	workspace,
 	omp,
@@ -112,7 +112,9 @@ export function DevelopWorkspace({
 	streams = [],
 	streamControl = null,
 	streamProblem = null,
-	supervisor,
+	routed,
+	routedView,
+	onRoutedView,
 }: {
 	develop: Develop;
 	/** How DEVELOP is drawn. Nothing but the drawing differs. */
@@ -139,8 +141,13 @@ export function DevelopWorkspace({
 	streamControl?: ReactNode;
 	/** Why the attachment inventory is not complete, when it is not. */
 	streamProblem?: string | null;
-	/** Prompts held in this window before anything is asked of the agent. */
-	supervisor: Supervisor;
+	routed: {
+		entries: readonly LiveRegistration[];
+		brokers: ReadonlyMap<string, Workbench>;
+		problem: string | null;
+	} | null;
+	routedView: "live" | "recorded";
+	onRoutedView(view: "live" | "recorded"): void;
 	/** Open Observe on a live session by its alias. */
 	onObserveLive(alias: string | null, attachment: string | null): void;
 	onObserve(row: EndoCockpitDevelopSessionRowV0, attachment: string | null): void;
@@ -150,6 +157,41 @@ export function DevelopWorkspace({
 }): ReactElement {
 	const narrow = useNarrow();
 	const { state, dispatch } = develop;
+	const [readSelection, setReadSelection] = useState<string | null>(null);
+	const [controlSelection, setControlSelection] = useState<{ id: string; target: string } | null>(null);
+	const firstLiveId =
+		(routed?.entries.find((entry) => entry.broker === "available") ?? routed?.entries[0])?.selector ?? null;
+	useEffect(() => {
+		if (firstLiveId !== null) setReadSelection((before) => before ?? firstLiveId);
+	}, [firstLiveId]);
+	const directoryReadId = readSelection ?? firstLiveId;
+	const readRegistration = routed?.entries.find((entry) => entry.selector === directoryReadId);
+	const readWorkbench = readRegistration === undefined ? undefined : routed?.brokers.get(readRegistration.selector);
+	const workbench = readWorkbench ?? legacyWorkbench;
+	const sessionView = routed === null ? legacyWorkbench.state.view : routedView;
+	const setSessionView = routed === null ? legacyWorkbench.setView : onRoutedView;
+	const controlRegistration = routed?.entries.find((entry) => entry.selector === controlSelection?.id);
+	const controlWorkbench =
+		controlRegistration === undefined ? undefined : routed?.brokers.get(controlRegistration.selector);
+	const controlTarget = controlWorkbench?.state.status?.target;
+	useEffect(() => {
+		if (
+			controlSelection !== null &&
+			(controlRegistration === undefined ||
+				controlRegistration.broker === "closed" ||
+				(controlTarget != null && controlTarget !== controlSelection.target))
+		)
+			setControlSelection(null);
+	}, [controlRegistration, controlTarget, controlSelection]);
+	const controlled =
+		controlSelection !== null &&
+		controlRegistration?.broker === "available" &&
+		controlWorkbench !== undefined &&
+		!controlWorkbench.state.unreachable &&
+		controlWorkbench.state.status?.connection === "connected" &&
+		controlWorkbench.state.status.target === controlSelection.target
+			? { wb: controlWorkbench, name: controlRegistration.displayLabel }
+			: null;
 	const detail = state.detail;
 	const entry =
 		detail === null || state.event === null
@@ -183,7 +225,7 @@ export function DevelopWorkspace({
 				return;
 			// While changes are being read, Escape belongs to that view (it returns to the conversation), not to a stage change.
 			if (
-				workbench.state.view === "live" &&
+				sessionView === "live" &&
 				((workbench.state.availability === "available" && project.state.view !== "conversation") ||
 					(workbench.state.availability === "workspace" && project.state.view === "changes"))
 			)
@@ -197,7 +239,7 @@ export function DevelopWorkspace({
 		};
 		document.addEventListener("keydown", key);
 		return () => document.removeEventListener("keydown", key);
-	}, [narrow, state.stage, dispatch, workbench.state.availability, workbench.state.view, project.state.view]);
+	}, [narrow, state.stage, dispatch, workbench.state.availability, sessionView, project.state.view]);
 
 	// The sessions list is a drawer at the widths where three columns do not fit (and, drawn as Field, wherever a live session is open);
 	// it closes when something is chosen, and on Escape.
@@ -231,8 +273,8 @@ export function DevelopWorkspace({
 		setShownRun(null);
 	}, [shownRun, project.state.view, state.stage]);
 	// The live conversation, or the workspace desk (a host with no harness): both are the operator's own surface, beside the recordings.
-	const deskShown = workbench.state.availability === "workspace" && workbench.state.view === "live";
-	const liveShown = (workbench.state.availability === "available" || deskShown) && workbench.state.view === "live";
+	const deskShown = routed === null && workbench.state.availability === "workspace" && sessionView === "live";
+	const liveShown = (workbench.state.availability === "available" || deskShown) && sessionView === "live";
 	// Where Escape returns to from reading changes: the conversation, or the desk's Tasks.
 	const home = deskShown ? "task" : "conversation";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: choosing a session (or the live one) closes the drawer
@@ -352,25 +394,66 @@ export function DevelopWorkspace({
 	);
 
 	// The live conversation is shown only when this server has a workbench and the operator has not chosen a recorded session.
-	const liveMode = workbench.state.availability === "available" && workbench.state.view === "live";
-	// This window's attachments: the live one behind this server, and the recordings the store offers. Selecting one moves only what
-	// is READ. The controls stay bound to the live attachment, which keeps being read while a recording is shown, so a request that
-	// arrives there is still counted and still approved in its own attachment.
-	const { attachments, live: liveAttachment } = attachmentsOf(workbench.state, streams);
-	const liveId = liveAttachment?.id ?? null;
+	const liveMode =
+		sessionView === "live" &&
+		(routed === null ? workbench.state.availability === "available" : readWorkbench !== undefined);
+	const legacy = attachmentsOf(legacyWorkbench.state, streams);
+	const attachments =
+		routed === null
+			? legacy.attachments
+			: [
+					...routed.entries.map((entry) => registeredAttachment(entry, routed.brokers.get(entry.selector)?.state)),
+					...recordingAttachments(streams),
+				];
+	const liveId = routed === null ? (legacy.live?.id ?? null) : directoryReadId;
+	const controlId = routed === null ? liveId : controlled === null ? null : (controlSelection?.id ?? null);
 	const recordedId =
 		develop.stream !== undefined
 			? `recording:${develop.stream}`
 			: streams.some((s) => s.key === "legacy")
 				? "recording:legacy"
 				: null;
-	const viewedId = liveMode ? liveId : recordedId;
-	const reviewItemsNow = reviewItems(
-		workbench.state,
-		supervisor.staged,
-		liveAttachment?.name ?? null,
-		workbench.sentText,
-	);
+	const viewedId = sessionView === "live" ? liveId : recordedId;
+	const reviewItemsNow: ReviewEntry[] = attachments.flatMap((attachment) => {
+		if (attachment.kind !== "live") return [];
+		const wb = routed === null ? legacyWorkbench : routed.brokers.get(attachment.id);
+		if (wb === undefined) return [];
+		const current = attachment.state !== "unavailable" && attachment.state !== "closed";
+		return reviewItems(
+			wb.state,
+			wb.supervisor.staged,
+			wb.state.status?.attachment ?? null,
+			wb.sentText,
+			routed !== null,
+		).map((item) => ({
+			...item,
+			id: routed === null ? item.id : JSON.stringify([attachment.id, item.id]),
+			source: attachment.id,
+			sourceLabel: routed === null ? null : attachment.name,
+			...(routed !== null && !current && item.approval === "terminal"
+				? { scope: `Last observed · ${item.scope}`, approval: "evidence" as const, control: null }
+				: {}),
+			actionable: liveMode && attachment.id === controlId && wb.state.grant !== null && !wb.state.unreachable,
+		}));
+	});
+	const chooseControl = (id: string | null) => {
+		if (id === null) {
+			setControlSelection(null);
+			return;
+		}
+		if (!liveMode) return;
+		const wb = routed?.brokers.get(id);
+		const target = wb?.state.status?.target;
+		if (
+			wb === undefined ||
+			target == null ||
+			wb.state.unreachable ||
+			wb.state.status?.connection !== "connected" ||
+			routed?.entries.find((entry) => entry.selector === id)?.broker !== "available"
+		)
+			return;
+		setControlSelection({ id, target });
+	};
 	const [reviewOpen, setReviewOpen] = useState(false);
 	// Something that has just arrived opens the surface once, so nothing waits unseen: a request that needs a decision, or a prompt
 	// the operator has just held. While it is open the operator's own choice stands, and closing it is not undone by the next poll.
@@ -381,17 +464,18 @@ export function DevelopWorkspace({
 		lastArrived.current = arrived;
 	}, [arrived]);
 	const chooseAttachment = (id: string) => {
-		if (id === liveId) {
+		if (attachments.some((attachment) => attachment.id === id && attachment.kind === "live")) {
+			if (routed !== null) setReadSelection(id);
 			omp.choose(null);
-			workbench.setView("live");
+			setSessionView("live");
 			if (narrow) dispatch({ type: "stage", stage: "activity" });
 			return;
 		}
 		const key = id.startsWith("recording:") ? id.slice("recording:".length) : null;
 		if (key === null) return;
 		omp.choose(null);
-		develop.selectStreamByKey(key === "legacy" ? undefined : key);
-		workbench.setView("recorded");
+		develop.selectStreamByKey(key === "legacy" && routed === null ? undefined : key);
+		setSessionView("recorded");
 		if (narrow) dispatch({ type: "stage", stage: "activity" });
 	};
 	// Alt+1..9 reads that attachment; Alt+R shows or hides what is waiting on you. Neither sends, approves or changes a target.
@@ -415,16 +499,17 @@ export function DevelopWorkspace({
 		};
 		document.addEventListener("keydown", key);
 		return () => document.removeEventListener("keydown", key);
-	}, [attachments, liveId, narrow, dispatch, workbench, develop, omp]);
+	}, [attachments, routed, narrow, dispatch, setSessionView, develop, omp]);
 
 	// The workspace desk, on a host with no harness (`endo workspace open`): tasks and evidence, never a session.
 	const deskMode = deskShown;
-	const hosted = workbench.state.availability === "available" || workbench.state.availability === "workspace";
+	const hosted =
+		routed !== null || workbench.state.availability === "available" || workbench.state.availability === "workspace";
 	// An OMP saved session, when one is chosen: its own activity and inspector, in the same places.
 	const ompMode = !liveMode && !deskMode && omp.state.selected !== null;
 	const toOwn = () => {
 		omp.choose(null);
-		workbench.setView("live");
+		setSessionView("live");
 		if (narrow) dispatch({ type: "stage", stage: "activity" });
 	};
 	const liveRow =
@@ -440,13 +525,13 @@ export function DevelopWorkspace({
 			liveTitle={workbench.state.availability === "workspace" ? "Your work" : "Attached"}
 			onRecorded={() => {
 				omp.choose(null);
-				workbench.setView("recorded");
+				setSessionView("recorded");
 			}}
 			external={
 				<OmpGroup
 					omp={omp}
 					onChoose={(selector) => {
-						if (hosted) workbench.setView("recorded");
+						if (hosted) setSessionView("recorded");
 						omp.choose(selector);
 						if (narrow) dispatch({ type: "stage", stage: "activity" });
 					}}
@@ -482,11 +567,19 @@ export function DevelopWorkspace({
 			items={reviewItemsNow}
 			open={reviewOpen}
 			onToggle={() => setReviewOpen((open) => !open)}
-			onWithdraw={(id) => void workbench.withdraw(id)}
-			onDiscard={() => void workbench.discard()}
-			onRelease={(id) => void supervisor.release(id)}
-			onUnstage={supervisor.unstage}
-			attachment={liveAttachment?.name ?? null}
+			onAct={(item, action) => {
+				const wb = routed === null ? legacyWorkbench : routed.brokers.get(item.source);
+				if (wb === undefined || item.control === null) return;
+				const { id, kind } = item.control;
+				if (action === "drop-held" && kind === "release") wb.supervisor.unstage(id);
+				else if (item.actionable && item.source === controlId && liveMode) {
+					if (kind === "release") void wb.supervisor.release(id);
+					else if (kind === "withdraw") void wb.withdraw(id);
+					else if (kind === "discard") void wb.discard(id);
+				}
+			}}
+			attachment={routed === null ? (legacy.live?.name ?? null) : null}
+			readOnly={routed !== null && sessionView === "recorded"}
 		/>
 	);
 	const desk = <WorkspaceDesk wb={workbench} project={project} workspace={workspace} />;
@@ -675,6 +768,7 @@ export function DevelopWorkspace({
 			data-attention={field ? signal.attention : undefined}
 			data-dock={dock ? "open" : "closed"}
 			data-atmosphere={field ? atmosphere : undefined}
+			data-multi-attachment={routed !== null ? "true" : undefined}
 		>
 			{field ? <FieldLayer signal={signal} atmosphere={atmosphere} paused={paused} /> : null}
 			{streamProblem === null ? null : (
@@ -682,16 +776,24 @@ export function DevelopWorkspace({
 					<Note tone="warn">{streamProblem}</Note>
 				</div>
 			)}
-			{railWorth(attachments) || streamControl !== null ? (
+			{routed?.problem ? <Note tone="warn">{routed.problem}</Note> : null}
+			{routed !== null || railWorth(attachments) || streamControl !== null ? (
 				<div className="supervisor-line">
 					<AttachmentRail
 						attachments={attachments}
 						viewed={viewedId}
-						controlled={liveId}
+						controlled={controlId}
 						onSelect={chooseAttachment}
+						onControl={routed === null ? undefined : chooseControl}
 					/>
 					{streamControl === null ? null : <div className="supervisor-picker">{streamControl}</div>}
 				</div>
+			) : null}
+			{routed !== null && (!liveMode || (narrow && state.stage !== "activity")) ? review : null}
+			{routed !== null && sessionView === "live" && !liveMode ? (
+				<Note tone="warn">
+					No current conversation for the selected attachment. Select another attachment to read.
+				</Note>
 			) : null}
 			{narrow ? (
 				<>
@@ -736,6 +838,7 @@ export function DevelopWorkspace({
 							desk
 						) : liveMode ? (
 							<LiveConversation
+								key={liveId}
 								wb={workbench}
 								project={project}
 								workspace={workspace}
@@ -743,7 +846,7 @@ export function DevelopWorkspace({
 								arrival={arrival}
 								beacon={beacon}
 								review={review}
-								onStage={(text) => supervisor.stage(workbench.state.status?.attachment ?? "", text)}
+								controls={routed === null ? undefined : controlled}
 							/>
 						) : ompMode ? (
 							<OmpActivity omp={omp} onDetails={() => dispatch({ type: "stage", stage: "details" })} />
@@ -806,6 +909,7 @@ export function DevelopWorkspace({
 						/>
 					) : liveMode ? (
 						<LiveConversation
+							key={liveId}
 							wb={workbench}
 							project={project}
 							workspace={workspace}
@@ -813,7 +917,7 @@ export function DevelopWorkspace({
 							arrival={arrival}
 							beacon={beacon}
 							review={review}
-							onStage={(text) => supervisor.stage(workbench.state.status?.attachment ?? "", text)}
+							controls={routed === null ? undefined : controlled}
 							leading={
 								<>
 									<button

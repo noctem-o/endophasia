@@ -2,19 +2,23 @@
 // what each of them is doing, which one is being read, and which one the controls act on.
 //
 // It is a view switch and nothing else. Selecting an attachment changes what is read; it sends nothing, approves nothing and moves
-// no control. The live attachment keeps reading while a recording is shown, so an approval that arrives there is still counted
-// here — and nothing an operator decides in one attachment is ever applied to another.
+// no control. On the legacy path the live workbench keeps reading during playback; joined attachments keep only their last observation.
 import type { ReactElement } from "react";
 import type { Attachment } from "../model/supervisor.ts";
 
 const STATE_WORD: Readonly<Record<Attachment["state"], string>> = {
-	running: "running",
+	running: "working",
 	waiting: "waiting on you",
 	interrupting: "stop requested",
 	interrupted: "interrupted",
 	idle: "idle",
 	disconnected: "disconnected",
 	uncertain: "uncertain",
+	"terminal-approval": "awaiting terminal approval",
+	"operator-action": "awaiting operator action",
+	closed: "closed",
+	unavailable: "unavailable",
+	unknown: "unknown",
 	recorded: "recorded",
 };
 
@@ -47,6 +51,7 @@ export function AttachmentRail({
 	viewed,
 	controlled,
 	onSelect,
+	onControl,
 }: {
 	attachments: readonly Attachment[];
 	/** The attachment whose conversation or recording is on screen. */
@@ -54,9 +59,11 @@ export function AttachmentRail({
 	/** The attachment the controls act on: the live one, or null when this server hosts no agent. */
 	controlled: string | null;
 	onSelect(id: string): void;
+	onControl?(id: string | null): void;
 }): ReactElement | null {
-	if (!railWorth(attachments)) return null;
+	if (!railWorth(attachments) && onControl === undefined) return null;
 	const control = attachments.find((a) => a.id === controlled) ?? null;
+	const reading = attachments.find((a) => a.id === viewed) ?? null;
 	return (
 		<nav className="attachment-rail" data-testid="attachment-rail" data-controls-on={controlled ?? "none"}>
 			<ul className="rail-list" aria-label="Attachments in this window">
@@ -78,7 +85,7 @@ export function AttachmentRail({
 								aria-label={`${a.name}, ${a.kind === "live" ? "live" : "recording"}, ${STATE_WORD[a.state]}${
 									a.pending.total === 0 ? "" : `, ${a.pending.total} waiting on you`
 								}${isControlled ? ", your controls act on it" : ""}`}
-								title={`${a.name} — ${a.words}${isControlled ? " · your controls act on this attachment" : ""}${
+								title={`${a.name} — ${STATE_WORD[a.state]} · ${a.words}${isControlled ? " · your controls act on this attachment" : ""}${
 									index < 9 ? ` (Alt+${index + 1})` : ""
 								}`}
 								onClick={() => onSelect(a.id)}
@@ -89,14 +96,14 @@ export function AttachmentRail({
 									{facts(a)}
 								</span>
 								<span className="rail-state" data-state={a.state} aria-hidden="true">
-									{STATE_WORD[a.state]}
+									{a.state === "terminal-approval" ? "Approval" : STATE_WORD[a.state]}
 								</span>
 								{a.pending.total === 0 ? null : (
 									<span className="rail-pending" title={`${a.pending.total} waiting on you`}>
 										{a.pending.total}
 									</span>
 								)}
-								{isControlled ? (
+								{isControlled && onControl === undefined ? (
 									<span
 										className="rail-control"
 										aria-hidden="true"
@@ -110,6 +117,26 @@ export function AttachmentRail({
 					);
 				})}
 			</ul>
+			{onControl !== undefined && reading?.kind !== "recording" ? (
+				<label className="rail-control-picker">
+					Control
+					<select
+						aria-label="Control target"
+						data-testid="control-target"
+						value={controlled ?? ""}
+						onChange={(event) => onControl(event.currentTarget.value || null)}
+					>
+						<option value="">None selected</option>
+						{attachments
+							.filter((a) => a.kind === "live")
+							.map((a) => (
+								<option key={a.id} value={a.id} disabled={a.selectableControl !== true}>
+									{a.name}
+								</option>
+							))}
+					</select>
+				</label>
+			) : null}
 			{control === null ? null : (
 				<span className="rail-binding" data-testid="rail-binding">
 					Reading <strong className="mono">{attachments.find((a) => a.id === viewed)?.name ?? "nothing"}</strong> ·

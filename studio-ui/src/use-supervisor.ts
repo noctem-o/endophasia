@@ -4,11 +4,13 @@
 // sending be a separate, deliberate act. A held prompt is memory only, is bound to the attachment it was written for, and is never
 // dispatched by a timer, a poll, a reconnect or a change of attachment. Releasing it does not approve it either: it asks, and the
 // mode's own authority (the attached terminal, or a session grant that covers it) still decides.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Staged } from "./model/supervisor.ts";
+import type { WorkbenchReply } from "./model/workbench-wire.ts";
 
 export interface Supervisor {
 	staged: Staged[];
+	canStage: boolean;
 	/** Hold the text for one attachment. Nothing is sent. */
 	stage(attachment: string, text: string): boolean;
 	unstage(id: string): void;
@@ -18,26 +20,35 @@ export interface Supervisor {
 
 export function useSupervisor(
 	target: string | null,
+	run: string | null,
+	keepOriginalRun: boolean,
 	/** What the page asks the broker for, when the operator releases a held prompt. */
-	send: (text: string) => Promise<{ kind: string }>,
+	send: (text: string, target: string, run: string) => Promise<WorkbenchReply>,
 ): Supervisor {
-	const [held, setHeld] = useState<{ target: string; items: Staged[] } | null>(null);
-	const staged = held?.target === target ? held.items : [];
+	const [held, setHeld] = useState<{ target: string; items: (Staged & { run: string })[] } | null>(null);
+	const staged = held?.target === target ? held.items : EMPTY;
 	const counter = useRef(0);
 	const releasing = useRef(new Set<string>());
 	useEffect(() => {
-		setHeld((previous) => (previous?.target === target ? previous : null));
-	}, [target]);
+		setHeld((previous) => {
+			if (previous === null || previous.target !== target) return null;
+			if (keepOriginalRun || previous.items.every((item) => item.run === run)) return previous;
+			return { ...previous, items: previous.items.filter((item) => item.run === run) };
+		});
+	}, [target, run, keepOriginalRun]);
 
 	const stage = useCallback(
 		(owner: string, text: string) => {
-			if (target === null || text.trim() === "") return false;
+			if (target === null || run === null || text.trim() === "") return false;
 			counter.current += 1;
-			const item = { id: `held-${counter.current}`, text, attachment: owner };
-			setHeld((previous) => ({ target, items: [...(previous?.target === target ? previous.items : []), item] }));
+			const item = { id: `held-${counter.current}`, text, attachment: owner, run };
+			setHeld((previous) => ({
+				target,
+				items: [...(previous?.target === target ? previous.items : []), item],
+			}));
 			return true;
 		},
-		[target],
+		[target, run],
 	);
 	const unstage = useCallback((id: string) => {
 		setHeld((previous) =>
@@ -47,10 +58,19 @@ export function useSupervisor(
 	const release = useCallback(
 		async (id: string) => {
 			const item = staged.find((s) => s.id === id) ?? null;
-			if (item === null || releasing.current.has(id)) return false;
+			if (item === null || target === null || releasing.current.has(id)) return false;
 			releasing.current.add(id);
 			try {
-				const reply = await send(item.text);
+				const reply = await send(item.text, target, item.run);
+				if (
+					reply.kind === "failure" &&
+					(reply.code === "stale-prompt-target" ||
+						reply.code === "attachment-outcome-unknown" ||
+						(reply.status === 0 && reply.code === ""))
+				) {
+					unstage(id);
+					return false;
+				}
 				if (reply.kind !== "command") return false;
 				unstage(id);
 				return true;
@@ -58,7 +78,10 @@ export function useSupervisor(
 				releasing.current.delete(id);
 			}
 		},
-		[staged, send, unstage],
+		[staged, send, target, unstage],
 	);
-	return { staged, stage, unstage, release };
+	const canStage = target !== null && run !== null;
+	return useMemo(() => ({ staged, canStage, stage, unstage, release }), [staged, canStage, stage, unstage, release]);
 }
+
+const EMPTY: (Staged & { run: string })[] = [];

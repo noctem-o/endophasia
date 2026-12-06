@@ -703,7 +703,9 @@ export function DevelopWorkspace({
 		surface,
 		workbench: wbs.availability,
 		harness: wbs.status?.harness,
-		nativeApprovalPending: (wbs.status?.codex?.pendingNativeApprovals.length ?? 0) > 0,
+		nativeApprovalPending:
+			(wbs.status?.codex?.pendingNativeApprovals.length ?? 0) > 0 ||
+			(wbs.status?.acp?.pendingNativePermissions.length ?? 0) > 0,
 		connection: wbs.status?.connection ?? null,
 		run: wbs.status?.run ?? null,
 		unreachable: wbs.unreachable,

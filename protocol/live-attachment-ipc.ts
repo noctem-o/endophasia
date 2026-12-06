@@ -76,7 +76,7 @@ function identityOf(value: unknown): EndoLiveIpcRegistrationV0 | null {
 		!isWellFormedKindV0(id.attachmentId) ||
 		typeof id.launchId !== "string" ||
 		!/^[a-f0-9]{16}$/.test(id.launchId) ||
-		(id.harness !== "pi" && id.harness !== "codex") ||
+		(id.harness !== "pi" && id.harness !== "codex" && id.harness !== "acp") ||
 		(id.model !== null &&
 			(typeof id.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}$/.test(id.model))) ||
 		typeof id.root !== "string" ||

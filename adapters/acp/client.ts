@@ -16,12 +16,16 @@
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Readable, Writable } from "node:stream";
-import * as acp from "@agentclientprotocol/sdk";
 import type { EndoEventV0 } from "../../protocol/event.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import { checkTimeout } from "../rpc-jsonl/limits.ts";
-import { type ProcessExitV0, ProcessGroupV0 } from "../rpc-jsonl/process-group.ts";
+import {
+	type ProcessCleanupV0,
+	type ProcessExitV0,
+	ProcessGroupV0,
+	type ProcessScopeV0,
+} from "../rpc-jsonl/process-group.ts";
 import { validateAcpDefinitionV0 } from "./schema.ts";
 import {
 	ACP_LIFECYCLE_UNAVAILABLE_V0,
@@ -38,6 +42,7 @@ import {
 	summarizeModesV0,
 	translateAcpUpdateV0,
 } from "./translate.ts";
+import { acp } from "./vendor.ts";
 
 /** The one ACP protocol version this adapter speaks. Literal, not the SDK's constant, so an SDK change cannot move it. */
 export const ACP_SUPPORTED_PROTOCOL_VERSION_V0 = 1;
@@ -49,17 +54,55 @@ export interface AcpLaunchV0 {
 	/** The child's working directory; absolute. */
 	readonly cwd: string;
 	readonly env: Readonly<Record<string, string>>;
+	/** Optional live containment scope (`LIVE-PROCESS-CONTAINMENT-001`). */
+	readonly scope?: ProcessScopeV0;
 }
 
 export type AcpPermissionHandlerV0 = (
 	request: acp.RequestPermissionRequest,
 ) => acp.RequestPermissionResponse | Promise<acp.RequestPermissionResponse>;
 
+/**
+ * Validated, memory-only live `session/update` projection passed to `onLiveUpdate`.
+ * NEVER persisted into durable `endo.event.v0` events. Malformed, foreign-session, and late updates never reach this callback.
+ */
+export type AcpLiveUpdateEventV0 =
+	| {
+			readonly kind: "stable";
+			readonly variant: string;
+			readonly update: Readonly<Record<string, unknown>>;
+			readonly runOpen: boolean;
+	  }
+	| {
+			readonly kind: "unrecognized";
+			readonly variant: string;
+			readonly schemaStatus: "unstable" | "unknown";
+			readonly runOpen: boolean;
+	  };
+
+/** Settlement of an open prompt turn, reported even if the caller's promptTimeoutMs already expired. */
+export type AcpTurnSettlementV0 =
+	| { readonly kind: "responded"; readonly stopReason: AcpStopReasonV0; readonly stopRequested: boolean }
+	| { readonly kind: "refused"; readonly code: number; readonly stopRequested: boolean }
+	| { readonly kind: "fault"; readonly reason: string; readonly stopRequested: boolean }
+	| { readonly kind: "interrupted"; readonly exit: ProcessExitV0; readonly stopRequested: boolean };
+
+/** Default maximum NDJSON line length accepted from an ACP child stdout (4 MiB). */
+export const ACP_DEFAULT_MAX_LINE_BYTES_V0 = 4 * 1024 * 1024;
+
 export interface AcpClientOptionsV0 {
 	readonly launch: AcpLaunchV0;
 	/** Names this attachment in producers, e.g. "omp.default". */
 	readonly attachment: string;
 	readonly onEvent: (event: EndoEventV0) => void;
+	/** Optional memory-only live observation callback for validated updates. Throws are isolated. */
+	readonly onLiveUpdate?: (event: AcpLiveUpdateEventV0) => void;
+	/** Optional callback invoked when an open prompt turn settles (including after promptTimeoutMs). */
+	readonly onTurnSettled?: (outcome: AcpTurnSettlementV0) => void;
+	/** Optional callback invoked when the ACP stream closes unexpectedly. */
+	readonly onConnectionClosed?: () => void;
+	/** Optional callback invoked when the child process exits. */
+	readonly onProcessExit?: (exit: ProcessExitV0) => void;
 	/** Absent: every permission request is rejected or cancelled. Present: it decides, still bounded to offered options. */
 	readonly permissionHandler?: AcpPermissionHandlerV0;
 	/** initialize and session/new each. Default 30 s. */
@@ -68,6 +111,8 @@ export interface AcpClientOptionsV0 {
 	readonly promptTimeoutMs?: number;
 	/** How long close() waits for the agent to exit after its stdin closed, and again after SIGTERM. Default 2 s each. */
 	readonly closeGraceMs?: number;
+	/** Maximum single NDJSON line length accepted from stdout before failing closed. Default 4 MiB. */
+	readonly maxLineBytes?: number;
 	readonly now?: () => string;
 }
 
@@ -204,6 +249,33 @@ async function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T
 }
 
 /**
+ * Bound the length of any single NDJSON line read from child stdout so an adversarial child sending unbounded input
+ * without newlines cannot exhaust memory. Exceeding `maxLineBytes` errors the stream so `#onConnectionClosed` marks
+ * the attachment unusable, records a protocol fault, and tears down the owned process group.
+ */
+function withBoundedLines(readable: ReadableStream<Uint8Array>, maxLineBytes: number): ReadableStream<Uint8Array> {
+	let lineBytes = 0;
+	return readable.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				for (let i = 0; i < chunk.length; i += 1) {
+					if (chunk[i] === 0x0a) {
+						lineBytes = 0;
+					} else {
+						lineBytes += 1;
+						if (lineBytes > maxLineBytes) {
+							controller.error(new AcpProtocolErrorV0(`ACP stdout line exceeded ${maxLineBytes} bytes`));
+							return;
+						}
+					}
+				}
+				controller.enqueue(chunk);
+			},
+		}),
+	);
+}
+
+/**
  * The SDK's client app installs its own session-update router, which parses every `session/update` with a closed
  * union and throws on a variant it does not know: the update is logged to the console and dropped before any
  * registered handler runs. A client that must not lose an unknown update therefore takes `session/update`
@@ -274,6 +346,9 @@ export class AcpClientV0 {
 	/** The ACP stream ended under a living agent: nothing more can be asked or approved. */
 	#unusable = false;
 	#sessionCapabilities: AcpSessionCapabilitiesV0 = { list: false, resume: false, close: false };
+	#initialConfigOptions: readonly unknown[] | null = null;
+	#initialModes: unknown | null = null;
+	#cleanup: ProcessCleanupV0 | null = null;
 	/** The agent accepted session/close: the session is over, and later traffic for it is not activity. */
 	#sessionClosed = false;
 	/** session/close was sent and not yet answered: nothing new is started, traffic is still the agent's. */
@@ -284,6 +359,7 @@ export class AcpClientV0 {
 		this.#requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
 		this.#promptTimeoutMs = options.promptTimeoutMs ?? 600_000;
 		this.#closeGraceMs = options.closeGraceMs ?? 2_000;
+		const maxLineBytes = options.maxLineBytes ?? ACP_DEFAULT_MAX_LINE_BYTES_V0;
 		this.#recorder = new AcpRecorderV0({
 			attachment: options.attachment,
 			instance: randomBytes(6).toString("hex"),
@@ -295,6 +371,7 @@ export class AcpClientV0 {
 			cwd: launch.cwd,
 			env: launch.env,
 			stderr: "ignore",
+			...(launch.scope === undefined ? {} : { scope: launch.scope }),
 		});
 		// A dead child makes writes fail with EPIPE; the exit is what gets recorded, not these.
 		this.#group.stdin?.on("error", () => {});
@@ -304,7 +381,10 @@ export class AcpClientV0 {
 		const stream = withRawSessionUpdates(
 			acp.ndJsonStream(
 				Writable.toWeb(this.#group.stdin as Writable) as WritableStream<Uint8Array>,
-				Readable.toWeb(this.#group.stdout as Readable) as ReadableStream<Uint8Array>,
+				withBoundedLines(
+					Readable.toWeb(this.#group.stdout as Readable) as ReadableStream<Uint8Array>,
+					maxLineBytes,
+				),
 			),
 			(params) => this.#onUpdate(params),
 		);
@@ -371,6 +451,41 @@ export class AcpClientV0 {
 	get sessionId(): string {
 		if (this.#sessionId === null) throw new TypeError("no session is open");
 		return this.#sessionId;
+	}
+
+	/** Process-instance id assigned to this client attachment. */
+	get instanceId(): string {
+		return this.#recorder.instance;
+	}
+
+	/** Whether this client currently has an active usable connection to its open session. */
+	get connected(): boolean {
+		return !this.#closed && !this.#unusable && this.#exit === null && !this.#sessionClosed && !this.#sessionClosing;
+	}
+
+	/** Whether a prompt turn is currently open (including after promptTimeoutMs until settled or closed). */
+	get runOpen(): boolean {
+		return this.#run !== null;
+	}
+
+	/** Whether `cancel()` (or `closeSession()`) was already requested for the currently open turn. */
+	get stopRequested(): boolean {
+		return this.#run?.stopRequested ?? false;
+	}
+
+	/** Verified process cleanup result recorded by `close()`, or null before `close()` completes. */
+	get cleanup(): ProcessCleanupV0 | null {
+		return this.#cleanup;
+	}
+
+	/** Initial `configOptions` reported by `session/new` or `session/resume`, if any (private memory copy). */
+	get initialConfigOptions(): readonly unknown[] | null {
+		return this.#initialConfigOptions === null ? null : structuredClone(this.#initialConfigOptions);
+	}
+
+	/** Initial `modes` reported by `session/new` or `session/resume`, if any (private memory copy). */
+	get initialModes(): unknown | null {
+		return this.#initialModes === null ? null : structuredClone(this.#initialModes);
 	}
 
 	/** session/update counts observed since the session opened, by variant. */
@@ -497,6 +612,8 @@ export class AcpClientV0 {
 		// What the agent advertised at open, as it reported it: configuration is the agent's claim, not verified identity.
 		const configOptions = Array.isArray(response.configOptions) ? response.configOptions : undefined;
 		const modes = summarizeModesV0(response.modes);
+		this.#initialConfigOptions = configOptions === undefined ? null : structuredClone(configOptions);
+		this.#initialModes = isRecord(response.modes) ? structuredClone(response.modes) : null;
 		if (configOptions !== undefined || modes !== undefined) {
 			this.#recorder.record("session.config-observed", {
 				origin: method,
@@ -772,12 +889,14 @@ export class AcpClientV0 {
 			const fault = this.#recorder.record("harness.protocol-fault", { fault: "stop-reason-malformed" });
 			this.#recorder.derive("lifecycle.run-unclassified", { reason: "stop-reason-malformed" }, fault);
 			this.#run = null;
+			this.#notifyTurnSettled({ kind: "fault", reason: "stop-reason-malformed", stopRequested: run.stopRequested });
 			throw new AcpProtocolErrorV0("the agent's session/prompt response carries no ACP v1 stopReason");
 		}
 		const responded = this.#recorder.record("agent.prompt-responded", { stopReason, updates: { ...run.updates } });
 		const end = lifecycleEndForStopReasonV0(stopReason, run.stopRequested);
 		this.#recorder.derive(end.kind, end.payload, responded);
 		this.#run = null;
+		this.#notifyTurnSettled({ kind: "responded", stopReason, stopRequested: run.stopRequested });
 		return { stopReason, updates: { ...run.updates } };
 	}
 
@@ -801,11 +920,18 @@ export class AcpClientV0 {
 				{ cause: { source: "jsonrpc-error", code: classified.code } },
 				failed,
 			);
+			this.#run = null;
+			this.#notifyTurnSettled({ kind: "refused", code: classified.code, stopRequested: run.stopRequested });
 		} else {
 			const fault = this.#recorder.record("harness.protocol-fault", { fault: "prompt-transport-failed" });
 			this.#recorder.derive("lifecycle.run-unclassified", { reason: "prompt-transport-failed" }, fault);
+			this.#run = null;
+			this.#notifyTurnSettled({
+				kind: "fault",
+				reason: "prompt-transport-failed",
+				stopRequested: run.stopRequested,
+			});
 		}
-		this.#run = null;
 		return classified;
 	}
 
@@ -858,10 +984,47 @@ export class AcpClientV0 {
 		}
 		this.#updates[translated.variant] = (this.#updates[translated.variant] ?? 0) + 1;
 		if (this.#run !== null) this.#run.updates[translated.variant] = (this.#run.updates[translated.variant] ?? 0) + 1;
-		if (translated.kind === "delta") return;
+		if (translated.kind === "delta") {
+			this.#notifyLiveUpdate({
+				kind: "stable",
+				variant: translated.variant,
+				update: structuredClone(update as Record<string, unknown>),
+				runOpen: this.#run !== null,
+			});
+			return;
+		}
 		const event = this.#recorder.record(translated.eventKind, translated.payload);
 		if (translated.eventKind === "runtime.unrecognized-event") {
 			this.#recorder.derive("lifecycle.unrecognized-runtime-event", { runtimeEvent: translated.variant }, event);
+			this.#notifyLiveUpdate({
+				kind: "unrecognized",
+				variant: translated.variant,
+				schemaStatus: translated.payload.schemaStatus === "unstable" ? "unstable" : "unknown",
+				runOpen: this.#run !== null,
+			});
+		} else {
+			this.#notifyLiveUpdate({
+				kind: "stable",
+				variant: translated.variant,
+				update: structuredClone(update as Record<string, unknown>),
+				runOpen: this.#run !== null,
+			});
+		}
+	}
+
+	#notifyLiveUpdate(event: AcpLiveUpdateEventV0): void {
+		try {
+			this.#options.onLiveUpdate?.(event);
+		} catch {
+			// Live presentation is isolated from transport and durable recording.
+		}
+	}
+
+	#notifyTurnSettled(outcome: AcpTurnSettlementV0): void {
+		try {
+			this.#options.onTurnSettled?.(outcome);
+		} catch {
+			// Isolated from transport and durable recording.
 		}
 	}
 
@@ -981,6 +1144,9 @@ export class AcpClientV0 {
 		// Unusable at once, before the diagnostic wait: no prompt, cancel or approval gets through in the meantime.
 		this.#unusable = true;
 		for (const cancel of [...this.#pendingPermissions]) cancel();
+		try {
+			this.#options.onConnectionClosed?.();
+		} catch {}
 		await Promise.race([this.#group.exited, delay(500)]);
 		if (this.#closed || this.#exit !== null) return;
 		this.#recorder.record("harness.protocol-fault", { fault: "connection-closed" });
@@ -999,7 +1165,12 @@ export class AcpClientV0 {
 		if (run === null) {
 			// A process that ended before any session opened has nothing to detach from: the exit is recorded above, and no
 			// lifecycle event names a session that never started.
-			if (this.#sessionId === null) return;
+			if (this.#sessionId === null) {
+				try {
+					this.#options.onProcessExit?.(exit);
+				} catch {}
+				return;
+			}
 			this.#recorder.derive(
 				"lifecycle.detached",
 				{
@@ -1023,7 +1194,11 @@ export class AcpClientV0 {
 				recorded,
 			);
 			this.#run = null;
+			this.#notifyTurnSettled({ kind: "interrupted", exit, stopRequested: run.stopRequested });
 		}
+		try {
+			this.#options.onProcessExit?.(exit);
+		} catch {}
 	}
 
 	/**
@@ -1045,7 +1220,7 @@ export class AcpClientV0 {
 				await Promise.race([this.#group.exited, delay(this.#closeGraceMs)]);
 			}
 			// Always: a command that exited by itself can leave descendants in its group.
-			await this.#group.release();
+			this.#cleanup = await this.#group.release();
 			return this.#group.exited;
 		})();
 		return this.#closing;

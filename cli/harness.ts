@@ -534,19 +534,54 @@ async function attachWithControl(
 	summarize(parsed, session.piSessionId, disposition === null ? null : { disposition, settled: null }, 0);
 }
 
-const DEVELOP_VALUE_FLAGS = new Set([...VALUE_FLAGS, "--root", "--harness", "--executable", "--effort", "--sandbox"]);
-const DEVELOP_CODEX_DISALLOWED_FLAGS = new Set(["--pi", "--provider", "--tools", "--prompt", "--wait"]);
+const DEVELOP_VALUE_FLAGS = new Set([
+	...VALUE_FLAGS,
+	"--root",
+	"--harness",
+	"--executable",
+	"--effort",
+	"--sandbox",
+	"--agent-command",
+	"--agent-arg",
+	"--env-pass",
+]);
+const DEVELOP_CODEX_DISALLOWED_FLAGS = new Set([
+	"--pi",
+	"--provider",
+	"--tools",
+	"--prompt",
+	"--wait",
+	"--agent-command",
+	"--agent-arg",
+	"--env-pass",
+]);
+const DEVELOP_ACP_DISALLOWED_FLAGS = new Set([
+	"--pi",
+	"--provider",
+	"--model",
+	"--tools",
+	"--prompt",
+	"--wait",
+	"--executable",
+	"--effort",
+	"--sandbox",
+	"--ephemeral",
+]);
 
-function extractDevelopHarness(argv: readonly string[]): { harness: "pi" | "codex"; rest: string[] } {
-	let harness: "pi" | "codex" = "pi";
+function extractDevelopHarness(argv: readonly string[]): { harness: "pi" | "codex" | "acp"; rest: string[] } {
+	let harness: "pi" | "codex" | "acp" = "pi";
 	const rest: string[] = [];
 	for (let i = 0; i < argv.length; i += 1) {
 		const token = argv[i]!;
+		if (token === "--") {
+			rest.push(...argv.slice(i));
+			break;
+		}
 		if (token === "--harness") {
 			const val = argv[i + 1];
-			if (val === undefined) throw new TypeError("the flag --harness needs a value (pi or codex)");
-			if (val !== "pi" && val !== "codex")
-				throw new TypeError(`unknown --harness value "${val}" (expected pi or codex)`);
+			if (val === undefined) throw new TypeError("the flag --harness needs a value (pi, codex or acp)");
+			if (val !== "pi" && val !== "codex" && val !== "acp")
+				throw new TypeError(`unknown --harness value "${val}" (expected pi, codex or acp)`);
 			harness = val;
 			i += 1;
 			continue;
@@ -562,8 +597,8 @@ function extractDevelopHarness(argv: readonly string[]): { harness: "pi" | "code
 
 /**
  * `endo develop [...]`: the everyday spelling of `endo harness attach [...] --control --workbench` (DEVELOP-UX-001) for Pi,
- * or with `--harness codex`, a Strict-only live Codex workbench (`endo codex session --workbench`).
- * One-word `endo develop` remains Pi unchanged; `--harness codex` refuses Everyday/Protected modes explicitly.
+ * with `--harness codex` a live Codex workbench (`endo codex session --workbench`), or with `--harness acp` a live ACP v1
+ * workbench (`endo acp session --workbench`). One-word `endo develop` remains Pi unchanged.
  */
 export async function developCommand(argv: readonly string[]): Promise<void> {
 	if (endoIsHelpV0(argv)) {
@@ -574,6 +609,7 @@ export async function developCommand(argv: readonly string[]): Promise<void> {
 	if (harness === "codex") {
 		for (let i = 0; i < rest.length; i += 1) {
 			const token = rest[i]!;
+			if (token === "--") break;
 			if (DEVELOP_CODEX_DISALLOWED_FLAGS.has(token)) {
 				throw new TypeError(`flag ${token} is not supported with \`endo develop --harness codex\``);
 			}
@@ -581,6 +617,26 @@ export async function developCommand(argv: readonly string[]): Promise<void> {
 		}
 		const { codexSessionCommand } = await import("./codex.ts");
 		return codexSessionCommand([...rest, "--workbench"]);
+	}
+	if (harness === "acp") {
+		let passthroughIdx = -1;
+		for (let i = 0; i < rest.length; i += 1) {
+			const token = rest[i]!;
+			if (token === "--") {
+				passthroughIdx = i;
+				break;
+			}
+			if (DEVELOP_ACP_DISALLOWED_FLAGS.has(token)) {
+				throw new TypeError(`flag ${token} is not supported with \`endo develop --harness acp\``);
+			}
+			if (DEVELOP_VALUE_FLAGS.has(token)) i += 1;
+		}
+		const { acpSessionCommand } = await import("./acp.ts");
+		const withWorkbench =
+			passthroughIdx === -1
+				? [...rest, "--workbench"]
+				: [...rest.slice(0, passthroughIdx), "--workbench", ...rest.slice(passthroughIdx)];
+		return acpSessionCommand(withWorkbench);
 	}
 	return attach(rest, true);
 }

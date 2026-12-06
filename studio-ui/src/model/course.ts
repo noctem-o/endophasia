@@ -245,7 +245,7 @@ export function liveCourse(s: WorkbenchState): LiveCourse {
 					: moving.state === "dispatching"
 						? "sending"
 						: "sent";
-	const runtimeName = status?.harness === "codex" ? "Codex" : "Pi";
+	const runtimeName = status?.harness === "codex" ? "Codex" : status?.harness === "acp" ? "ACP" : "Pi";
 	const name = operation === null ? "" : OPERATION_NAME[operation];
 	const requestLane: CourseLane = {
 		id: "request",

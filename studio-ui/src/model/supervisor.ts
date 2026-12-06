@@ -61,7 +61,7 @@ export interface Attachment {
 	/** What the operator calls it: the attachment name the broker records. */
 	name: string;
 	kind: "live" | "recording";
-	harness: "pi" | "codex" | null;
+	harness: "pi" | "codex" | "acp" | null;
 	model: string | null;
 	project: string | null;
 	/** The interaction mode IN EFFECT, never the one asked for. */
@@ -111,7 +111,7 @@ export function liveAttachment(state: WorkbenchState): Attachment | null {
 		name: status.attachment,
 		kind: "live",
 		harness: status.harness,
-		model: status.codex?.model ?? null,
+		model: status.codex?.model ?? status.acp?.model ?? null,
 		project: path === null ? null : basename(path),
 		mode: view === null ? status.mode.effective : view.mode.effective,
 		protection: view === null ? status.protection : view.protection,
@@ -211,7 +211,8 @@ function pendingOf(status: WorkbenchStatus): AttachmentPending {
 	const prompt = status.command !== null && status.command.state === "awaiting-approval";
 	const attempt = prompt && status.command?.attempt !== null;
 	const interventions = status.interventions.filter((i) => i.state === "awaiting-approval").length;
-	const native = status.codex?.pendingNativeApprovals.length ?? 0;
+	const native =
+		(status.codex?.pendingNativeApprovals.length ?? 0) + (status.acp?.pendingNativePermissions.length ?? 0);
 	return {
 		prompt: prompt && !attempt,
 		attempt,
@@ -530,6 +531,33 @@ export function reviewItems(
 				],
 			});
 		}
+		for (const p of status.acp?.pendingNativePermissions ?? []) {
+			out.push({
+				id: `native-acp:${p.requestId}`,
+				kind: "native",
+				action: `${p.toolTitle ?? p.toolKind ?? "Permission"} requested by ACP agent`,
+				target: `${status.attachment} · session/request_permission`,
+				scope: p.offersPersistentPolicy
+					? "one-shot only in Endophasia tranche 1 (persistent options withheld) · resolve in attached terminal"
+					: "one-shot decision · resolve in attached terminal",
+				consequence:
+					"Native ACP permission requests are decided ONLY in the attached terminal; this page shows a read-only summary.",
+				approval: "terminal",
+				expiresAtMs: null,
+				digest: null,
+				text: p.summary,
+				control: null,
+				detail: [
+					{ label: "request", value: p.requestId },
+					...(p.toolCallId === null ? [] : [{ label: "tool call", value: p.toolCallId }]),
+					...(p.toolKind === null ? [] : [{ label: "tool kind", value: p.toolKind }]),
+					...p.options.map((o) => ({
+						label: o.oneShot ? "option" : "withheld option",
+						value: `${o.name} (${o.kind})`,
+					})),
+				],
+			});
+		}
 	}
 	for (const s of staged) {
 		if (liveName !== null && s.attachment !== liveName) continue;
@@ -552,18 +580,20 @@ export function reviewItems(
 	return out;
 }
 
-const interventionAction = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex"): string =>
+const interventionAction = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex" | "acp"): string =>
 	operation === "stop"
 		? `stop the run that is open in ${harnessDisplayName(harness)}`
 		: operation === "steer"
 			? `steer the run that is open in ${harnessDisplayName(harness)}`
 			: `queue a follow-up for ${harnessDisplayName(harness)}`;
 
-const interventionConsequence = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex"): string =>
+const interventionConsequence = (operation: "steer" | "queue" | "stop", harness: "pi" | "codex" | "acp"): string =>
 	operation === "stop"
 		? harness === "codex"
 			? "Codex interrupts the turn named above; a later turn is untouched"
-			: "Pi aborts the run that is open and answers when it is idle; a later run is untouched"
+			: harness === "acp"
+				? "Exact Studio Stop is unavailable for ACP v1; use terminal cancel instead"
+				: "Pi aborts the run that is open and answers when it is idle; a later run is untouched"
 		: operation === "steer"
 			? "it changes the run that is open, so it becomes part of what that run's evidence reflects"
 			: "it waits for the run that is open to end, then becomes a turn of its own";

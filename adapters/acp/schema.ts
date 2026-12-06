@@ -14,9 +14,7 @@
 // variant, or one the schema marks UNSTABLE) are not validated and not malformed; they are the caller's to observe.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
+import { Ajv2020, readAcpSchemaBytesV0, type ValidateFunction } from "./vendor.ts";
 
 /** The exact revision this adapter's mapping claims to understand. */
 export const ACP_SCHEMA_V0 = Object.freeze({
@@ -171,9 +169,8 @@ const compiled = new Map<string, ValidateFunction>();
 
 /** The pinned schema as a fresh object (callers cannot change what later validation sees). */
 export function readAcpSchemaV0(): { document: AcpSchemaDocumentV0; sha256: string } {
-	const path = createRequire(import.meta.url).resolve(ACP_SCHEMA_V0.exportPath);
-	const bytes = readFileSync(path);
-	return { document: JSON.parse(bytes.toString("utf8")) as AcpSchemaDocumentV0, sha256: sha256(bytes) };
+	const bytes = readAcpSchemaBytesV0();
+	return { document: JSON.parse(Buffer.from(bytes).toString("utf8")) as AcpSchemaDocumentV0, sha256: sha256(bytes) };
 }
 
 /** Throws unless `digest` is the digest of the schema revision this adapter's mapping was written against. */

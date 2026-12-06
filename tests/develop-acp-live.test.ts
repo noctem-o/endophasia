@@ -1,0 +1,941 @@
+/**
+ * Deterministic verification and conformance suite for `DEVELOP-ACP-LIVE-001` (Native ACP v1 Live Attachment).
+ *
+ * Covers:
+ * - Reusable `runDevelopAdapterConformanceSuiteV0` directly against production `AcpDevelopAdapterV0` (`mode: "production"`).
+ * - ACP-L01: Explicit launch, ACP v1 negotiation, honest reduced fingerprint confidence, fail-closed handshake rejections.
+ * - ACP-L02: Idle prompt, streaming assistant text, runtime-provided thoughts (`reasoning-summary`), tool activity,
+ *            plan updates, context usage, honest unsupported content placeholders, terminal settlement.
+ * - ACP-L03: Multiple sequential prompt turns within the same native session and same OS process PID.
+ * - ACP-L04: Everyday-first standing authority vs Strict per-prompt terminal confirmation; cross-harness authority isolation.
+ * - ACP-L05: Async admission-window and concurrency barriers (stale idle generation, concurrent admission, revocation,
+ *            instance rotation during prep, no implicit queuing while active).
+ * - ACP-L06: Native `session/request_permission` handling (`allow_once`, `reject_once`, `cancel`, persistent option
+ *            withholding, empty/duplicate option IDs, missing handler, Everyday non-auto-approval, no browser route).
+ * - ACP-L07: Terminal-only cancellation (`requestTerminalCancel`), cancel vs normal completion race, prompt timeout
+ *            uncertainty blocking (no automatic retry), transport loss, bounded process-group teardown.
+ * - ACP-L10: Evidence integrity, source attribution, capability standing, privacy boundary (zero raw private text in
+ *            durable event store), and neutral DEVELOP presentation (`presentLiveAcp` / `presentLiveWorkbenchSession`).
+ * - ACP-L11: Memory-only transcript cleared on disconnect/detach/dispose; stale grants rejected; recording stays readable.
+ * - ACP-L12: Malformed frames, unknown update variants, foreign-session update rejection, excessive stdout line guard,
+ *            unexpected child exit.
+ */
+
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { AcpLiveControllerV0 } from "../adapters/acp/controller.ts";
+import {
+	ACP_LIVE_CONTROL_PATH_V0,
+	AcpDevelopAdapterV0,
+	type AcpNativePermissionHandlerV0,
+} from "../adapters/acp/develop-adapter.ts";
+import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permissions.ts";
+import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
+import { buildAcpChildEnvV0 } from "../cli/acp.ts";
+import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
+import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
+import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
+import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
+import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
+import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
+import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+
+const FAKE_ACP_AGENT = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
+
+const tempDirs: string[] = [];
+const cleanups: (() => Promise<void> | void)[] = [];
+
+function makeTempDir(prefix = "endo-acp-live-"): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(async () => {
+	while (cleanups.length > 0) {
+		await cleanups.pop()!();
+	}
+	while (tempDirs.length > 0) {
+		rmSync(tempDirs.pop()!, { recursive: true, force: true });
+	}
+});
+
+function fakeAcpEnv(extra: Record<string, string> = {}): Record<string, string> {
+	return {
+		PATH: process.env.PATH ?? "",
+		HOME: process.env.HOME ?? "",
+		...extra,
+	};
+}
+
+function brokerReq(
+	broker: AcpWorkbenchBrokerV0,
+	method: "GET" | "POST",
+	route: readonly string[],
+	options: {
+		query?: string;
+		grant?: string | null;
+		body?: unknown;
+		target?: string;
+		promptTarget?: string;
+	} = {},
+) {
+	return broker.handle({
+		method,
+		route: [...route],
+		query: options.query ?? "",
+		grant: options.grant ?? null,
+		body: options.body ?? null,
+		...(options.target === undefined ? {} : { target: options.target }),
+		...(options.promptTarget === undefined ? {} : { promptTarget: options.promptTarget }),
+	});
+}
+
+function createAdapterFixture(
+	options: {
+		mode?: string;
+		attachmentId?: string;
+		extraEnv?: Record<string, string>;
+		onNativePermissionRequest?: AcpNativePermissionHandlerV0;
+		promptTimeoutMs?: number;
+		requestTimeoutMs?: number;
+		maxLineBytes?: number;
+		now?: () => number;
+		staleEvidenceReason?: () => string | null;
+	} = {},
+) {
+	const root = makeTempDir("endo-acp-store-");
+	const projectScope = makeTempDir("endo-acp-ws-");
+	const outFile = join(makeTempDir("endo-acp-out-"), "agent.jsonl");
+	initEndoEventStoreV0(root);
+	const attachmentId = options.attachmentId ?? "acp.test";
+	const adapter = new AcpDevelopAdapterV0({
+		root,
+		attachmentId,
+		projectScope,
+		command: process.execPath,
+		args: [FAKE_ACP_AGENT],
+		env: fakeAcpEnv({
+			FAKE_ACP_MODE: options.mode ?? "live-multi",
+			FAKE_ACP_CONFIG: "1",
+			FAKE_ACP_OUT: outFile,
+			...(options.extraEnv ?? {}),
+		}),
+		...(options.onNativePermissionRequest === undefined
+			? {}
+			: { onNativePermissionRequest: options.onNativePermissionRequest }),
+		...(options.promptTimeoutMs === undefined ? {} : { promptTimeoutMs: options.promptTimeoutMs }),
+		...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
+		...(options.maxLineBytes === undefined ? {} : { maxLineBytes: options.maxLineBytes }),
+		...(options.now === undefined ? {} : { now: options.now }),
+		...(options.staleEvidenceReason === undefined ? {} : { staleEvidenceReason: options.staleEvidenceReason }),
+	});
+	const readNotes = (): Record<string, unknown>[] =>
+		existsSync(outFile)
+			? readFileSync(outFile, "utf8")
+					.trim()
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line) as Record<string, unknown>)
+			: [];
+	return { root, projectScope, attachmentId, outFile, adapter, readNotes };
+}
+
+async function pollUntil<T>(fn: () => T | Promise<T>, predicate: (value: T) => boolean, timeoutMs = 8_000): Promise<T> {
+	const deadline = Date.now() + timeoutMs;
+	let last: T;
+	for (;;) {
+		last = await fn();
+		if (predicate(last)) return last;
+		if (Date.now() >= deadline) {
+			throw new Error(`pollUntil timed out after ${timeoutMs}ms; last=${JSON.stringify(last)}`);
+		}
+		await new Promise((r) => setTimeout(r, 20));
+	}
+}
+
+async function waitForIdle(adapter: AcpDevelopAdapterV0, timeoutMs = 8_000): Promise<void> {
+	await pollUntil(
+		() => !adapter.runActive,
+		(idle) => idle,
+		timeoutMs,
+	);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 1. Reusable operational adapter conformance suite against production AcpDevelopAdapterV0 (`mode: "production"`)
+// ---------------------------------------------------------------------------------------------------------------
+
+runDevelopAdapterConformanceSuiteV0({
+	name: "AcpDevelopAdapterV0 (production adapter + deterministic fake ACP v1 agent)",
+	mode: "production",
+	async createReady() {
+		const nowMs = Date.parse("2026-12-06T12:00:00.000Z");
+		const fx = createAdapterFixture({
+			mode: "live-multi",
+			now: () => nowMs,
+		});
+		await fx.adapter.open();
+		return {
+			adapter: fx.adapter,
+			nowMs: () => nowMs,
+			authorize(request, overrides) {
+				return buildOperatorProofV0({ adapter: fx.adapter, request, nowMs, overrides });
+			},
+			rotateInstance() {
+				return fx.adapter.rotateInstance();
+			},
+			disconnect(reason?: string) {
+				fx.adapter.markDisconnected(reason ?? "simulated disconnect");
+			},
+			invalidateEvidence(reason: string) {
+				fx.adapter.invalidateEvidence(reason);
+			},
+			injectObservation(obs) {
+				fx.adapter.injectGuardedObservation(obs);
+			},
+			async cleanup() {
+				await fx.adapter.close();
+			},
+		};
+	},
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L01: Launch, ACP v1 protocol negotiation, reduced fingerprint, fail-closed handshakes
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L01 — Launch, protocol negotiation, and fail-closed handshakes", () => {
+	it("negotiates ACP v1, records reduced-confidence fingerprint and capability evidence, and preserves explicit env", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		const opened = await fx.adapter.open();
+
+		expect(opened.initialize.protocolVersion).toBe(1);
+		expect(opened.sessionId).toBe("fake-session-1");
+		expect(opened.fingerprint.identity.confidence).toBe("reduced");
+		const d = fx.adapter.describe();
+		expect(d.harness.family).toBe("acp");
+		expect(d.session.source).toBe("acp-live");
+		expect(d.controlPath).toBe(ACP_LIVE_CONTROL_PATH_V0);
+		expect(d.everydayAuthority).toEqual({ controlPath: ACP_LIVE_CONTROL_PATH_V0, source: "acp-live" });
+		expect(d.operations.prompt.capability.standing).toBe("admitted");
+		expect(d.operations.prompt.delivery).toBe("idle-only");
+		expect(d.operations.steer.capability.standing).toBe("unsupported");
+		expect(d.operations.queue.capability.standing).toBe("unsupported");
+		expect(d.operations.stop.capability.standing).toBe("unavailable");
+		expect(d.operations.resume.capability.standing).toBe("unsupported");
+
+		// Explicit env boundary: no leaked unrelated variables.
+		const notes = fx.readNotes();
+		expect(notes.some((n) => n.leakProbe === null)).toBe(true);
+		const childEnv = buildAcpChildEnvV0(["CUSTOM_VAR"], {
+			PATH: "/usr/bin",
+			HOME: "/tmp/h",
+			CUSTOM_VAR: "ok",
+			SECRET_KEY: "must-not-pass",
+		});
+		expect(childEnv).toEqual({ PATH: "/usr/bin", HOME: "/tmp/h", CUSTOM_VAR: "ok" });
+
+		// Registry recorded fingerprint and capability state.
+		const reg = openEndoHarnessRegistryV0(fx.root, fx.attachmentId, { readOnly: true });
+		expect(reg.list("fingerprint").length).toBeGreaterThanOrEqual(1);
+		expect(reg.last("state")?.capabilities.find((c) => c.capability === "acp.session.prompt")?.status).toBe(
+			"admitted",
+		);
+	});
+
+	it("fails closed when agent negotiates unsupported protocolVersion 2, omits sessionId, or refuses session/new", async () => {
+		for (const mode of ["version-2", "init-missing-session-id", "new-refuse", "exit-after-init"]) {
+			const fx = createAdapterFixture({ mode, requestTimeoutMs: 5_000 });
+			cleanups.push(() => fx.adapter.close().then(() => {}));
+			await expect(fx.adapter.open()).rejects.toThrow();
+			expect(fx.adapter.snapshot().connection.state).toBe("disconnected");
+		}
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L02 & ACP-L03: Streaming observation, thoughts, tools, plan, usage, and sequential turns on same PID/session
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and sequential turns", () => {
+	it("streams assistant text, runtime-provided thoughts, correlated tools, plan, usage, and supports multiple sequential turns on the same session and PID", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+
+		await fx.adapter.open();
+		const issued = broker.issuePairingCode({ control: true });
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+		expect(paired.status).toBe(200);
+		const grant = (paired.body as { grant: string }).grant;
+
+		// Run 3 sequential prompt turns on the same ACP session.
+		for (const [idx, msg] of [
+			[1, "First turn prompt"],
+			[2, "Second turn prompt"],
+			[3, "Third turn prompt"],
+		] as const) {
+			const epochBefore = fx.adapter.promptIdleEpoch;
+			const pt = await brokerReq(broker, "GET", ["prompt", "target"], { grant });
+			const promptTarget = (pt.body as { idleGeneration: string }).idleGeneration;
+			const target = (pt.body as { target: string }).target;
+
+			const res = await brokerReq(broker, "POST", ["prompt", "propose"], {
+				grant,
+				target,
+				promptTarget,
+				body: { message: msg, nonce: `seq_turn_nonce_0000${idx}` },
+			});
+			expect(res.status).toBe(202);
+			const proposalId = (res.body as { proposalId: string }).proposalId;
+
+			const finalCmd = await pollUntil(
+				async () =>
+					(await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as {
+						state: string;
+						authorizedBy: string | null;
+					},
+				(v) => v.state === "accepted" || v.state === "refused",
+			);
+			expect(finalCmd.state).toBe("accepted");
+			expect(finalCmd.authorizedBy).toBe("session-grant");
+			await waitForIdle(fx.adapter);
+			expect(fx.adapter.promptIdleEpoch).toBeGreaterThan(epochBefore ?? -1);
+		}
+
+		// Verify all 3 turns ran in the SAME process PID and SAME native sessionId.
+		const turns = fx.readNotes().filter((n) => typeof n.liveTurn === "number");
+		expect(turns).toHaveLength(3);
+		expect(new Set(turns.map((t) => t.pid)).size).toBe(1);
+		expect(new Set(turns.map((t) => t.sessionId))).toEqual(new Set(["fake-session-1"]));
+
+		// Verify validated wire status and transcript shapes.
+		const stRes = await brokerReq(broker, "GET", ["status"], { grant });
+		const st = readWorkbenchStatus(stRes.body, true);
+		expect(st).not.toBeNull();
+		expect(st?.harness).toBe("acp");
+		expect(st?.acp?.protocolVersion).toBe(1);
+		expect(st?.acp?.agentName).toBe("fake-acp-agent");
+		expect(st?.acp?.model).toBe("m1");
+		expect(st?.acp?.currentModeId).toBe("code");
+		expect(st?.acp?.contextUsage).toEqual({ used: 3600, size: 128000, cost: { amount: 0.06, currency: "USD" } });
+		expect(st?.acp?.plan).toEqual({ total: 2, pending: 0, inProgress: 1, completed: 1 });
+		expect(st?.offers.steer.offered).toBe(false);
+		expect(st?.offers.queue.offered).toBe(false);
+		expect(st?.offers.stop.offered).toBe(false);
+
+		const txRes = await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant });
+		const tx = readWorkbenchTranscript(txRes.body);
+		expect(tx).not.toBeNull();
+		const assistantMsgs = tx!.items.filter((i) => i.kind === "message" && i.role === "assistant");
+		expect(assistantMsgs).toHaveLength(3);
+		// Thought chunks are explicitly labelled `reasoning-summary` (runtime-provided).
+		const reasoningParts = assistantMsgs.flatMap((m) =>
+			m.kind === "message" ? m.parts.filter((p) => p.kind === "reasoning") : [],
+		);
+		expect(reasoningParts).toHaveLength(3);
+		expect(reasoningParts.every((p) => p.kind === "reasoning" && p.provenance === "reasoning-summary")).toBe(true);
+		// Correlated tool calls appear with `source: "acp-live"`.
+		const toolItems = tx!.items.filter((i) => i.kind === "tool");
+		expect(toolItems.length).toBeGreaterThanOrEqual(6);
+		expect(toolItems.every((t) => t.kind === "tool" && t.source === "acp-live")).toBe(true);
+	});
+
+	it("renders unsupported content blocks as honest bounded placeholders", async () => {
+		const fx = createAdapterFixture({ mode: "unsupported-content" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+		const issued = broker.issuePairingCode({ control: true });
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+		const grant = (paired.body as { grant: string }).grant;
+		const out = await broker.controller.requestPrompt("check unsupported blocks");
+		expect(out.status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		const tx = readWorkbenchTranscript(
+			(await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant })).body,
+		);
+		expect(tx).not.toBeNull();
+		const serialized = JSON.stringify(tx!.items);
+		expect(serialized).toContain("[unsupported content: image]");
+		expect(serialized).toContain("[unsupported content: resource_link]");
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L04: Everyday vs Strict authority, cross-harness isolation, explicit refusal of unsupported routes
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L04 — Everyday vs Strict authority and cross-harness isolation", () => {
+	it("enforces Strict terminal confirmation and refuses unsupported steer/queue/stop/attempt/native-permission routes", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		let terminalCalls = 0;
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "strict", workspaceRoot: fx.projectScope },
+			approver: async () => {
+				terminalCalls += 1;
+				return { approved: true, mechanism: "terminal-phrase" };
+			},
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+
+		// Strict mode refuses granting standing session authority.
+		const issued = broker.issuePairingCode({ control: true });
+		expect(issued.authority).toBeNull();
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+		const grant = (paired.body as { grant: string }).grant;
+
+		// Prompt must ask the terminal approver.
+		const res = await brokerReq(broker, "POST", ["prompt", "propose"], {
+			grant,
+			body: { message: "Strict mode prompt", nonce: "strict_nonce_00001" },
+		});
+		expect(res.status).toBe(202);
+		const proposalId = (res.body as { proposalId: string }).proposalId;
+		const done = await pollUntil(
+			async () =>
+				(await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as {
+					state: string;
+					authorizedBy: string | null;
+				},
+			(v) => v.state === "accepted",
+		);
+		expect(done.authorizedBy).toBe("terminal");
+		expect(terminalCalls).toBe(1);
+		await waitForIdle(fx.adapter);
+
+		// Unsupported routes fail closed explicitly.
+		for (const [route, body] of [
+			[["intervention", "propose"], { operation: "steer", message: "x", nonce: "nonce_steer_0000001" }],
+			[["interrupt", "request"], { targetTurnId: "t1", nonce: "nonce_stop_00000001" }],
+			[["attempt", "propose"], { attemptId: "endo.attempt.00000000000000000000000000000000" }],
+		] as const) {
+			const r = await brokerReq(broker, "POST", route, { grant, body });
+			expect(r.status).toBe(409);
+			expect(r.body).toMatchObject({ error: "not-offered" });
+		}
+		// No browser route to approve native ACP permissions exists.
+		const permRoute = await brokerReq(broker, "POST", ["native-permission", "decide"], {
+			grant,
+			body: { decision: "accept" },
+		});
+		expect(permRoute.status).toBe(404);
+
+		// Cross-harness authority proof (e.g. Pi or Codex controlPath/source) is rejected by ACP adapter.
+		const req = { kind: "prompt" as const, message: "forged" };
+		const piForged = buildOperatorProofV0({
+			adapter: fx.adapter,
+			request: req,
+			nowMs: Date.now(),
+			overrides: { controlPath: "pi-workbench-broker", source: "pi-live" },
+		});
+		expect(fx.adapter.admitOperation(req, piForged, { mode: "production" })).toMatchObject({
+			admitted: false,
+		});
+		const codexForged = buildOperatorProofV0({
+			adapter: fx.adapter,
+			request: req,
+			nowMs: Date.now(),
+			overrides: { controlPath: "codex-live-controller", source: "codex-live" },
+		});
+		expect(fx.adapter.admitOperation(req, codexForged, { mode: "production" })).toMatchObject({
+			admitted: false,
+		});
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L05: Async admission-window and concurrency barriers
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L05 — Async admission-window, stale idle generation, revocation, and concurrency barriers", () => {
+	it("rejects stale idleGeneration, concurrent active prompts, revoked authority, and instance replacement during prep", async () => {
+		const triggerDir = makeTempDir("endo-acp-trig-");
+		const triggerFile = join(triggerDir, "release");
+		const fx = createAdapterFixture({
+			mode: "live-hold",
+			extraEnv: { FAKE_ACP_TRIGGER_FILE: triggerFile },
+		});
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			writeFileSync(triggerFile, "1");
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+
+		const issued = broker.issuePairingCode({ control: true });
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+		const grant = (paired.body as { grant: string }).grant;
+		const pt1 = (await brokerReq(broker, "GET", ["prompt", "target"], { grant })).body as {
+			target: string;
+			idleGeneration: string;
+		};
+
+		// 1. Start first prompt (holds active until triggerFile exists).
+		const p1 = await brokerReq(broker, "POST", ["prompt", "propose"], {
+			grant,
+			target: pt1.target,
+			promptTarget: pt1.idleGeneration,
+			body: { message: "Hold turn 1", nonce: "hold_nonce_00000001" },
+		});
+		expect(p1.status).toBe(202);
+		await pollUntil(
+			() => fx.readNotes().some((n) => n.liveHoldStarted === 1),
+			(v) => v,
+		);
+
+		// 2. While active: a second prompt is rejected (idle-only, no implicit queuing).
+		const p2 = await brokerReq(broker, "POST", ["prompt", "propose"], {
+			grant,
+			target: pt1.target,
+			promptTarget: pt1.idleGeneration,
+			body: { message: "Must not queue", nonce: "hold_nonce_00000002" },
+		});
+		expect(p2.status).toBe(409);
+
+		// Release turn 1 and wait for settlement.
+		writeFileSync(triggerFile, "1");
+		await waitForIdle(fx.adapter);
+
+		// 3. Reusing the OLD idleGeneration from before turn 1 must fail closed as stale-prompt-target!
+		const pStale = await brokerReq(broker, "POST", ["prompt", "propose"], {
+			grant,
+			target: pt1.target,
+			promptTarget: pt1.idleGeneration,
+			body: { message: "Stale generation", nonce: "hold_nonce_00000003" },
+		});
+		expect(pStale.status).toBe(409);
+		expect(pStale.body).toMatchObject({ error: "stale-prompt-target" });
+
+		// 4. Revoke authority before dispatch -> controller refuses cleanly.
+		let releaseApproval!: () => void;
+		const approvalBarrier = new Promise<void>((r) => {
+			releaseApproval = r;
+		});
+		let permitFlag = true;
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => {
+				await approvalBarrier;
+				return {
+					approved: true,
+					mechanism: "session-authority",
+					authorityId: "endo.evidence.workbench-session-authority-00000000000000000000000000000001",
+					permitsDispatch: () => permitFlag,
+				};
+			},
+		});
+		const epochBeforeRevoke = fx.adapter.promptIdleEpoch;
+		const pendingRevoked = ctrl.requestPrompt(
+			"After revocation",
+			undefined,
+			undefined,
+			epochBeforeRevoke ?? undefined,
+		);
+		permitFlag = false; // Revoked while awaiting approval!
+		releaseApproval();
+		const revokedOut = await pendingRevoked;
+		expect(revokedOut).toMatchObject({ status: "refused", code: "missing-authority" });
+
+		// 5. Instance rotation during async approval prep -> fails closed as stale-instance!
+		let releaseRotate!: () => void;
+		const rotateBarrier = new Promise<void>((r) => {
+			releaseRotate = r;
+		});
+		const ctrl2 = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => {
+				await rotateBarrier;
+				return { approved: true, mechanism: "terminal-phrase" };
+			},
+		});
+		const pendingRotated = ctrl2.requestPrompt("Across instance swap");
+		await new Promise((r) => setTimeout(r, 15));
+		fx.adapter.rotateInstance();
+		releaseRotate();
+		const rotatedOut = await pendingRotated;
+		expect(rotatedOut).toMatchObject({ status: "refused", code: "stale-attachment" });
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L06: Native ACP `session/request_permission` handling
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L06 — Native ACP permission request handling", () => {
+	it("supports allow_once, reject_once, and cancel; withholds persistent options; Everyday never auto-approves", async () => {
+		for (const [decision, expectedOutcome] of [
+			["accept", { outcome: "selected", optionId: "opt_allow_once" }],
+			["decline", { outcome: "selected", optionId: "opt_reject_once" }],
+			["cancel", { outcome: "cancelled" }],
+		] as const) {
+			let handlerCalled = 0;
+			let sawPersistentFlag = false;
+			const fx = createAdapterFixture({
+				mode: "live-permission",
+				onNativePermissionRequest: async (req) => {
+					handlerCalled += 1;
+					sawPersistentFlag = req.offersPersistentPolicy;
+					return buildAcpNativePermissionDecisionV0({ request: req.normalized, decision });
+				},
+			});
+			const broker = new AcpWorkbenchBrokerV0({
+				adapter: fx.adapter,
+				control: { mode: "everyday", workspaceRoot: fx.projectScope },
+				approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			cleanups.push(async () => {
+				await broker.dispose();
+				await fx.adapter.close();
+			});
+			await fx.adapter.open();
+
+			// Grant Everyday standing authority — must NEVER auto-approve native ACP permissions.
+			const issued = broker.issuePairingCode({ control: true });
+			const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+			const grant = (paired.body as { grant: string }).grant;
+			const pt = (await brokerReq(broker, "GET", ["prompt", "target"], { grant })).body as {
+				target: string;
+				idleGeneration: string;
+			};
+			const p = await brokerReq(broker, "POST", ["prompt", "propose"], {
+				grant,
+				target: pt.target,
+				promptTarget: pt.idleGeneration,
+				body: { message: `test ${decision}`, nonce: `perm_nonce_${decision}_001` },
+			});
+			expect(p.status).toBe(202);
+			const proposalId = (p.body as { proposalId: string }).proposalId;
+			await pollUntil(
+				async () => (await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as { state: string },
+				(v) => v.state === "accepted",
+			);
+			await waitForIdle(fx.adapter);
+
+			expect(handlerCalled).toBe(1);
+			expect(sawPersistentFlag).toBe(true);
+			const outcomeNote = fx.readNotes().find((n) => "permissionOutcome" in n);
+			expect(outcomeNote?.permissionOutcome).toEqual(expectedOutcome);
+		}
+	});
+
+	it("fails closed on allow_always-only, empty options, duplicate optionIds, and omitted handler", async () => {
+		for (const mode of ["live-permission-only-always", "live-permission-empty", "permission-duplicate-ids"]) {
+			const fx = createAdapterFixture({
+				mode,
+				onNativePermissionRequest: async (req) =>
+					buildAcpNativePermissionDecisionV0({ request: req.normalized, decision: "accept" }),
+			});
+			cleanups.push(() => fx.adapter.close().then(() => {}));
+			await fx.adapter.open();
+			const ctrl = new AcpLiveControllerV0({
+				adapter: fx.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			const out = await ctrl.requestPrompt("check fail closed");
+			expect(out.status).toBe("accepted");
+			await waitForIdle(fx.adapter);
+			const outcomeNote = fx.readNotes().find((n) => "permissionOutcome" in n);
+			expect(outcomeNote?.permissionOutcome).toEqual({ outcome: "cancelled" });
+		}
+
+		// Missing handler also fails closed without approving (explicit reject_once when offered).
+		const fxNoHandler = createAdapterFixture({ mode: "live-permission" });
+		cleanups.push(() => fxNoHandler.adapter.close().then(() => {}));
+		await fxNoHandler.adapter.open();
+		const ctrlNoHandler = new AcpLiveControllerV0({
+			adapter: fxNoHandler.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await ctrlNoHandler.requestPrompt("no handler");
+		await waitForIdle(fxNoHandler.adapter);
+		expect(fxNoHandler.readNotes().find((n) => "permissionOutcome" in n)?.permissionOutcome).toEqual({
+			outcome: "selected",
+			optionId: "opt_reject_once",
+		});
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L07: Terminal cancel, cancel-vs-completion race, timeout blocking, bounded teardown
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L07 — Cancellation, timeout uncertainty, and bounded teardown", () => {
+	it("distinguishes agent-reported-cancelled vs completed-despite-cancel and keeps exact Studio Stop unavailable", async () => {
+		// 1. Cancellable turn settles as agent-reported-cancelled.
+		const fxCancel = createAdapterFixture({ mode: "live-hold" });
+		cleanups.push(() => fxCancel.adapter.close().then(() => {}));
+		await fxCancel.adapter.open();
+		expect(fxCancel.adapter.describe().operations.stop.capability.standing).toBe("unavailable");
+		const ctrl1 = new AcpLiveControllerV0({
+			adapter: fxCancel.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		const out1 = await ctrl1.requestPrompt("cancel me");
+		expect(out1.status).toBe("accepted");
+		await pollUntil(
+			() => fxCancel.readNotes().some((n) => n.liveHoldStarted === 1),
+			(v) => v,
+		);
+		const cancelRes = await ctrl1.requestTerminalCancel();
+		expect(cancelRes.notificationSent).toBe(true);
+		await waitForIdle(fxCancel.adapter);
+		expect(fxCancel.adapter.liveView().cancelState).toBe("agent-reported-cancelled");
+		expect(fxCancel.adapter.liveView().lastStopReason).toBe("cancelled");
+
+		// 2. Cancel racing normal completion settles honestly as completed-despite-cancel.
+		const fxRace = createAdapterFixture({
+			mode: "live-hold",
+			extraEnv: { FAKE_ACP_IGNORE_CANCEL: "1" },
+		});
+		cleanups.push(() => fxRace.adapter.close().then(() => {}));
+		await fxRace.adapter.open();
+		const ctrl2 = new AcpLiveControllerV0({
+			adapter: fxRace.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		const out2 = await ctrl2.requestPrompt("race cancel");
+		expect(out2.status).toBe("accepted");
+		await pollUntil(
+			() => fxRace.readNotes().some((n) => n.liveHoldStarted === 1),
+			(v) => v,
+		);
+		await ctrl2.requestTerminalCancel();
+		await waitForIdle(fxRace.adapter);
+		expect(fxRace.adapter.liveView().cancelState).toBe("completed-despite-cancel");
+		expect(fxRace.adapter.liveView().lastStopReason).toBe("end_turn");
+	});
+
+	it("marks prompt timeout as uncertain evidence-gap, blocks follow-up prompts while uncertain, and cleans up grandchildren on close", async () => {
+		const fx = createAdapterFixture({ mode: "grandchild", promptTimeoutMs: 250 });
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		const gaps: string[] = [];
+		fx.adapter.subscribeObservations((o) => {
+			if (o.body.kind === "evidence-gap") gaps.push(o.body.gap);
+		});
+		await fx.adapter.open();
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		const dispatched = await ctrl.requestPrompt("hang forever");
+		expect(dispatched.status).toBe("accepted");
+
+		// Wait for timeout uncertainty gap to fire.
+		await pollUntil(
+			() => gaps.includes("partial-operation-result"),
+			(seen) => seen,
+		);
+
+		// Subsequent prompt must stay blocked while previous turn is unsettled/uncertain.
+		const blocked = await ctrl.requestPrompt("must not retry");
+		expect(blocked).toMatchObject({ status: "refused", code: "run-active" });
+
+		const closed = await fx.adapter.close();
+		expect(closed.cleanup.boundary).toBe("process-group");
+		expect(["clean", "unverified"]).toContain(closed.cleanup.result);
+		const grandchildPid = fx.readNotes().find((n) => typeof n.grandchildPid === "number")?.grandchildPid as
+			| number
+			| undefined;
+		expect(grandchildPid).toBeTypeOf("number");
+		// Verify grandchild process was terminated by bounded process-group teardown.
+		await pollUntil(
+			() => {
+				try {
+					process.kill(grandchildPid!, 0);
+					return false;
+				} catch {
+					return true;
+				}
+			},
+			(dead) => dead,
+		);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L10 & ACP-L11: Evidence integrity, privacy boundary, neutral presentation, detach/recording boundary
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L10 & ACP-L11 — Evidence integrity, privacy boundary, and detach lifecycle", () => {
+	it("never writes raw prompt/thought/assistant/tool/plan text to durable event store, clears memory transcript on close, and projects valid EndoDevelopSessionV0", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+
+		const issued = broker.issuePairingCode({ control: true });
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
+		const grant = (paired.body as { grant: string }).grant;
+		const secretPrompt = "PRIVATE-CANARY-PROMPT-94721";
+		const out = await broker.controller.requestPrompt(secretPrompt);
+		expect(out.status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+
+		// Neutral DEVELOP presentation validates cleanly against closed protocol schema.
+		const status = readWorkbenchStatus((await brokerReq(broker, "GET", ["status"], { grant })).body, true);
+		expect(status).not.toBeNull();
+		const presented = presentLiveWorkbenchSession(status, false);
+		expect(endoDevelopSessionProblemV0(presented)).toBeNull();
+		expect(presented.identity.source).toBe("acp-live");
+		expect(presented.capabilities.control.steer.status).toBe("unsupported");
+		expect(presented.capabilities.control.queue.status).toBe("unsupported");
+		expect(presented.capabilities.control.stop.status).toBe("unavailable");
+		expect(endoDevelopSessionProblemV0(presentLiveAcp(null, true))).toBeNull();
+
+		// Unpaired requests never receive private transcript or native session details.
+		const unpairedTx = await brokerReq(broker, "GET", ["transcript"], { query: "after=0" });
+		expect(unpairedTx.status).toBe(401);
+		const unpairedStatus = readWorkbenchStatus((await brokerReq(broker, "GET", ["status"])).body, true);
+		expect(unpairedStatus?.acp?.sessionId).toBeNull();
+		expect(unpairedStatus?.acp?.contextUsage).toBeNull();
+
+		// Detach/dispose clears private transcript and invalidates stale grant.
+		broker.revokeStudioJoin();
+		const afterRevoke = await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant });
+		expect(afterRevoke.status).toBe(401);
+		await broker.dispose();
+		await fx.adapter.close();
+		expect(broker.transcript.view(0).items).toHaveLength(0);
+
+		// Durable event store exists, is readable read-only, and contains ZERO private text canaries!
+		const logBytes = readEventLogBytesV0(fx.root, "session").toString("utf8");
+		expect(logBytes.length).toBeGreaterThan(0);
+		for (const canary of [
+			secretPrompt,
+			"Runtime thought for turn",
+			"ACP turn 1 reply",
+			"Step 1A",
+			"read_workspace",
+		]) {
+			expect(logBytes).not.toContain(canary);
+		}
+		const read = readEndoEventStoreV0(fx.root, { priority: [`attachment:${fx.attachmentId}`] });
+		expect(read.evidence).toBe(true);
+		if (!read.evidence) throw new Error("expected verified event store evidence");
+		const events = read.streams.flatMap((s) => s.events);
+		expect(events.some((e) => e.kind === "lifecycle.session-started")).toBe(true);
+		expect(events.some((e) => e.kind === "lifecycle.run-completed")).toBe(true);
+		expect(events.some((e) => e.kind === "lifecycle.detached")).toBe(true);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// ACP-L12: Malformed frames, foreign-session updates, excessive stdout lines, unexpected child exit
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP-L12 — Malformed frames, foreign-session updates, excessive lines, and unexpected exit", () => {
+	it("rejects foreign-session updates without leaking them into live transcript", async () => {
+		const fx = createAdapterFixture({ mode: "foreign-session-update" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+		const issued = broker.issuePairingCode({ control: true });
+		const grant = (
+			(await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } })).body as { grant: string }
+		).grant;
+		const out = await broker.controller.requestPrompt("check foreign");
+		expect(out.status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		const txJson = JSON.stringify((await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant })).body);
+		expect(txJson).toContain("OWN-SESSION-REPLY");
+		expect(txJson).not.toContain("FOREIGN-LEAK-CANARY");
+	});
+
+	it("handles unknown update variants safely without crashing and fails closed on excessive stdout line or child crash", async () => {
+		// 1. Unknown update variants produce evidence-gap observation and complete cleanly.
+		const fxUnknown = createAdapterFixture({ mode: "unknown-update" });
+		cleanups.push(() => fxUnknown.adapter.close().then(() => {}));
+		const gaps: string[] = [];
+		fxUnknown.adapter.subscribeObservations((o) => {
+			if (o.body.kind === "evidence-gap") gaps.push(o.body.gap);
+		});
+		await fxUnknown.adapter.open();
+		const ctrl1 = new AcpLiveControllerV0({
+			adapter: fxUnknown.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		const out1 = await ctrl1.requestPrompt("trigger unknown variant");
+		expect(out1.status).toBe("accepted");
+		await waitForIdle(fxUnknown.adapter);
+		expect(gaps).toContain("unrecognized-runtime-event");
+
+		// 2. Excessive stdout line triggers bounded stdout guard and fails closed.
+		const fxBigLine = createAdapterFixture({
+			mode: "excessive-line",
+			maxLineBytes: 4096,
+			extraEnv: { FAKE_ACP_LINE_BYTES: "16384" },
+		});
+		cleanups.push(() => fxBigLine.adapter.close().then(() => {}));
+		await fxBigLine.adapter.open();
+		const ctrl2 = new AcpLiveControllerV0({
+			adapter: fxBigLine.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await ctrl2.requestPrompt("trigger huge line");
+		await pollUntil(
+			() => fxBigLine.adapter.snapshot().connection.state === "disconnected",
+			(disconnected) => disconnected,
+		);
+		expect(fxBigLine.adapter.snapshot().connection.state).toBe("disconnected");
+
+		// 3. Unexpected child exit during prompt transitions to disconnected cleanly.
+		const fxCrash = createAdapterFixture({ mode: "exit-during-prompt" });
+		cleanups.push(() => fxCrash.adapter.close().then(() => {}));
+		await fxCrash.adapter.open();
+		const ctrl3 = new AcpLiveControllerV0({
+			adapter: fxCrash.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await ctrl3.requestPrompt("crash now");
+		await pollUntil(
+			() => fxCrash.adapter.snapshot().connection.state === "disconnected",
+			(disconnected) => disconnected,
+		);
+		expect(fxCrash.adapter.snapshot().connection.state).toBe("disconnected");
+	});
+});

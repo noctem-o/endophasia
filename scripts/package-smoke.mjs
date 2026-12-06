@@ -279,7 +279,7 @@ try {
 			`dist/studio-ui holds exactly the ${listed.length} files its manifest lists, each with the recorded sha256`,
 		);
 		check(
-			paths.filter((p) => p.startsWith("dist/studio-ui/") || p.startsWith("dist/licenses/")).every((p) => /^dist\/(studio-ui\/[A-Za-z0-9][A-Za-z0-9._-]*\.(html|js|css|svg|woff2|json)|licenses\/studio-ui-third-party\.txt)$/.test(p)),
+			paths.filter((p) => p.startsWith("dist/studio-ui/") || p.startsWith("dist/licenses/")).every((p) => /^dist\/(studio-ui\/[A-Za-z0-9][A-Za-z0-9._-]*\.(html|js|css|svg|woff2|json)|licenses\/(studio-ui|acp-vendor)-third-party\.txt)$/.test(p)),
 			"the tarball holds there only the manifest, the page, scripts, style sheet, icon, fonts and licence notices: no source map and no source",
 		);
 		const notices = readFileSync(join(pkgDir, "dist", "licenses", "studio-ui-third-party.txt"), "utf8");
@@ -287,7 +287,15 @@ try {
 			/\nreact@18\.3\.1\n/.test(notices) && /\nreact-dom@18\.3\.1\n/.test(notices) && /@fontsource\/ibm-plex-sans@/.test(notices) && /@fontsource\/ibm-plex-mono@/.test(notices) && /SIL OPEN FONT LICENSE/i.test(notices),
 			"the licence notices of the bundled React and both fonts (IBM Plex Sans and Mono) are packed",
 		);
-		check(!existsSync(join(scratch, "install", "node_modules", "react")) && !existsSync(join(scratch, "install", "node_modules", "esbuild")), "the install holds no React and no bundler: the frontend runs from its built files only");
+		const acpNoticesPath = join(pkgDir, "dist", "licenses", "acp-vendor-third-party.txt");
+		if (subject === null || existsSync(acpNoticesPath)) {
+			const acpNotices = existsSync(acpNoticesPath) ? readFileSync(acpNoticesPath, "utf8") : "";
+			check(
+				/\n@agentclientprotocol\/sdk@/.test(acpNotices) && /\najv@/.test(acpNotices),
+				"the licence notices of the bundled ACP v1 SDK and AJV validator are packed",
+			);
+		}
+		check(!existsSync(join(scratch, "install", "node_modules", "react")) && !existsSync(join(scratch, "install", "node_modules", "esbuild")) && !existsSync(join(scratch, "install", "node_modules", "@agentclientprotocol")) && !existsSync(join(scratch, "install", "node_modules", "ajv")), "the install holds no React, esbuild, ACP SDK or AJV in node_modules: everything runs from built files only");
 	}
 
 	// 5. Run the installed binary. Plain Node, TypeScript stripping off, outside the repository.
@@ -306,6 +314,12 @@ try {
 			const guarded = run([...prefix, "--root", join(scratch, "no-tty"), "--cwd", cwdB, "--protection", "none", "--authority-lifetime", "30m", "--authority-max-sends", "5"], cwdB);
 			check(guarded.status === 1 && /needs a terminal on stdin and stderr/.test(guarded.stderr) && !/unknown flag/.test(guarded.stderr), `${prefix.join(" ")} parses protection and budget flags before enforcing its terminal gate`);
 		}
+		for (const prefix of [["acp", "session", "--workbench"], ["develop", "--harness", "acp"]]) {
+			const guarded = run([...prefix, "--agent-command", process.execPath, "--agent-arg", "-v", "--root", join(scratch, "no-tty"), "--cwd", cwdB, "--protection", "none", "--authority-lifetime", "30m", "--authority-max-sends", "5"], cwdB);
+			check(guarded.status === 1 && /needs a terminal on stdin and stderr/.test(guarded.stderr) && !/unknown flag/.test(guarded.stderr), `${prefix.join(" ")} parses ACP, protection and budget flags before enforcing its terminal gate`);
+		}
+		const acpMissingCmd = run(["develop", "--harness", "acp", "--root", join(scratch, "no-tty"), "--cwd", cwdB], cwdB);
+		check(acpMissingCmd.status === 1 && /--agent-command/.test(acpMissingCmd.stderr), "endo develop --harness acp requires --agent-command explicitly");
 	}
 	const status = run(["harness", "status", emptyStore]);
 	check(status.status === 0 && JSON.parse(status.stdout).capabilityState === null, "endo harness status <empty store> reports no capability state");
@@ -765,6 +779,76 @@ try {
 	check(dshRefused.status === 1 && JSON.parse(dshRefused.stdout).status === "refused" && readFileSync(dshEventLog).equals(dshEvidence), "installed DSH refusal exits 1 with a report and preserves evidence");
 	const dshAfter = statSync(dshLog);
 	check(readFileSync(dshLog).equals(dshBytes) && dshAfter.mode === dshBefore.mode && dshAfter.mtimeMs === dshBefore.mtimeMs && dshAfter.ctimeMs === dshBefore.ctimeMs, "installed DSH imports preserve source bytes, permissions and modification/change times");
+
+	// ACP-L14: Packaged ACP v1 live attachment smoke under plain Node with TypeScript stripping off and zero node_modules.
+	if (subject === null) {
+		const acpScratch = join(scratch, "acp-smoke");
+		const acpStore = join(acpScratch, "store");
+		const acpWs = join(acpScratch, "ws");
+		mkdirSync(acpStore, { recursive: true });
+		mkdirSync(acpWs, { recursive: true });
+		const fakeAcpScript = join(acpScratch, "smoke-acp-agent.mjs");
+		writeFileSync(
+			fakeAcpScript,
+			[
+				'import { createInterface } from "node:readline";',
+				'const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });',
+				'const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");',
+				'rl.on("line", (line) => {',
+				'  if (!line.trim()) return;',
+				'  const msg = JSON.parse(line);',
+				'  if (msg.method === "initialize") {',
+				'    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "smoke-acp", title: "Smoke ACP", version: "1.0.0" }, agentCapabilities: { loadSession: false }, authMethods: [] } });',
+				'  } else if (msg.method === "session/new") {',
+				'    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "smoke-acp-session-1" } });',
+				'  } else if (msg.method === "session/prompt") {',
+				'    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "smoke-acp-session-1", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "smoke thought" } } } });',
+				'    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "smoke-acp-session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PACKAGED-ACP-REPLY" } } } });',
+				'    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });',
+				'  }',
+				'});',
+			].join("\n"),
+		);
+		const acpProbe = spawnSync(
+			process.execPath,
+			[
+				...noStripFlags,
+				"--input-type=module",
+				"-e",
+				[
+					`import { AcpDevelopAdapterV0 } from ${JSON.stringify(pathToFileURL(join(pkgDir, "dist/adapters/acp/develop-adapter.js")).href)};`,
+					`import { AcpLiveControllerV0 } from ${JSON.stringify(pathToFileURL(join(pkgDir, "dist/adapters/acp/controller.js")).href)};`,
+					`import { AcpWorkbenchBrokerV0 } from ${JSON.stringify(pathToFileURL(join(pkgDir, "dist/adapters/acp/workbench.js")).href)};`,
+					`const adapter = new AcpDevelopAdapterV0({ root: ${JSON.stringify(acpStore)}, attachmentId: "acp.smoke", projectScope: ${JSON.stringify(acpWs)}, command: process.execPath, args: [${JSON.stringify(fakeAcpScript)}], env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } });`,
+					`const broker = new AcpWorkbenchBrokerV0({ adapter, control: { mode: "everyday", workspaceRoot: ${JSON.stringify(acpWs)} }, approver: async () => ({ approved: true, mechanism: "terminal-phrase" }) });`,
+					`const opened = await adapter.open();`,
+					`const issued = broker.issuePairingCode({ control: true });`,
+					`const paired = await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code: issued.code } });`,
+					`const grant = paired.body.grant;`,
+					`const out = await broker.controller.requestPrompt("hello packaged acp");`,
+					`const deadline = Date.now() + 5000; while (adapter.runActive && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));`,
+					`const tx = await broker.handle({ method: "GET", route: ["transcript"], query: "after=0", grant, body: null });`,
+					`const st = await broker.handle({ method: "GET", route: ["status"], query: "", grant, body: null });`,
+					`await broker.dispose();`,
+					`const closed = await adapter.close();`,
+					`console.log(JSON.stringify({ sessionId: opened.sessionId, proto: opened.initialize.protocolVersion, status: out.status, harness: st.body.harness, items: tx.body.items.length, text: JSON.stringify(tx.body.items), boundary: closed.cleanup.boundary, cleanup: closed.cleanup.result }));`,
+				].join("\n"),
+			],
+			{ cwd: acpScratch, env, encoding: "utf8", timeout: 30_000 },
+		);
+		const acpOut = acpProbe.status === 0 ? JSON.parse(acpProbe.stdout.trim()) : null;
+		check(
+			acpOut !== null &&
+				acpOut.sessionId === "smoke-acp-session-1" &&
+				acpOut.proto === 1 &&
+				acpOut.status === "accepted" &&
+				acpOut.harness === "acp" &&
+				acpOut.text.includes("PACKAGED-ACP-REPLY") &&
+				acpOut.boundary === "process-group" &&
+				(acpOut.cleanup === "clean" || acpOut.cleanup === "unverified"),
+			`installed package runs ACP v1 handshake, prompt turn, live transcript, and clean teardown with TypeScript stripping off${acpProbe.status === 0 ? "" : `: ${acpProbe.stderr}`}`,
+		);
+	}
 } catch (error) {
 	// A failure after a launch can carry what a child printed, and a failed CI log is a test artifact: the address is removed first.
 	const raw = error instanceof Error ? error.message : String(error);

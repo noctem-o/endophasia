@@ -71,7 +71,10 @@ describe("ACP adapter boundary", () => {
 				.filter((path) => imports(path).some((spec) => pattern.test(spec)))
 				.map(rel)
 				.filter((path) => !path.startsWith("adapters/acp/") && !path.startsWith("tests/"));
-		expect(importersOf(/adapters\/acp\//)).toEqual([]);
+		expect(importersOf(V2_MODULE)).toEqual([]);
+		// Outside adapters/acp and tests, only cli/acp.ts may import the v1 live operational modules.
+		const nonAcpImporters = importersOf(/adapters\/acp\//);
+		expect(nonAcpImporters.filter((path) => path !== "cli/acp.ts")).toEqual([]);
 	});
 
 	it("keeps ACP out of protocol/ and runtime/ ", () => {

@@ -67,7 +67,7 @@ function registration(value: unknown): value is LiveRegistration {
 		shortText(value.attachmentId) &&
 		typeof value.selector === "string" &&
 		ENDO_LIVE_ATTACHMENT_SELECTOR_V0.test(value.selector) &&
-		(value.harness === "pi" || value.harness === "codex") &&
+		(value.harness === "pi" || value.harness === "codex" || value.harness === "acp") &&
 		(value.model === null || shortText(value.model)) &&
 		shortText(value.displayLabel) &&
 		(value.broker === "available" || value.broker === "unavailable" || value.broker === "closed") &&

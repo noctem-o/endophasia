@@ -411,7 +411,135 @@ export function presentLiveCodex(
 	};
 }
 
-/** Project any live workbench status (`pi` or `codex`) into the neutral `EndoDevelopSessionV0` presentation model. */
+/** Structural status of a live ACP v1 controller (mirrors `AcpLiveControllerStatusV0` without importing adapters). */
+export interface AcpLivePresentationStatusV0 {
+	readonly source: "acp-live";
+	readonly controlPath: "acp-live-controller";
+	readonly agentName: string | null;
+	readonly agentVersion: string | null;
+	readonly connection: "connected" | "disconnected" | "reconnecting" | "unknown" | "not-applicable";
+	readonly connectionReason: string | null;
+	readonly launchId: string;
+	readonly sessionId: string | null;
+	readonly runActive: boolean;
+	readonly capabilities: {
+		readonly prompt: { readonly admitted: boolean; readonly reason: string | null };
+	};
+}
+
+const ACP_CONTROLLER = "acp-live-controller";
+
+/**
+ * One live ACP v1 session, projected into `EndoDevelopSessionV0`.
+ * Preserves ACP v1's native boundaries explicitly: idle-only prompt via `acp-live-controller`,
+ * steer/queue/resume unsupported, and exact Studio Stop unavailable (session/cancel is unacknowledged and untargeted).
+ */
+export function presentLiveAcp(status: AcpLivePresentationStatusV0 | null, unreachable = false): EndoDevelopSessionV0 {
+	const known = status !== null && !unreachable;
+	const connected = known && status.connection === "connected";
+	const key: EndoDevelopSessionV0["identity"]["key"] =
+		status === null
+			? { status: "unavailable", reason: "No status has been read from the ACP controller yet." }
+			: status.sessionId !== null
+				? { status: "established", id: `endo.session.acp.${status.sessionId}`, scope: "source" }
+				: { status: "established", id: status.launchId, scope: "launch" };
+	const owned = connected && status.sessionId !== null;
+	const claim: EndoDevelopStatusClaimV0[] = connected
+		? [{ state: status.runActive ? "active" : "idle", basis: "observed", by: "endophasia", at: null }]
+		: [];
+	const acpPrompt: EndoDevelopCapabilityV0 = !owned
+		? unavailable("There is no admitted live connection to an owned ACP session now.")
+		: status.capabilities.prompt.admitted
+			? supported(ACP_CONTROLLER)
+			: unavailable(status.capabilities.prompt.reason ?? "Idle prompt is not currently admitted for ACP.");
+	const connection: EndoDevelopSessionV0["connection"] = connected
+		? { state: "connected", reason: null }
+		: known
+			? {
+					state:
+						status.connection === "reconnecting" || status.connection === "not-applicable"
+							? "unknown"
+							: status.connection,
+					reason: status.connectionReason ?? "The ACP controller reports no active connection.",
+				}
+			: {
+					state: "unknown",
+					reason: "The ACP controller could not be reached. That says nothing about the underlying process.",
+				};
+	return {
+		schemaVersion: "endo.develop-session.v0",
+		identity: {
+			source: "acp-live",
+			key,
+			alias: status?.sessionId ?? null,
+		},
+		integration: { label: "ACP v1 agent", type: "harness" },
+		synthetic: false,
+		runtime:
+			status?.agentName != null
+				? {
+						status: "established",
+						value: { name: status.agentName, version: status.agentVersion ?? null },
+						basis: "reported",
+						by: "acp-live",
+					}
+				: {
+						status: "established",
+						value: { name: "ACP v1", version: status?.agentVersion ?? null },
+						basis: "observed",
+						by: "endophasia",
+					},
+		ownership: owned
+			? { status: "established", value: "direct", basis: "observed", by: "endophasia" }
+			: {
+					status: "unavailable",
+					reason:
+						"Direct ownership holds only while Endophasia holds the live connection to its owned ACP session.",
+				},
+		observation: connected
+			? { mode: "live", reason: null }
+			: {
+					mode: "unavailable",
+					reason: known
+						? (status.connectionReason ?? "The ACP controller reports no active connection.")
+						: "The ACP controller could not be reached, so nothing about the session is current.",
+				},
+		connection,
+		status: claim,
+		capabilities: {
+			observe: {
+				"live-status": connected
+					? supported(ACP_CONTROLLER)
+					: unavailable("There is no admitted live connection to this ACP session now."),
+				"live-transcript": connected
+					? supported(ACP_CONTROLLER)
+					: unavailable("There is no admitted live connection to this ACP session now."),
+				"live-reasoning": connected
+					? supported(ACP_CONTROLLER)
+					: unavailable("There is no admitted live connection to this ACP session now."),
+				lifecycle: unsupported(
+					"A live ACP session is not reduced to a recorded lifecycle; its durable recording is separate.",
+				),
+				activity: unsupported(
+					"A live ACP session's recorded activity is read from its durable recording, which is separate.",
+				),
+			},
+			control: {
+				prompt: acpPrompt,
+				steer: unsupported("ACP v1 exposes no active-run steering method."),
+				queue: unsupported("ACP v1 exposes no follow-up queue method."),
+				stop: unavailable(
+					"Exact Studio Stop is unavailable for ACP v1 (session/cancel has no turn target or acknowledgement); use terminal cancel instead.",
+				),
+				resume: unsupported("DEVELOP-ACP-LIVE-001 launches explicitly owned fresh ACP v1 sessions only."),
+			},
+			coordinate: NO_COORDINATION("ACP v1"),
+		},
+		evidence: status === null ? [] : [{ kind: "acp-live-status.v0", producedBy: "acp-live", generation: null }],
+	};
+}
+
+/** Project any live workbench status (`pi`, `codex` or `acp`) into the neutral `EndoDevelopSessionV0` presentation model. */
 export function presentLiveWorkbenchSession(status: WorkbenchStatus | null, unreachable = false): EndoDevelopSessionV0 {
 	if (status?.harness === "codex") {
 		const c = status.codex;
@@ -429,6 +557,26 @@ export function presentLiveWorkbenchSession(status: WorkbenchStatus | null, unre
 					prompt: { admitted: status.offers.prompt.offered, reason: status.offers.prompt.reason },
 					steer: { admitted: status.offers.steer.offered, reason: status.offers.steer.reason },
 					stop: { admitted: status.offers.stop.offered, reason: status.offers.stop.reason },
+				},
+			},
+			unreachable,
+		);
+	}
+	if (status?.harness === "acp") {
+		const a = status.acp;
+		return presentLiveAcp(
+			{
+				source: "acp-live",
+				controlPath: "acp-live-controller",
+				agentName: a?.agentTitle ?? a?.agentName ?? null,
+				agentVersion: a?.agentVersion ?? null,
+				connection: status.connection,
+				connectionReason: a?.connectionReason ?? null,
+				launchId: status.launchId,
+				sessionId: a?.sessionId ?? status.session,
+				runActive: status.run === "active",
+				capabilities: {
+					prompt: { admitted: status.offers.prompt.offered, reason: status.offers.prompt.reason },
 				},
 			},
 			unreachable,

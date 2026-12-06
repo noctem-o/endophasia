@@ -94,6 +94,10 @@ const COMMANDS_V0: Record<string, (argv: readonly string[]) => void | Promise<vo
 				"session",
 			)(argv),
 		),
+	acp: (argv) =>
+		import("./acp.ts").then((module) =>
+			family(module.ACP_COMMANDS_V0, "usage: endo acp <session> [<root> | --root dir] ...", "session")(argv),
+		),
 	// The live workbench in one word: `harness attach --control --workbench`, unchanged (cli/harness.ts).
 	develop: developCommand,
 	"digest-key": digestKeyCommand,

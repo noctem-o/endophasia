@@ -220,7 +220,8 @@ export const anyOpen = (s: WorkbenchState): boolean =>
 	commandOpen(s.command) ||
 	s.interventions.some((i) => interventionOpen(i) || checkRunning(i)) ||
 	(interruptReceiptToRead(s) !== null && (s.status?.run === "active" || s.interrupt.view?.state === "pending")) ||
-	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0;
+	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0 ||
+	(s.status?.acp?.pendingNativePermissions.length ?? 0) > 0;
 export function interruptReceiptToRead(s: WorkbenchState): string | null {
 	const v = s.interrupt.view;
 	return v !== null &&
@@ -634,13 +635,30 @@ export const OPERATION_WORDS: Readonly<Record<InterventionOperation, { name: str
 	},
 };
 
-export const harnessDisplayName = (harness: "pi" | "codex" | undefined): string =>
-	harness === "codex" ? "Codex" : "Pi";
+export const harnessDisplayName = (harness: "pi" | "codex" | "acp" | undefined): string =>
+	harness === "codex" ? "Codex" : harness === "acp" ? "ACP" : "Pi";
 
 export function operationWordsFor(
 	op: InterventionOperation,
-	harness: "pi" | "codex" | undefined = "pi",
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
 ): { name: string; delivery: string } {
+	if (harness === "acp") {
+		if (op === "stop")
+			return {
+				name: "Stop",
+				delivery:
+					"Unavailable in Studio for ACP v1: session/cancel has no turn target or acknowledgement. Use `cancel` in the attached terminal instead.",
+			};
+		if (op === "steer")
+			return {
+				name: "Steer",
+				delivery: "Unsupported for ACP v1: ACP v1 exposes no active-run steering method.",
+			};
+		return {
+			name: "Queue",
+			delivery: "Unsupported for ACP v1: ACP v1 exposes no follow-up queue method.",
+		};
+	}
 	if (harness !== "codex") return OPERATION_WORDS[op];
 	if (op === "stop")
 		return {
@@ -661,7 +679,10 @@ export function operationWordsFor(
 }
 
 /** One line for an intervention's state, saying no more than is known. */
-export function interventionWords(i: WorkbenchIntervention, harness: "pi" | "codex" | undefined = "pi"): string {
+export function interventionWords(
+	i: WorkbenchIntervention,
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
+): string {
 	const name = harnessDisplayName(harness);
 	const state: InterventionState = i.state;
 	switch (state) {
@@ -691,8 +712,20 @@ export function interventionWords(i: WorkbenchIntervention, harness: "pi" | "cod
 }
 export function runEndWordsFor(
 	end: "completed" | "aborted" | "failed" | "unclassified",
-	harness: "pi" | "codex" | undefined = "pi",
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
 ): string {
+	if (harness === "acp") {
+		switch (end) {
+			case "completed":
+				return "has ended: completed, as the ACP agent reported";
+			case "aborted":
+				return "has ended: cancelled, as the ACP agent reported";
+			case "failed":
+				return "has ended: failed, as the ACP agent reported";
+			case "unclassified":
+				return "has ended with no classified outcome: the ACP agent reported no terminal stop reason";
+		}
+	}
 	if (harness !== "codex") return RUN_END_WORDS[end];
 	switch (end) {
 		case "completed":

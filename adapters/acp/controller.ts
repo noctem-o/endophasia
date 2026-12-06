@@ -77,6 +77,9 @@ export interface AcpLiveControllerOptionsV0 {
 	readonly approvalTtlMs?: number;
 	/** Clock override for deterministic tests. */
 	readonly now?: () => number;
+	/** Optional lifecycle hooks around the actual post-approval dispatch call. */
+	readonly onBeforeDispatch?: (message: string) => void;
+	readonly onAfterDispatch?: (message: string, outcome: EndoDevelopDispatchOutcomeV0) => void;
 }
 
 const sanitizePreview = (text: string, max = 160): string =>
@@ -90,6 +93,8 @@ export class AcpLiveControllerV0 {
 	readonly #approve: AcpOperationApproverV0;
 	readonly #ttlMs: number;
 	readonly #now: () => number;
+	readonly #onBeforeDispatch: ((message: string) => void) | undefined;
+	readonly #onAfterDispatch: ((message: string, outcome: EndoDevelopDispatchOutcomeV0) => void) | undefined;
 	#approvalQueue: Promise<unknown> = Promise.resolve();
 
 	constructor(options: AcpLiveControllerOptionsV0) {
@@ -97,6 +102,8 @@ export class AcpLiveControllerV0 {
 		this.#approve = options.approveOperation;
 		this.#ttlMs = options.approvalTtlMs ?? 60_000;
 		this.#now = options.now ?? Date.now;
+		this.#onBeforeDispatch = options.onBeforeDispatch;
+		this.#onAfterDispatch = options.onAfterDispatch;
 	}
 
 	status(): AcpLiveControllerStatusV0 {
@@ -290,12 +297,28 @@ export class AcpLiveControllerV0 {
 				};
 			}
 			// Final synchronous re-verification happens inside adapter.dispatch() immediately adjacent to session/prompt.
-			return await this.adapter.dispatch(
-				request,
-				proof,
-				{ mode: "production", nowMs: authorizedAtMs },
-				expectedIdleEpoch,
-			);
+			this.#onBeforeDispatch?.(message);
+			let outcome: EndoDevelopDispatchOutcomeV0 | undefined;
+			try {
+				outcome = await this.adapter.dispatch(
+					request,
+					proof,
+					{ mode: "production", nowMs: authorizedAtMs },
+					expectedIdleEpoch,
+				);
+				return outcome;
+			} finally {
+				this.#onAfterDispatch?.(
+					message,
+					outcome ?? {
+						status: "refused",
+						operation: "prompt",
+						stage: "runtime",
+						code: "runtime-refused",
+						reason: "ACP prompt dispatch threw before settling.",
+					},
+				);
+			}
 		} finally {
 			signal?.removeEventListener("abort", onExternalAbort);
 		}

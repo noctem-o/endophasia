@@ -346,7 +346,6 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					? this.#authority.authorize(ctx.record.grant, "prompt")
 					: null;
 			if (covered !== null) {
-				const sentText = ctx!.fullMessage;
 				ctx!.record.view.approved = true;
 				ctx!.record.view.authorizedBy = "session-grant";
 				ctx!.record.view.state = "dispatching";
@@ -365,7 +364,6 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 							this.#granted(grant) &&
 							this.#authority.permitsAuthorizedDispatch(grant, covered.authorityId);
 						if (!allowed) ctx!.record.grantLost = true;
-						else if (sentText !== null) this.transcript.pushUserPrompt(sentText);
 						return allowed;
 					},
 				};
@@ -436,19 +434,32 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 							!ctx.record.withdrawn &&
 							(grant === null || this.#granted(grant));
 						if (!allowed) ctx.record.grantLost = true;
-						else if (fullMessage !== null) this.transcript.pushUserPrompt(fullMessage);
 						return allowed;
 					},
 				};
 			}
-			return decision;
+			return {
+				...decision,
+				permitsDispatch: () => !this.#disposed && !this.#ended && !this.#closing,
+			};
 		};
 
+		let pendingDispatchedPrompt: string | null = null;
 		this.controller = new AcpLiveControllerV0({
 			adapter: this.#adapter,
 			approveOperation,
 			approvalTtlMs: Math.min(60_000, this.#approvalWindowMs),
 			now: this.#now,
+			onBeforeDispatch: (message) => {
+				pendingDispatchedPrompt = message;
+			},
+			onAfterDispatch: (_message, outcome) => {
+				const pending = pendingDispatchedPrompt;
+				pendingDispatchedPrompt = null;
+				if (outcome.status === "accepted" && pending !== null) {
+					this.transcript.pushUserPrompt(pending);
+				}
+			},
 		});
 
 		this.#tasks =
@@ -472,6 +483,11 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		this.#stopObservations = this.#adapter.subscribeObservations((obs) => {
 			if (obs.body.kind === "lifecycle") {
 				if (obs.body.event === "turn-started") {
+					if (pendingDispatchedPrompt !== null) {
+						const pending = pendingDispatchedPrompt;
+						pendingDispatchedPrompt = null;
+						this.transcript.pushUserPrompt(pending);
+					}
 					this.transcript.pushRunStarted();
 				} else if (
 					obs.body.event === "turn-completed" ||

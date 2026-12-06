@@ -116,8 +116,15 @@ const SAFE_NAME = /^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$/;
 const SAFE_REF = /^[a-zA-Z0-9_.:|-]{1,128}$/;
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 
+const MAX_ACTIVITY_FIELD_BYTES = 256;
+
 function sanitizeShort(value: string, max: number): string {
 	return value.replace(UNSAFE_CHARS, " ").trim().slice(0, max);
+}
+
+/** Sanitize and bound a private-activity field text by UTF-8 bytes (guarantees <= 256 bytes and <= 256 UTF-16 units, within the 512-byte wire gate). */
+function sanitizeActivityField(value: string, maxBytes = MAX_ACTIVITY_FIELD_BYTES): string {
+	return cut(value.replace(UNSAFE_CHARS, " ").trim(), maxBytes).text.trimEnd();
 }
 
 function safeActivityName(raw: string | null | undefined, fallback = "tool"): string {
@@ -206,7 +213,7 @@ export class AcpLiveTranscriptV0 {
 	#sawToolStart = false;
 	#sawToolEnd = false;
 	#sawPermission = false;
-	#sawUserEcho = false;
+	#pendingLocalUserPrompt: string | null = null;
 	readonly #toolInfo = new Map<string, { name: string; category: ActivityCategory }>();
 	readonly #pending = new Map<
 		string,
@@ -224,7 +231,7 @@ export class AcpLiveTranscriptV0 {
 	pushUserPrompt(message: string): void {
 		if (this.#cleared) return;
 		const shown = cut(message, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
-		this.#sawUserEcho = false;
+		this.#pendingLocalUserPrompt = shown.text;
 		this.#add({
 			kind: "message",
 			role: "user",
@@ -258,6 +265,7 @@ export class AcpLiveTranscriptV0 {
 		this.#turn = null;
 		this.#pending.clear();
 		this.#toolInfo.clear();
+		this.#pendingLocalUserPrompt = null;
 		this.#overflow = false;
 		if (this.#runOpen) {
 			this.#runOpen = false;
@@ -286,21 +294,12 @@ export class AcpLiveTranscriptV0 {
 		if (this.#cleared) return;
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
-		// Avoid duplicating a user prompt we already recorded locally for this turn.
-		if (!this.#sawUserEcho && this.#items.length > 0) {
-			const last = this.#items[this.#items.length - 1];
-			if (
-				last?.kind === "message" &&
-				last.role === "user" &&
-				last.parts.length === 1 &&
-				last.parts[0]?.kind === "text" &&
-				last.parts[0].text === chunk
-			) {
-				this.#sawUserEcho = true;
-				return;
-			}
-		}
 		const shown = cut(chunk, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
+		// Avoid duplicating a user prompt we already recorded locally for this turn (even after `run: started` was pushed).
+		if (this.#pendingLocalUserPrompt !== null && shown.text === this.#pendingLocalUserPrompt) {
+			this.#pendingLocalUserPrompt = null;
+			return;
+		}
 		this.#add({
 			kind: "message",
 			role: "user",
@@ -350,10 +349,10 @@ export class AcpLiveTranscriptV0 {
 				? (locations[0] as Record<string, unknown>).path
 				: undefined;
 		if (typeof firstLoc === "string" && firstLoc.length > 0) {
-			const safePath = sanitizeShort(firstLoc, 256);
+			const safePath = sanitizeActivityField(firstLoc);
 			if (safePath.length > 0) fields.push({ label: "Path", state: "reported", text: safePath });
 		} else if (typeof update.title === "string" && update.title.length > 0 && category === "command") {
-			const safeCmd = sanitizeShort(update.title, 256);
+			const safeCmd = sanitizeActivityField(update.title);
 			if (safeCmd.length > 0) fields.push({ label: "Command", state: "reported", text: safeCmd });
 		}
 		this.#add({
@@ -612,6 +611,7 @@ export class AcpLiveTranscriptV0 {
 		this.#open = null;
 		this.#pending.clear();
 		this.#toolInfo.clear();
+		this.#pendingLocalUserPrompt = null;
 		this.#cleared = true;
 	}
 

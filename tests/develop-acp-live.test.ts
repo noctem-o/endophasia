@@ -1121,4 +1121,109 @@ describe("ACP live transcript and terminal session regressions", () => {
 		proc.stdin.write("quit\r");
 		await waitOut(/Closed ACP session/);
 	}, 30_000);
+
+	it("bounds non-ASCII tool Path and Command fields by UTF-8 bytes so Studio wire gate accepts the page", () => {
+		const tx = new AcpLiveTranscriptV0();
+		const cjkPath = `/${"漢".repeat(200)}/file.ts`; // > 600 UTF-8 bytes, < 256 UTF-16 code units
+		const cjkCmd = `${"語".repeat(120)}${"🚀".repeat(50)}`; // > 560 UTF-8 bytes with 3-byte & 4-byte chars
+		tx.pushRunStarted();
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "call_utf8_path",
+			title: "read_file",
+			kind: "read",
+			status: "pending",
+			locations: [{ path: cjkPath }],
+		});
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "call_utf8_cmd",
+			title: cjkCmd,
+			kind: "execute",
+			status: "pending",
+		});
+		tx.pushRunEnded("end_turn");
+
+		const wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: "0123456789abcdef",
+			...tx.view(0),
+		});
+		expect(wire).not.toBeNull();
+		const tools = wire!.items.filter((i) => i.kind === "tool");
+		expect(tools).toHaveLength(2);
+		for (const tool of tools) {
+			expect(tool.fields.length).toBe(1);
+			const f = tool.fields[0]!;
+			expect(f.state).toBe("reported");
+			if (f.state === "reported") {
+				expect(f.text.length).toBeLessThanOrEqual(512);
+				expect(Buffer.byteLength(f.text, "utf8")).toBeLessThanOrEqual(512);
+				expect(f.text).not.toContain("\uFFFD");
+			}
+		}
+	});
+
+	it("records accepted terminal-originated prompts in the workbench transcript without recording declined requests", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		await fx.adapter.open();
+
+		let approveNext = false;
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "strict", workspaceRoot: fx.projectScope },
+			approver: async () =>
+				approveNext
+					? { approved: true, mechanism: "terminal-phrase" }
+					: { approved: false, reason: "operator declined on terminal" },
+		});
+		cleanups.push(() => broker.dispose());
+
+		// 1. Declined terminal prompt must NEVER enter the workbench transcript.
+		const declined = await broker.controller.requestPrompt("DECLINED_TERMINAL_PROMPT");
+		expect(declined.status).toBe("refused");
+		expect(broker.transcript.view(0).items).toHaveLength(0);
+
+		// 2. Accepted terminal prompt must appear as a user message before run:started alongside the assistant reply.
+		approveNext = true;
+		const accepted = await broker.controller.requestPrompt("ACCEPTED_TERMINAL_PROMPT");
+		expect(accepted.status).toBe("accepted");
+		await pollUntil(
+			() => !fx.adapter.runActive,
+			(idle) => idle,
+		);
+
+		const wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: broker.launchId,
+			...broker.transcript.view(0),
+		});
+		expect(wire).not.toBeNull();
+		const items = wire!.items;
+		const userIndex = items.findIndex((i) => i.kind === "message" && i.role === "user");
+		const runStartIndex = items.findIndex((i) => i.kind === "run" && i.state === "started");
+		const assistantIndex = items.findIndex((i) => i.kind === "message" && i.role === "assistant");
+		expect(userIndex).toBeGreaterThanOrEqual(0);
+		expect(runStartIndex).toBeGreaterThan(userIndex);
+		expect(assistantIndex).toBeGreaterThan(runStartIndex);
+		const userItem = items[userIndex]!;
+		expect(userItem.kind === "message" && userItem.parts[0]?.kind === "text" ? userItem.parts[0].text : "").toBe(
+			"ACCEPTED_TERMINAL_PROMPT",
+		);
+		const assistantItem = items[assistantIndex]!;
+		expect(
+			assistantItem.kind === "message" &&
+				assistantItem.parts.some(
+					(p) => p.kind === "text" && p.text.includes("ACP turn 1 reply: ACCEPTED_TERMINAL_PROMPT"),
+				),
+		).toBe(true);
+		expect(JSON.stringify(items)).not.toContain("DECLINED_TERMINAL_PROMPT");
+
+		// 3. Echoed user_message_chunk after run:started must not duplicate the locally recorded user prompt.
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushUserPrompt("ECHOED_ONCE");
+		tx.pushRunStarted();
+		tx.pushUserMessageChunk({ type: "text", text: "ECHOED_ONCE" });
+		tx.pushRunEnded("end_turn");
+		expect(tx.view(0).items.filter((i) => i.kind === "message" && i.role === "user")).toHaveLength(1);
+	});
 });

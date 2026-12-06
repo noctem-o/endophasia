@@ -208,7 +208,10 @@ export class AcpLiveTranscriptV0 {
 	#sawPermission = false;
 	#sawUserEcho = false;
 	readonly #toolInfo = new Map<string, { name: string; category: ActivityCategory }>();
-	readonly #pending = new Map<string, { kind: PrivateActivity["kind"]; occurrence: number } | null>();
+	readonly #pending = new Map<
+		string,
+		{ kind: PrivateActivity["kind"]; occurrence: number; status: "requested" | "running" } | null
+	>();
 	#overflow = false;
 	#open: { id: number; afterSeq: number; blocks: OpenBlock[] } | null = null;
 	#openIds = 0;
@@ -324,15 +327,22 @@ export class AcpLiveTranscriptV0 {
 						: priorInfo?.name;
 		const name = safeActivityName(rawName, priorInfo?.name ?? "tool");
 		const category = update.kind !== undefined ? mapToolCategory(update.kind) : (priorInfo?.category ?? "other");
-		if (callId !== null) this.#toolInfo.set(callId, { name, category });
 
 		const status =
 			update.status !== undefined ? mapToolStatus(update.status) : variant === "tool_call" ? "requested" : "running";
 		const isOpen = status === "requested" || status === "running";
+		if (callId !== null) {
+			if (isOpen) {
+				this.#rememberToolInfo(callId, { name, category });
+			} else {
+				this.#toolInfo.delete(callId);
+			}
+		}
 		if (isOpen) this.#sawToolStart = true;
 		else this.#sawToolEnd = true;
 
-		const occurrence = this.#correlate("tool", callId, name, isOpen);
+		const occurrence = this.#correlate("tool", callId, name, status);
+		if (occurrence === null) return;
 		const fields: ActivityField[] = [];
 		const locations = Array.isArray(update.locations) ? update.locations : [];
 		const firstLoc =
@@ -453,23 +463,63 @@ export class AcpLiveTranscriptV0 {
 		return { parts, truncated: anyTruncated };
 	}
 
-	#correlate(kind: PrivateActivity["kind"], ref: string | null, name: string, isOpen: boolean): number {
+	#rememberToolInfo(callId: string, info: { name: string; category: ActivityCategory }): void {
+		if (this.#toolInfo.has(callId)) {
+			this.#toolInfo.delete(callId);
+		} else if (this.#toolInfo.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
+			const oldest = this.#toolInfo.keys().next().value;
+			if (oldest !== undefined) this.#toolInfo.delete(oldest);
+		}
+		this.#toolInfo.set(callId, info);
+	}
+
+	/** Current bounded size of the auxiliary open-tool metadata cache (exposed for regression verification). */
+	get toolInfoCacheSize(): number {
+		return this.#toolInfo.size;
+	}
+
+	#correlate(
+		kind: PrivateActivity["kind"],
+		ref: string | null,
+		name: string,
+		status: "requested" | "running" | "completed" | "failed" | "unknown",
+	): number | null {
 		const nextSeq = this.#seq + 1;
 		if (this.#overflow || ref === null) return nextSeq;
 		const key = JSON.stringify([kind, ref, name]);
 		const prior = this.#pending.get(key);
-		if (isOpen) {
+		if (status === "requested") {
 			if (prior === undefined) {
 				if (this.#pending.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
 					this.#pending.clear();
 					this.#overflow = true;
 				} else {
-					this.#pending.set(key, { kind, occurrence: nextSeq });
+					this.#pending.set(key, { kind, occurrence: nextSeq, status: "requested" });
 				}
 			} else {
-				// Re-used or partial status update: keep the existing open occurrence when present.
-				if (prior !== null && prior.kind === kind) return nextSeq;
+				// Re-used `callId` on a fresh `requested` cannot reuse an earlier occurrence (wire rule: requested => occurrence === seq).
 				this.#pending.set(key, null);
+			}
+			return nextSeq;
+		}
+		if (status === "running") {
+			if (prior === undefined) {
+				if (this.#pending.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
+					this.#pending.clear();
+					this.#overflow = true;
+				} else {
+					this.#pending.set(key, { kind, occurrence: nextSeq, status: "running" });
+				}
+				return nextSeq;
+			}
+			if (prior !== null && prior.kind === kind) {
+				if (prior.status === "requested") {
+					// Fold `pending -> in_progress` onto the original occurrence so Studio updates the single open row.
+					prior.status = "running";
+					return prior.occurrence;
+				}
+				// Already reported as `running` for this occurrence: skip redundant progress tick so Studio never spawns an un-foldable duplicate row.
+				return null;
 			}
 			return nextSeq;
 		}

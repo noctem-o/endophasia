@@ -21,6 +21,7 @@
  *            unexpected child exit.
  */
 
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,6 +33,11 @@ import {
 	AcpDevelopAdapterV0,
 	type AcpNativePermissionHandlerV0,
 } from "../adapters/acp/develop-adapter.ts";
+import {
+	AcpLiveTranscriptV0,
+	LIVE_TRANSCRIPT_MAX_ITEMS_V0,
+	LIVE_TRANSCRIPT_SCHEMA_V3,
+} from "../adapters/acp/live-transcript.ts";
 import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permissions.ts";
 import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
 import { buildAcpChildEnvV0 } from "../cli/acp.ts";
@@ -40,10 +46,12 @@ import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
+import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
 
+const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const FAKE_ACP_AGENT = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 
 const tempDirs: string[] = [];
@@ -938,4 +946,179 @@ describe("ACP-L12 — Malformed frames, foreign-session updates, excessive lines
 		);
 		expect(fxCrash.adapter.snapshot().connection.state).toBe("disconnected");
 	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Codex PR #210 review regressions: terminal streaming, tool occurrence folding, and bounded tool metadata cache
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("ACP live transcript and terminal session regressions", () => {
+	it("folds pending -> in_progress -> in_progress -> completed tool updates into one completed Studio row", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "call_fold_1",
+			title: "read_readme",
+			kind: "read",
+			status: "pending",
+		});
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_fold_1",
+			status: "in_progress",
+		});
+		// Redundant progress update while already running must not spawn an orphaned row.
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_fold_1",
+			status: "in_progress",
+		});
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_fold_1",
+			status: "completed",
+		});
+		tx.pushRunEnded("end_turn");
+
+		const launchId = "0123456789abcdef";
+		const wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId,
+			...tx.view(0),
+		});
+		expect(wire).not.toBeNull();
+		const toolWireItems = wire!.items.filter((i) => i.kind === "tool");
+		expect(toolWireItems).toHaveLength(3);
+		expect(new Set(toolWireItems.map((i) => i.occurrence)).size).toBe(1);
+
+		const at = new Date("2026-12-06T14:00:00.000Z");
+		let state = initialWorkbench();
+		state = {
+			...state,
+			availability: "available",
+			launchId,
+			grant: "test_grant_token_000000000000000000000000000",
+			status: {
+				schemaVersion: "endo.workbench-status.v0",
+				launchId,
+				harness: "acp",
+				connection: "connected",
+				run: "idle",
+				session: "endo.session.acp.test",
+				attachment: "acp.test",
+				offers: {
+					prompt: { offered: true, reason: null },
+					attempt: { offered: false, reason: "no" },
+					steer: { offered: false, reason: "no" },
+					queue: { offered: false, reason: "no" },
+					stop: { offered: false, reason: "no" },
+				},
+				paired: true,
+				mode: { requested: "everyday", effective: "everyday", reason: null },
+				protection: { state: "not-enforced", level: "none", mechanism: null, limitations: [] },
+				sessionControl: {
+					state: "none",
+					holder: false,
+					armed: false,
+					grantId: null,
+					operations: [],
+					expiresAtMs: null,
+					sendsLeft: null,
+					workspaceRoot: null,
+					ended: null,
+				},
+				command: null,
+				interventions: [],
+				transcript: { watermark: wire!.watermark, firstSeq: wire!.firstSeq },
+			},
+		};
+		state = reduceWorkbench(state, { type: "reply", reply: { kind: "transcript", record: wire! }, at });
+		const reducedTools = state.items.filter((i) => i.kind === "tool");
+		expect(reducedTools).toHaveLength(1);
+		expect(reducedTools[0]?.status).toBe("completed");
+	});
+
+	it("bounds auxiliary #toolInfo cache on completed and open tool calls within a single long turn", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+		// 2,000 distinct completed calls must not retain entries in #toolInfo.
+		for (let i = 0; i < 2_000; i += 1) {
+			const id = `done_call_${i}`;
+			tx.pushToolUpdate("tool_call", { toolCallId: id, title: "read_file", kind: "read", status: "pending" });
+			tx.pushToolUpdate("tool_call_update", { toolCallId: id, status: "completed" });
+		}
+		expect(tx.toolInfoCacheSize).toBe(0);
+
+		// 2,000 distinct open calls without completion must still cap #toolInfo to LIVE_TRANSCRIPT_MAX_ITEMS_V0.
+		for (let i = 0; i < 2_000; i += 1) {
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: `open_call_${i}`,
+				title: "read_file",
+				kind: "read",
+				status: "pending",
+			});
+		}
+		expect(tx.toolInfoCacheSize).toBeLessThanOrEqual(LIVE_TRANSCRIPT_MAX_ITEMS_V0);
+		tx.pushRunEnded("end_turn");
+		expect(tx.toolInfoCacheSize).toBe(0);
+	});
+
+	it("streams assistant and runtime-thought chunks on terminal-only `endo acp session` (without --workbench)", async () => {
+		const root = makeTempDir("endo-acp-tty-store-");
+		const cwd = makeTempDir("endo-acp-tty-ws-");
+		initEndoEventStoreV0(root);
+		const sq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+		const cmd = [
+			process.execPath,
+			CLI,
+			"acp",
+			"session",
+			"--root",
+			root,
+			"--cwd",
+			cwd,
+			"--agent-command",
+			process.execPath,
+			"--agent-arg",
+			FAKE_ACP_AGENT,
+			"--env-pass",
+			"FAKE_ACP_MODE",
+			"--env-pass",
+			"FAKE_ACP_CONFIG",
+		];
+		const proc = spawn("script", ["-qefc", `stty cols 250; exec ${cmd.map(sq).join(" ")}`, "/dev/null"], {
+			env: fakeAcpEnv({ FAKE_ACP_MODE: "live-multi", FAKE_ACP_CONFIG: "1" }),
+		});
+		let output = "";
+		let cursor = 0;
+		const collect = (chunk: Buffer) => {
+			output += chunk.toString("utf8").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+		};
+		proc.stdout.on("data", collect);
+		proc.stderr.on("data", collect);
+		cleanups.push(async () => {
+			if (proc.exitCode === null && proc.signalCode === null) {
+				proc.kill("SIGTERM");
+				await new Promise<void>((r) => proc.once("close", () => r()));
+			}
+		});
+		const waitOut = async (pattern: RegExp, timeoutMs = 15_000): Promise<RegExpExecArray> => {
+			const deadline = Date.now() + timeoutMs;
+			while (Date.now() < deadline && proc.exitCode === null && proc.signalCode === null) {
+				const m = pattern.exec(output.slice(cursor));
+				if (m !== null) {
+					cursor += m.index + m[0].length;
+					return m;
+				}
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			throw new Error(`terminal output did not match ${pattern}; tail=${output.slice(-800)}`);
+		};
+
+		await waitOut(/ACP live session ready/);
+		proc.stdin.write("prompt TERMINAL_STREAM_CANARY\r");
+		const phrase = (await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!;
+		proc.stdin.write(`${phrase}\r`);
+		await waitOut(/\[thought:runtime\] Runtime thought for turn 1/);
+		await waitOut(/\[assistant\] ACP turn 1 reply: TERMINAL_STREAM_CANARY/);
+		proc.stdin.write("quit\r");
+		await waitOut(/Closed ACP session/);
+	}, 30_000);
 });

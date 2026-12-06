@@ -76,6 +76,18 @@ export function sanitizeAcpTerminalMultilineV0(value: string): string {
 	});
 }
 
+function formatAcpLiveChunkForTerminal(content: unknown): string | null {
+	if (content === null || typeof content !== "object") return null;
+	const rec = content as Record<string, unknown>;
+	if (rec.type === "text" && typeof rec.text === "string") {
+		return rec.text.length > 0 ? sanitizeAcpTerminalMultilineV0(rec.text) : null;
+	}
+	if (typeof rec.type === "string" && rec.type.length > 0) {
+		return `[unsupported content: ${sanitizeTerminalField(rec.type, 32)}]`;
+	}
+	return "[unsupported content]";
+}
+
 function shortCode(): string {
 	let out = "";
 	for (let i = 0; i < 4; i += 1) {
@@ -424,15 +436,37 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 		onNativePermissionRequest: handleNativePermission,
 	});
 
+	let streamingKind: "assistant" | "thought" | null = null;
+	const flushStreamLine = (): void => {
+		if (streamingKind !== null) {
+			write("\n");
+			streamingKind = null;
+		}
+	};
+
+	const stopLiveSub = adapter.subscribeLiveUpdates((event) => {
+		if (event.kind !== "stable") return;
+		if (event.variant === "agent_message_chunk" || event.variant === "agent_thought_chunk") {
+			const text = formatAcpLiveChunkForTerminal(event.update.content);
+			if (text === null) return;
+			const nextKind = event.variant === "agent_thought_chunk" ? "thought" : "assistant";
+			if (streamingKind !== nextKind) {
+				flushStreamLine();
+				write(nextKind === "thought" ? "\n[thought:runtime] " : "\n[assistant] ");
+				streamingKind = nextKind;
+			}
+			write(text);
+		}
+	});
+
 	const stopSub = adapter.subscribeObservations((obs) => {
-		if (obs.body.kind === "transcript" && obs.body.role === "assistant") {
-			const label = obs.body.contentKind === "reasoning" ? "[thought:runtime]" : "[assistant]";
-			write(`\n${label} ${sanitizeAcpTerminalMultilineV0(obs.body.text ?? "")}\n`);
-		} else if (obs.body.kind === "tool-activity") {
+		if (obs.body.kind === "tool-activity") {
+			flushStreamLine();
 			write(
 				`\n[activity:${obs.body.activityKind}] ${sanitizeTerminalField(obs.body.name, 160)} -> ${obs.body.phase}\n`,
 			);
 		} else if (obs.body.kind === "lifecycle") {
+			flushStreamLine();
 			const safeDetail = obs.body.detail ? sanitizeTerminalField(obs.body.detail, 256) : "";
 			write(`\n[lifecycle] ${obs.body.event}${safeDetail ? `: ${safeDetail}` : ""}\n`);
 		}
@@ -501,7 +535,9 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 	} finally {
 		process.off("SIGINT", onSignal);
 		process.off("SIGTERM", onSignal);
+		stopLiveSub();
 		stopSub();
+		flushStreamLine();
 		rl.close();
 		const closed = await adapter.close();
 		write(`Closed ACP session (cleanup=${closed.cleanup.boundary}/${closed.cleanup.result})\n`);

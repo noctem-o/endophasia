@@ -82,6 +82,7 @@ export interface CourseRun {
 	reportedError: boolean;
 	reportedAbort: boolean;
 	reportedCancelled: boolean;
+	reportedStopWarning: string | null;
 	interventions: { operation: WorkbenchIntervention["operation"]; state: WorkbenchIntervention["state"] }[];
 }
 
@@ -119,6 +120,7 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 			reportedError: false,
 			reportedAbort: false,
 			reportedCancelled: false,
+			reportedStopWarning: null,
 			interventions: [],
 		};
 		runs.push(run);
@@ -152,6 +154,12 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 			if (item.stopReason === "error") open.reportedError = true;
 			if (item.stopReason === "aborted") open.reportedAbort = true;
 			if (item.stopReason === "cancelled") open.reportedCancelled = true;
+			if (
+				item.stopReason === "max_tokens" ||
+				item.stopReason === "max_turn_requests" ||
+				item.stopReason === "refusal"
+			)
+				open.reportedStopWarning = item.stopReason;
 		}
 	}
 	// An intervention belongs to the run that was open at the transcript position it was requested at.
@@ -314,6 +322,7 @@ export function runWords(r: CourseRun): string {
 		...(r.reportedError ? ["a message reported a run error"] : []),
 		...(r.reportedAbort ? ["a message reported an abort"] : []),
 		...(r.reportedCancelled ? ["a message reported a cancellation"] : []),
+		...(r.reportedStopWarning !== null ? [`a message reported ${r.reportedStopWarning}`] : []),
 		...r.interventions.map((i) => `${i.operation} ${i.state.replace("-", " ")}`),
 	];
 	return parts.join(" · ");

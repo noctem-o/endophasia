@@ -68,7 +68,7 @@ d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/t
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
 a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-5dd67b107a202c422af5fcfd33671968173fd0011032f0802179c0e80adba92c  studio-ui/src/develop/Live.tsx
+46e02c34e1892a2d1efe603c191378153e0bf0a170a655f20174f1e00d4d4b50  studio-ui/src/develop/Live.tsx
 d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
 ```
 

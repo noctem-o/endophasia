@@ -124,12 +124,12 @@ d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/t
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
 a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-5dd67b107a202c422af5fcfd33671968173fd0011032f0802179c0e80adba92c  studio-ui/src/develop/Live.tsx
-fee03cb739ffe0bec574a09fb1083ff84a94b1b5131f7e22511b6f79b614d118  studio-ui/src/model/course.ts
+46e02c34e1892a2d1efe603c191378153e0bf0a170a655f20174f1e00d4d4b50  studio-ui/src/develop/Live.tsx
+24179e0e31a8cc80ea40a08fc02c79f3967540d17252b84ad29ea5a61f36ddc8  studio-ui/src/model/course.ts
 d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
 c1e183ca2041c7107b2e59e877dd8c43188a67000fca6652ada13e762364e0f1  tests/endo-studio-workbench-model.test.ts
-dcf49454364523ee01a3ea11ac2fe04f49db09c9c54a87f9c62fc0fc2fbb0805  tests/develop-acp-studio-browser.test.ts
-254c284863c947ebb56c492b4aef7dac8d2d825f8b0b3139c7c5979760b874bb  tests/endo-studio-course-model.test.ts
+ddf7479000e8571f62dedf6eead303b46ff902e5c639845e3bb398240da194e9  tests/develop-acp-studio-browser.test.ts
+e48450b035a56de71464ff5a72d6878ca0e3b6101ebe6b00eb54175d4f183124  tests/endo-studio-course-model.test.ts
 ```
 
 ---

@@ -218,12 +218,20 @@ describe("the live course", () => {
 		expect(runsOf([{ ...user, seq: 1 }, run(2, "started")], []).length).toBe(1);
 	});
 
-	it("surfaces ACP cancelled stopReason separately from Pi abort without rewriting native stopReason", () => {
+	it("surfaces ACP cancelled and non-ordinary stopReasons separately from Pi abort without rewriting native stopReason", () => {
 		const cancelledRun = runsOf([run(1, "started"), message(2, "cancelled"), run(3, "ended")], []);
 		expect(cancelledRun).toHaveLength(1);
 		expect(cancelledRun[0]!.reportedCancelled).toBe(true);
 		expect(cancelledRun[0]!.reportedAbort).toBe(false);
 		expect(runWords(cancelledRun[0]!)).toBe("ended · 0 tool calls · a message reported a cancellation");
+
+		for (const reason of ["max_tokens", "max_turn_requests", "refusal"] as const) {
+			const limitedRun = runsOf([run(1, "started"), message(2, reason), run(3, "ended")], []);
+			expect(limitedRun[0]!.reportedStopWarning).toBe(reason);
+			expect(limitedRun[0]!.reportedAbort).toBe(false);
+			expect(limitedRun[0]!.reportedCancelled).toBe(false);
+			expect(runWords(limitedRun[0]!)).toBe(`ended · 0 tool calls · a message reported ${reason}`);
+		}
 	});
 });
 

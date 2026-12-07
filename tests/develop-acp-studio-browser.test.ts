@@ -404,19 +404,27 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		);
 		expect(cancelFlagText).toContain("cancelled (reported): what is shown may be incomplete");
 
-		// Turn 2: complete normally (`end_turn`), overwriting the context panel's lastStopReason.
+		// Turn 2: hit native token limit (`max_tokens`, `truncated: false`) -> must display token-limit warning distinct from display truncation!
 		writeFileSync(triggerFile, "release");
-		await fill(page, composer, "second turn normal");
+		await fill(page, composer, "second turn STOP_MAX_TOKENS");
 		await page.waitFor(exists("[data-testid=send]:enabled"));
 		await page.click("[data-testid=send]");
 		await page.waitFor(`document.querySelectorAll("[data-testid=turn-assistant]").length === 2`, 15_000);
 
-		// Turn 1's historical partial answer STILL displays the cancellation warning; Turn 2 does not!
+		// Turn 3: complete normally (`end_turn`), overwriting the context panel's lastStopReason.
+		await fill(page, composer, "third turn normal");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.querySelectorAll("[data-testid=turn-assistant]").length === 3`, 15_000);
+
+		// Turn 1 (`cancelled`) and Turn 2 (`max_tokens`) STILL display their native warnings; Turn 3 (`end_turn`) does not!
 		const metas = await page.eval<Array<string | null>>(
 			`Array.from(document.querySelectorAll("[data-testid=turn-assistant]")).map((el) => el.querySelector(".turn-meta")?.innerText ?? null)`,
 		);
 		expect(metas[0]).toContain("cancelled (reported): what is shown may be incomplete");
-		expect(metas[1]).toBeNull();
+		expect(metas[1]).toContain("token limit reached (reported: max_tokens): what is shown may be incomplete");
+		expect(metas[1]).not.toContain("cut at the display limit");
+		expect(metas[2]).toBeNull();
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 });

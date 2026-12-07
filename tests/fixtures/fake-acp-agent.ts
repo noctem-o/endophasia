@@ -386,6 +386,8 @@ const agent = acp
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: `Released turn ${turn}: ${promptText}` },
 			});
+			if (promptText.includes("STOP_MAX_TOKENS")) return { stopReason: "max_tokens" as const };
+			if (promptText.includes("STOP_REFUSAL")) return { stopReason: "refusal" as const };
 			return { stopReason: "end_turn" as const };
 		}
 		if (mode === "excessive-line") {

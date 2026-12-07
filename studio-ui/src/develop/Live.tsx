@@ -378,10 +378,21 @@ const Turn = memo(function Turn({
 	);
 });
 
+const STOP_REASON_FLAGS: Readonly<Record<string, { text: string; anomaly: boolean }>> = {
+	error: { text: "run error (reported)", anomaly: true },
+	aborted: { text: "aborted (reported): what is shown may be incomplete", anomaly: false },
+	cancelled: { text: "cancelled (reported): what is shown may be incomplete", anomaly: false },
+	max_tokens: { text: "token limit reached (reported: max_tokens): what is shown may be incomplete", anomaly: false },
+	max_turn_requests: {
+		text: "turn request limit reached (reported: max_turn_requests): what is shown may be incomplete",
+		anomaly: false,
+	},
+	refusal: { text: "refusal (reported): the runtime declined to complete this turn", anomaly: true },
+};
+
 function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
-	const aborted = item.stopReason === "aborted";
-	const cancelled = item.stopReason === "cancelled";
-	if (!item.truncated && item.stopReason !== "error" && !aborted && !cancelled) return null;
+	const stopFlag = item.stopReason === null ? undefined : STOP_REASON_FLAGS[item.stopReason];
+	if (!item.truncated && stopFlag === undefined) return null;
 	return (
 		<p className="turn-meta">
 			{item.truncated ? (
@@ -391,9 +402,9 @@ function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
 						: "cut at the display limit"}
 				</span>
 			) : null}
-			{item.stopReason === "error" ? <span className="flag flag-anomaly"> run error (reported)</span> : null}
-			{aborted ? <span className="flag"> aborted (reported): what is shown may be incomplete</span> : null}
-			{cancelled ? <span className="flag"> cancelled (reported): what is shown may be incomplete</span> : null}
+			{stopFlag !== undefined ? (
+				<span className={stopFlag.anomaly ? "flag flag-anomaly" : "flag"}> {stopFlag.text}</span>
+			) : null}
 		</p>
 	);
 }

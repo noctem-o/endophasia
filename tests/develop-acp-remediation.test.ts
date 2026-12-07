@@ -51,7 +51,7 @@ import { PiRpcClientV0 } from "../adapters/pi/rpc.ts";
 import { CancellableTerminalPromptQueueV0, formatAcpOpenErrorV0, sanitizeAcpTerminalDiagnosticV0 } from "../cli/acp.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
-import { initialWorkbench, reduceWorkbench, type WorkbenchState } from "../studio-ui/src/model/workbench.ts";
+import { initialWorkbench, MAX_ITEMS, reduceWorkbench, type WorkbenchState } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchTranscript, type WorkbenchStatus } from "../studio-ui/src/model/workbench-wire.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
@@ -761,6 +761,764 @@ describe("D03 — Idempotent lifecycle, contradictions, capacity bounds, and gen
 		expect(ACP_TOOL_MAX_NATIVE_ID_BYTES_V0).toBe(16 * 1024);
 		expect(ACP_TOOL_MAX_SINGLE_NATIVE_ID_BYTES_V0).toBe(1024);
 		expect(defaultReducer.stats().activeCount).toBe(0);
+	});
+});
+
+// ===============================================================================================================
+// C01 / D03 — Settled identity eviction and explicit correlation uncertainty (ACP-LIVE-REMEDIATION-002)
+// ===============================================================================================================
+
+describe("C01 / D03 — Settled identity eviction and explicit correlation uncertainty", () => {
+	it("refuses definite terminal outcomes after settled count-budget eviction (256 settled cap) while preserving reported outcomes explicitly", () => {
+		// Default production budgets: maxActive=128, maxSettled=256, maxNativeIdBytes=16KiB, maxSingleNativeIdBytes=1KiB.
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+
+		// 1. Establish target completed tool, target failed tool, one active tool, and one first-observed terminal BEFORE eviction.
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "count_target_ok",
+			name: "fs_read",
+			kind: "read",
+			title: "Read alpha",
+			status: "pending",
+			locations: [{ path: "/repo/alpha.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_ok", status: "completed" });
+
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "count_target_fail",
+			name: "shell_exec",
+			kind: "execute",
+			title: "npm test",
+			status: "pending",
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_fail", status: "failed" });
+
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "count_active_keep",
+			name: "fs_edit",
+			kind: "edit",
+			title: "Long edit",
+			status: "in_progress",
+			locations: [{ path: "/repo/live.ts" }],
+		});
+
+		// First-observed terminal report BEFORE any identity loss: must be admitted honestly without inventing a start.
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "first_obs_before_eviction",
+			name: "search_code",
+			kind: "search",
+			title: "rg token",
+			status: "completed",
+		});
+
+		// 2. Evict `count_target_ok` and `count_target_fail` from `#settled` via 256 legitimate settled fillers
+		//    (first 253 single-step terminal fills reach 256 settled with 0 eviction; final 3 open->completed fillers
+		//    legitimately evict the oldest 3 settled IDs while total transcript items stay ~275 < 400 so original
+		//    rows remain visible in the transcript!).
+		for (let i = 0; i < ACP_TOOL_MAX_SETTLED_V0 - 3; i += 1) {
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: `filler_${i}`,
+				kind: "read",
+				title: `f${i}`,
+				status: "completed",
+			});
+		}
+		for (let i = ACP_TOOL_MAX_SETTLED_V0 - 3; i < ACP_TOOL_MAX_SETTLED_V0; i += 1) {
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: `filler_${i}`,
+				kind: "read",
+				title: `f${i}`,
+				status: "pending",
+			});
+			tx.pushToolUpdate("tool_call_update", { toolCallId: `filler_${i}`, status: "completed" });
+		}
+
+		const preLateStats = tx.toolTrackingStats();
+		expect(preLateStats.activeCount).toBe(1);
+		expect(preLateStats.settledCount).toBe(ACP_TOOL_MAX_SETTLED_V0);
+		expect(preLateStats.retainedNativeIdBytes).toBeLessThanOrEqual(ACP_TOOL_MAX_NATIVE_ID_BYTES_V0);
+		expect(preLateStats.settledEvicted).toBe(true);
+		expect(preLateStats.degraded).toBe(false);
+		expect(tx.view(0).evicted).toBe(0);
+
+		// 3. Submit late ambiguous reports for evicted IDs:
+		//    - late duplicate completion
+		//    - late contradictory failure (with Path)
+		//    - late duplicate failure
+		//    - late metadata-only updates (omitted status + null status)
+		//    - late regressive pending & running updates
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_ok", status: "completed" });
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "count_target_ok",
+			kind: "read",
+			status: "failed",
+			locations: [{ path: "/repo/late-fail.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_fail", status: "failed" });
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "count_target_ok",
+			title: "should not rewrite",
+			locations: [{ path: "/repo/meta-patch.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "count_target_ok",
+			status: null,
+			locations: [{ path: "/repo/meta-null.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_ok", status: "pending" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_ok", status: "in_progress" });
+
+		// 4. Genuinely new tool creation following history eviction + settling the known active tool!
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "new_after_eviction",
+			name: "fs_edit",
+			kind: "edit",
+			title: "New edit",
+			status: "pending",
+			locations: [{ path: "/repo/new.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "new_after_eviction", status: "completed" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_active_keep", status: "completed" });
+
+		const postLateStats = tx.toolTrackingStats();
+		expect(postLateStats.activeCount).toBe(0);
+		expect(postLateStats.settledCount).toBeLessThanOrEqual(ACP_TOOL_MAX_SETTLED_V0);
+		expect(postLateStats.retainedNativeIdBytes).toBeLessThanOrEqual(ACP_TOOL_MAX_NATIVE_ID_BYTES_V0);
+		expect(postLateStats.degraded).toBe(true);
+		expect(postLateStats.degradedReason).toBe("settled-history-evicted");
+
+		// Descriptor honesty during degraded Turn 1:
+		const degradedDesc = tx.view(0).descriptor;
+		expect(degradedDesc.observation.stableCallIdentity).toBe("unknown");
+		expect(degradedDesc.observation.toolBoundaries).toBe("unknown");
+
+		tx.pushRunEnded("end_turn");
+
+		// Verify through production wire reader AND Studio reducer against INDEPENDENT expected outcomes!
+		const state = readAndReduceAll(tx);
+		const tools = state.items.filter((i) => i.kind === "tool");
+		const activities = state.items.filter((i) => i.kind === "activity");
+
+		// Independent expected tool count: 4 initial + 256 fillers + 1 genuinely new tool = 261 (ZERO manufactured tool rows!).
+		expect(tools).toHaveLength(261);
+
+		// Historical outcomes must NOT be silently rewritten:
+		expect(tools[0]).toMatchObject({
+			callId: "acp-t1-1",
+			name: "fs_read",
+			category: "file-read",
+			status: "completed",
+			fields: [{ label: "Path", state: "reported", text: "/repo/alpha.ts" }],
+		});
+		expect(tools[1]).toMatchObject({
+			callId: "acp-t1-2",
+			name: "shell_exec",
+			category: "command",
+			status: "failed",
+			fields: [{ label: "Command", state: "reported", text: "npm test" }],
+		});
+		// Known active tool settled cleanly on its original identity:
+		expect(tools[2]).toMatchObject({
+			callId: "acp-t1-3",
+			name: "fs_edit",
+			category: "file-change",
+			status: "completed",
+			fields: [{ label: "Path", state: "reported", text: "/repo/live.ts" }],
+		});
+		// First-observed terminal BEFORE eviction admitted cleanly as definite completed:
+		expect(tools[3]).toMatchObject({
+			callId: "acp-t1-4",
+			name: "search_code",
+			category: "retrieval",
+			status: "completed",
+		});
+		// Genuinely new tool created after eviction admitted cleanly and settled:
+		expect(tools[260]).toMatchObject({
+			callId: "acp-t1-261",
+			name: "fs_edit",
+			category: "file-change",
+			status: "completed",
+			fields: [{ label: "Path", state: "reported", text: "/repo/new.ts" }],
+		});
+
+		// Late ambiguous reports preserved explicitly as uncorrelated activities (never definite tool occurrences!):
+		expect(activities.map((a) => [a.name, a.status, a.nativeRef, a.fields])).toEqual([
+			["tool_tracking_degraded", "reported", null, []],
+			["uncorrelated_tool_completed", "unknown", null, []],
+			[
+				"uncorrelated_tool_failed",
+				"unknown",
+				null,
+				[{ label: "Path", state: "reported", text: "/repo/late-fail.ts" }],
+			],
+			["uncorrelated_tool_failed", "unknown", null, []],
+			[
+				"uncorrelated_tool_update",
+				"reported",
+				null,
+				[{ label: "Path", state: "reported", text: "/repo/meta-patch.ts" }],
+			],
+			[
+				"uncorrelated_tool_update",
+				"reported",
+				null,
+				[{ label: "Path", state: "reported", text: "/repo/meta-null.ts" }],
+			],
+			["uncorrelated_tool_update", "unknown", null, []],
+			["uncorrelated_tool_update", "unknown", null, []],
+		]);
+
+		// 5. Fresh-turn recovery restores normal correlation and descriptor confidence!
+		tx.pushRunStarted();
+		expect(tx.toolTrackingStats().degraded).toBe(false);
+		expect(tx.toolTrackingStats().settledEvicted).toBe(false);
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "count_target_ok",
+			name: "fs_read",
+			kind: "read",
+			status: "pending",
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "count_target_ok", status: "completed" });
+		tx.pushRunEnded("end_turn");
+
+		expect(tx.view(0).descriptor.observation.stableCallIdentity).toBe("observed");
+		expect(tx.view(0).descriptor.observation.toolBoundaries).toBe("observed");
+		const turn2Tools = readAndReduceAll(tx)
+			.items.filter((i) => i.kind === "tool")
+			.filter((t) => t.turn === 2);
+		expect(turn2Tools).toHaveLength(1);
+		expect(turn2Tools[0]).toMatchObject({ callId: "acp-t2-1", name: "fs_read", status: "completed" });
+	});
+
+	it("refuses definite terminal outcomes after settled native-ID byte-budget eviction (1,024-byte IDs vs 16 KiB budget) and preserves exact native permission IDs", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+
+		const make1KiBId = (prefix: string): string => {
+			const padLen = ACP_TOOL_MAX_SINGLE_NATIVE_ID_BYTES_V0 - Buffer.byteLength(prefix, "utf8");
+			const id = `${prefix}${"k".repeat(padLen)}`;
+			expect(Buffer.byteLength(id, "utf8")).toBe(ACP_TOOL_MAX_SINGLE_NATIVE_ID_BYTES_V0);
+			return id;
+		};
+
+		const targetOkId = make1KiBId("byte_target_ok_");
+		const targetFailId = make1KiBId("byte_target_fail_");
+		const activeId = make1KiBId("byte_active_keep_");
+
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: targetOkId,
+			name: "fs_read",
+			kind: "read",
+			status: "pending",
+			locations: [{ path: "/repo/byte-ok.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetOkId, status: "completed" });
+
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: targetFailId,
+			name: "shell_exec",
+			kind: "execute",
+			title: "byte-fail-cmd",
+			status: "pending",
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetFailId, status: "failed" });
+
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: activeId,
+			name: "fs_edit",
+			kind: "edit",
+			status: "in_progress",
+			locations: [{ path: "/repo/byte-active.ts" }],
+		});
+
+		// 16 distinct 1,024-byte open->completed tools = 16 KiB -> evicts `targetOkId` & `targetFailId` via byte budget
+		// while settledCount stays <= 15 (far below 256 count cap!) and transcript stays ~45 items << 400.
+		for (let i = 0; i < 16; i += 1) {
+			const fillerId = make1KiBId(`byte_filler_${i}_`);
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: fillerId,
+				kind: "read",
+				status: "pending",
+			});
+			tx.pushToolUpdate("tool_call_update", { toolCallId: fillerId, status: "completed" });
+		}
+
+		const stats = tx.toolTrackingStats();
+		expect(stats.activeCount).toBe(1);
+		expect(stats.settledCount).toBeLessThan(20);
+		expect(stats.retainedNativeIdBytes).toBeLessThanOrEqual(ACP_TOOL_MAX_NATIVE_ID_BYTES_V0);
+		expect(stats.settledEvicted).toBe(true);
+		expect(stats.degraded).toBe(false);
+		expect(tx.view(0).evicted).toBe(0);
+
+		// Late duplicate completion, contradictory failure, duplicate failure, metadata-only, and regressive updates:
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetOkId, status: "completed" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetOkId, status: "failed" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetFailId, status: "failed" });
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: targetOkId,
+			locations: [{ path: "/repo/byte-late-meta.ts" }],
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetOkId, status: "pending" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: targetOkId, status: "in_progress" });
+
+		// Genuinely new 1 KiB tool creation + settling active 1 KiB tool:
+		const freshAfterByteEviction = make1KiBId("byte_fresh_");
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: freshAfterByteEviction,
+			name: "fs_read",
+			kind: "read",
+			status: "pending",
+		});
+		tx.pushToolUpdate("tool_call_update", { toolCallId: freshAfterByteEviction, status: "completed" });
+		tx.pushToolUpdate("tool_call_update", { toolCallId: activeId, status: "completed" });
+		tx.pushRunEnded("end_turn");
+
+		const state = readAndReduceAll(tx);
+		const tools = state.items.filter((i) => i.kind === "tool");
+		const activities = state.items.filter((i) => i.kind === "activity");
+
+		// Independent expected count: 3 initial + 16 fillers + 1 fresh = 20 tools (ZERO fabricated tool rows!).
+		expect(tools).toHaveLength(20);
+		expect(tools[0]).toMatchObject({
+			callId: "acp-t1-1",
+			name: "fs_read",
+			status: "completed",
+			fields: [{ label: "Path", state: "reported", text: "/repo/byte-ok.ts" }],
+		});
+		expect(tools[1]).toMatchObject({
+			callId: "acp-t1-2",
+			name: "shell_exec",
+			status: "failed",
+			fields: [{ label: "Command", state: "reported", text: "byte-fail-cmd" }],
+		});
+		expect(tools[2]).toMatchObject({
+			callId: "acp-t1-3",
+			name: "fs_edit",
+			status: "completed",
+			fields: [{ label: "Path", state: "reported", text: "/repo/byte-active.ts" }],
+		});
+		expect(tools[19]).toMatchObject({ callId: "acp-t1-20", name: "fs_read", status: "completed" });
+
+		expect(activities.map((a) => [a.name, a.status, a.nativeRef])).toEqual([
+			["tool_tracking_degraded", "reported", null],
+			["uncorrelated_tool_completed", "unknown", null],
+			["uncorrelated_tool_failed", "unknown", null],
+			["uncorrelated_tool_failed", "unknown", null],
+			["uncorrelated_tool_update", "reported", null],
+			["uncorrelated_tool_update", "unknown", null],
+			["uncorrelated_tool_update", "unknown", null],
+		]);
+
+		// Native permission targeting stays independent of projected `acp-t1-*` identity (and remains display-bounded at 256 chars):
+		const permCount = parseAcpPermissionRequestV0({
+			requestId: "acp-perm:count-1",
+			request: {
+				sessionId: "sess-1",
+				toolCall: { toolCallId: "count_target_ok", title: "Read alpha", kind: "read" },
+				options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+			},
+			source: "acp-live",
+			sessionKey: "acp-live:sess-1",
+			instanceId: "inst-1",
+		});
+		expect(permCount.toolCallId).toBe("count_target_ok");
+		expect(permCount.toolCallId).not.toBe("acp-t1-1");
+
+		const perm = parseAcpPermissionRequestV0({
+			requestId: "acp-perm:byte-1",
+			request: {
+				sessionId: "sess-1",
+				toolCall: { toolCallId: targetOkId, title: "Read byte-ok", kind: "read" },
+				options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+			},
+			source: "acp-live",
+			sessionKey: "acp-live:sess-1",
+			instanceId: "inst-1",
+		});
+		expect(perm.toolCallId).toBe(targetOkId.slice(0, 256));
+		expect(perm.toolCallId).not.toBe("acp-t1-1");
+	});
+});
+
+// ===============================================================================================================
+// C04 — Retention consistency across Studio readers (ACP-LIVE-REMEDIATION-002)
+// ===============================================================================================================
+
+describe("C04 — Studio folded-row retention consistency across reader schedules", () => {
+	it("retains both refreshed tool rows consistently across early, mid, late-joining, and fresh readers at watermark 412", () => {
+		// Exact Sol reproduction:
+		//   seq 1:       run started
+		//   seq 2:       Tool A (same-name `fs_read`, pending, Path `/repo/a.ts`, occ 2, callId `acp-t1-1`)
+		//   seq 3:       Tool B (same-name `fs_read`, pending, Path `/repo/b.ts`, occ 3, callId `acp-t1-2`)
+		//   seq 4..405:  402 plan updates (evicts seq 1..5 from 400-item producer ring -> both initial tools evicted!)
+		//   seq 406:     Tool A in_progress, locations: [] (Path cleared!)
+		//   seq 407:     Tool B in_progress, locations: [{ path: "/repo/b-updated.ts" }] (metadata replaced!)
+		//   seq 408:     Tool B completed (reverse-order settlement!)
+		//   seq 409:     Tool A failed
+		//   seq 410:     tool_lifecycle_anomaly (from contradictory Tool B failed)
+		//   seq 411:     Tool B unknown (degraded from completed -> failed)
+		//   seq 412:     run ended
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted(); // seq 1
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "same_a",
+			name: "fs_read",
+			kind: "read",
+			status: "pending",
+			locations: [{ path: "/repo/a.ts" }],
+		}); // seq 2
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "same_b",
+			name: "fs_read",
+			kind: "read",
+			status: "pending",
+			locations: [{ path: "/repo/b.ts" }],
+		}); // seq 3
+
+		// Push first 4 plans (seq 4..7) so Early Reader holds 7 items before producer eviction:
+		// Page 1 (+200) -> 207 items, Page 2 (+195 new entries + 5 folded updates) -> 402 items -> trims 2 items!
+		// Under the old array-index trimmer (`items.slice(2)`), `run(1)` and refreshed `toolA(2)` were evicted, leaving
+		// only `toolB(3)`! Under evidence-recency trimming, `run(1)` and `plan(4)` are evicted while BOTH refreshed tools stay!
+		for (let i = 0; i < 4; i += 1) {
+			tx.pushPlanUpdate({ entries: [{ content: `plan-${i}`, priority: "medium", status: "in_progress" }] });
+		}
+		let earlyReader = stepIncrementalRead(tx, makePairedAcpState());
+		expect(earlyReader.watermark).toBe(7);
+		expect(earlyReader.items).toHaveLength(7);
+
+		// Push remaining 398 plans -> 402 plans total (seq 4..405); both initial tool snapshots evicted from producer ring!
+		for (let i = 4; i < 402; i += 1) {
+			tx.pushPlanUpdate({ entries: [{ content: `plan-${i}`, priority: "medium", status: "in_progress" }] });
+		}
+		expect(tx.watermark).toBe(405);
+		expect(tx.view(0).firstSeq).toBe(6);
+
+		// Late-joining reader connects AFTER initial tool occurrence eviction (at seq 405, 2 cursor pages).
+		let lateReader = stepIncrementalRead(tx, makePairedAcpState());
+		expect(lateReader.watermark).toBe(405);
+		expect(lateReader.items.filter((i) => i.kind === "tool")).toHaveLength(0);
+
+		// Mid-trace incremental reader that also read at seq 5 and now catches up at seq 405:
+		let earlyMidReader = stepIncrementalRead(tx, earlyReader);
+		expect(earlyMidReader.watermark).toBe(405);
+
+		// Now emit path-clear, metadata replacement, reverse settlement, contradictory terminal report, and run end!
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "same_a", status: "in_progress", locations: [] }); // seq 406
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "same_b",
+			status: "in_progress",
+			locations: [{ path: "/repo/b-updated.ts" }],
+		}); // seq 407
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "same_b", status: "completed" }); // seq 408
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "same_a", status: "failed" }); // seq 409
+		tx.pushToolUpdate("tool_call_update", { toolCallId: "same_b", status: "failed" }); // seq 410 (anomaly) + seq 411 (unknown)
+		tx.pushRunEnded("end_turn"); // seq 412
+
+		expect(tx.watermark).toBe(412);
+		expect(tx.view(0).evicted).toBe(12);
+		expect(tx.view(0).firstSeq).toBe(13);
+
+		// Advance Early Reader across TWO explicit cursor pages (Page 1: seq 13..212 with more=true, Page 2: seq 213..412).
+		const earlyPage1Raw = tx.view(earlyReader.watermark);
+		expect(earlyPage1Raw.more).toBe(true);
+		expect(earlyPage1Raw.items).toHaveLength(200);
+		const earlyPage1Wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: LAUNCH,
+			...earlyPage1Raw,
+		})!;
+		earlyReader = reduceWorkbench(earlyReader, {
+			type: "reply",
+			reply: { kind: "transcript", record: earlyPage1Wire },
+			at: AT,
+		});
+		expect(earlyReader.watermark).toBe(212);
+
+		const earlyPage2Raw = tx.view(earlyReader.watermark);
+		expect(earlyPage2Raw.more).toBe(false);
+		expect(earlyPage2Raw.items).toHaveLength(200);
+		const earlyPage2Wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: LAUNCH,
+			...earlyPage2Raw,
+		})!;
+		earlyReader = reduceWorkbench(earlyReader, {
+			type: "reply",
+			reply: { kind: "transcript", record: earlyPage2Wire },
+			at: AT,
+		});
+
+		// Advance earlyMidReader and lateReader to watermark 412, plus build a Fresh reader from scratch at watermark 412!
+		earlyMidReader = stepIncrementalRead(tx, earlyMidReader);
+		lateReader = stepIncrementalRead(tx, lateReader);
+		const freshReader = readAndReduceAll(tx);
+
+		// Independent expected tool rows (NOT derived from production reducer!):
+		const expectedTools = [
+			{
+				occurrence: 2,
+				callId: "acp-t1-1",
+				turn: 1,
+				name: "fs_read",
+				category: "file-read",
+				status: "failed",
+				fields: [],
+			},
+			{
+				occurrence: 3,
+				callId: "acp-t1-2",
+				turn: 1,
+				name: "fs_read",
+				category: "file-read",
+				status: "unknown",
+				fields: [{ label: "Path", state: "reported", text: "/repo/b-updated.ts" }],
+			},
+		];
+
+		for (const [label, reader] of [
+			["early-two-page", earlyReader],
+			["early-mid-catchup", earlyMidReader],
+			["late-joining", lateReader],
+			["fresh-final", freshReader],
+		] as const) {
+			expect(reader.watermark, label).toBe(412);
+			expect(reader.items.length, label).toBeLessThanOrEqual(MAX_ITEMS);
+			expect(Object.keys(reader.itemEvidenceSeq).length, label).toBeLessThanOrEqual(MAX_ITEMS);
+
+			const tools = reader.items.filter((i) => i.kind === "tool");
+			expect(tools, `${label} tool count`).toHaveLength(2);
+			expect(
+				tools.map((t) => ({
+					occurrence: t.occurrence,
+					callId: t.callId,
+					turn: t.turn,
+					name: t.name,
+					category: t.category,
+					status: t.status,
+					fields: t.fields,
+				})),
+				`${label} tool projection`,
+			).toEqual(expectedTools);
+
+			// Anomaly notice preserved on every reader:
+			const anomalies = reader.items.filter((i) => i.kind === "activity" && i.name === "tool_lifecycle_anomaly");
+			expect(anomalies, `${label} anomaly`).toHaveLength(1);
+			expect(anomalies[0]!.seq, `${label} anomaly seq`).toBe(410);
+		}
+
+		// Early two-page reader specifically exercised Studio-local trimming (trimmed > 0) while preserving BOTH refreshed
+		// tool rows in their original chronological display order (seq 2, seq 3 BEFORE surviving plan rows)!
+		expect(earlyReader.trimmed).toBeGreaterThan(0);
+		expect(earlyReader.items).toHaveLength(MAX_ITEMS);
+		expect(earlyReader.items[0]).toMatchObject({ kind: "tool", seq: 2, occurrence: 2, status: "failed" });
+		expect(earlyReader.items[1]).toMatchObject({ kind: "tool", seq: 3, occurrence: 3, status: "unknown" });
+		expect(earlyReader.itemEvidenceSeq[2]).toBe(409);
+		expect(earlyReader.itemEvidenceSeq[3]).toBe(411);
+	});
+
+	it("negative control: evicts genuinely old unrefreshed tool rows while retaining refreshed ones under local bounds", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted(); // seq 1
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "stale_tool",
+			name: "fs_read",
+			kind: "read",
+			status: "completed",
+			locations: [{ path: "/repo/stale.ts" }],
+		}); // seq 2 (never refreshed again!)
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "refreshed_tool",
+			name: "shell_exec",
+			kind: "execute",
+			title: "long task",
+			status: "pending",
+		}); // seq 3
+
+		let reader = stepIncrementalRead(tx, makePairedAcpState());
+		expect(reader.items).toHaveLength(3);
+
+		// Push 404 plans (seq 4..407) + settle `refreshed_tool` at seq 408.
+		for (let i = 0; i < 404; i += 1) {
+			tx.pushPlanUpdate({ entries: [{ content: `p-${i}`, priority: "low", status: "completed" }] });
+		}
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "refreshed_tool",
+			status: "completed",
+			title: "long task done",
+		}); // seq 408
+		tx.pushRunEnded("end_turn"); // seq 409
+
+		reader = stepIncrementalRead(tx, reader);
+		expect(reader.items).toHaveLength(MAX_ITEMS);
+		expect(reader.trimmed).toBeGreaterThan(0);
+
+		// `stale_tool` (evidence seq 2, never refreshed) MUST be evicted; `refreshed_tool` (evidence seq 408) MUST stay!
+		const tools = reader.items.filter((i) => i.kind === "tool");
+		expect(tools).toHaveLength(1);
+		expect(tools[0]).toMatchObject({
+			seq: 3,
+			occurrence: 3,
+			callId: "acp-t1-2",
+			name: "shell_exec",
+			status: "completed",
+			fields: [{ label: "Command", state: "reported", text: "long task done" }],
+		});
+		expect(reader.itemEvidenceSeq[2]).toBeUndefined();
+		expect(reader.itemEvidenceSeq[3]).toBe(408);
+	});
+
+	it("verifies combined settled-eviction, contradiction, and multi-reader retention invariants against an independent reference model across 10 reproducible seeds (201..210)", () => {
+		const mulberry32 = (seed: number) => {
+			let a = seed >>> 0;
+			return () => {
+				a = (a + 0x6d2b79f5) >>> 0;
+				let t = Math.imul(a ^ (a >>> 15), 1 | a);
+				t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+				return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+			};
+		};
+
+		for (const seed of Array.from({ length: 10 }, (_, i) => 201 + i)) {
+			const rand = mulberry32(seed);
+			const limits = { maxActive: 4, maxSettled: 5, maxNativeIdBytes: 256, maxSingleNativeIdBytes: 48 };
+			const tx = new AcpLiveTranscriptV0(undefined, limits);
+
+			// Independent reference tracker (does NOT call AcpToolLifecycleReducerV0 or reduceWorkbench):
+			// tracks only the ground-truth native IDs that completed early and were guaranteed evicted from `maxSettled=5`.
+			const earlySettledIds = new Set<string>();
+			let settledEvictionTriggered = false;
+			let settledTotal = 0;
+
+			tx.pushRunStarted();
+			let earlyReader = stepIncrementalRead(tx, makePairedAcpState());
+
+			// Establish 2 long-lived active tools that will stay open across a 402-plan ring-eviction burst!
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: "long_a",
+				name: "fs_read",
+				kind: "read",
+				status: "pending",
+				locations: [{ path: "/repo/long-a.ts" }],
+			});
+			tx.pushToolUpdate("tool_call", {
+				toolCallId: "long_b",
+				name: "fs_read",
+				kind: "read",
+				status: "pending",
+				locations: [{ path: "/repo/long-b.ts" }],
+			});
+
+			// Establish 8 short-lived settled tools -> guarantees settled eviction (`8 > maxSettled = 5`)!
+			for (let i = 0; i < 8; i += 1) {
+				const id = `short_${i}`;
+				tx.pushToolUpdate("tool_call", { toolCallId: id, kind: "read", status: "pending" });
+				tx.pushToolUpdate("tool_call_update", {
+					toolCallId: id,
+					status: rand() < 0.5 ? "completed" : "failed",
+				});
+				settledTotal += 1;
+				if (i < 3) earlySettledIds.add(id);
+				if (settledTotal > limits.maxSettled) settledEvictionTriggered = true;
+			}
+			expect(settledEvictionTriggered, `seed=${seed}`).toBe(true);
+			earlyReader = stepIncrementalRead(tx, earlyReader);
+
+			// Burst 402 plans so the producer ring evicts the initial `long_a`/`long_b` occurrences!
+			for (let i = 0; i < 402; i += 1) {
+				tx.pushPlanUpdate({ entries: [{ content: `s${seed}-${i}`, priority: "medium", status: "in_progress" }] });
+			}
+
+			// Late-joining reader connects right after the plan burst (after initial occurrences left the producer ring).
+			let lateReader = stepIncrementalRead(tx, makePairedAcpState());
+
+			// Submit seeded late ambiguous reports for evicted `short_0..short_2` (MUST NEVER create definite tool rows!).
+			const beforeLateSeq = tx.watermark;
+			let expectedUncorrelatedTerminalCount = 0;
+			for (const evictedId of earlySettledIds) {
+				const st = rand() < 0.5 ? "completed" : "failed";
+				tx.pushToolUpdate("tool_call_update", { toolCallId: evictedId, status: st });
+				expectedUncorrelatedTerminalCount += 1;
+			}
+			const lateEmittedItems = tx.view(beforeLateSeq).items;
+			// Independent invariant: ZERO `kind: "tool"` items emitted by post-eviction late terminal reports!
+			expect(
+				lateEmittedItems.filter((i) => i.kind === "tool"),
+				`seed=${seed} fabricated tool after settled eviction`,
+			).toHaveLength(0);
+			expect(
+				lateEmittedItems.filter(
+					(i) =>
+						i.kind === "activity" &&
+						(i.name === "uncorrelated_tool_completed" || i.name === "uncorrelated_tool_failed") &&
+						i.status === "unknown" &&
+						i.nativeRef === null,
+				),
+				`seed=${seed} explicit uncorrelated outcomes`,
+			).toHaveLength(expectedUncorrelatedTerminalCount);
+
+			// Now refresh & settle `long_a` and `long_b` (including seeded path clear + contradiction on `long_b`)!
+			const clearPathA = rand() < 0.5;
+			const contradictB = rand() < 0.5;
+			const finalStatusA = rand() < 0.5 ? "completed" : "failed";
+			const initialTerminalB = rand() < 0.5 ? "completed" : "failed";
+			const expectedStatusB = contradictB ? "unknown" : initialTerminalB;
+
+			tx.pushToolUpdate("tool_call_update", {
+				toolCallId: "long_a",
+				status: "in_progress",
+				...(clearPathA ? { locations: [] } : { locations: [{ path: `/repo/a-${seed}.ts` }] }),
+			});
+			tx.pushToolUpdate("tool_call_update", { toolCallId: "long_a", status: finalStatusA });
+
+			tx.pushToolUpdate("tool_call_update", { toolCallId: "long_b", status: initialTerminalB });
+			if (contradictB) {
+				tx.pushToolUpdate("tool_call_update", {
+					toolCallId: "long_b",
+					status: initialTerminalB === "completed" ? "failed" : "completed",
+				});
+			}
+			tx.pushRunEnded("end_turn");
+
+			earlyReader = stepIncrementalRead(tx, earlyReader);
+			lateReader = stepIncrementalRead(tx, lateReader);
+			const freshReader = readAndReduceAll(tx);
+
+			// Independent expected projections for `long_a` (`acp-t1-1`) and `long_b` (`acp-t1-2`):
+			const expectedLongA = {
+				callId: "acp-t1-1",
+				status: finalStatusA,
+				fields: clearPathA ? [] : [{ label: "Path", state: "reported", text: `/repo/a-${seed}.ts` }],
+			};
+			const expectedLongB = {
+				callId: "acp-t1-2",
+				status: expectedStatusB,
+				fields: [{ label: "Path", state: "reported", text: "/repo/long-b.ts" }],
+			};
+
+			for (const [label, reader] of [
+				["early", earlyReader],
+				["late", lateReader],
+				["fresh", freshReader],
+			] as const) {
+				expect(reader.watermark, `seed=${seed} ${label} watermark`).toBe(tx.watermark);
+				expect(reader.items.length, `seed=${seed} ${label} items bound`).toBeLessThanOrEqual(MAX_ITEMS);
+				expect(
+					Object.keys(reader.itemEvidenceSeq).length,
+					`seed=${seed} ${label} evidence bound`,
+				).toBeLessThanOrEqual(MAX_ITEMS);
+
+				const tools = reader.items.filter((i) => i.kind === "tool");
+				const rowA = tools.find((t) => t.callId === "acp-t1-1");
+				const rowB = tools.find((t) => t.callId === "acp-t1-2");
+				expect(rowA, `seed=${seed} ${label} missing long_a`).toMatchObject(expectedLongA);
+				expect(rowB, `seed=${seed} ${label} missing long_b`).toMatchObject(expectedLongB);
+				// Zero duplicate rows for either callId:
+				expect(tools.filter((t) => t.callId === "acp-t1-1")).toHaveLength(1);
+				expect(tools.filter((t) => t.callId === "acp-t1-2")).toHaveLength(1);
+			}
+		}
 	});
 });
 

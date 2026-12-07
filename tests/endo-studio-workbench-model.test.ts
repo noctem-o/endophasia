@@ -202,6 +202,19 @@ describe("the transcript is incremental", () => {
 		expect(s.items).toHaveLength(MAX_ITEMS);
 		expect(s.items.at(-1)!.seq).toBe(600);
 	});
+
+	it("retains folded rows refreshed by newer evidence while still evicting genuinely old unrefreshed rows", () => {
+		let s = give(withStatus(), page([tool(1, "stale", "completed"), tool(2, "live", "running")], 2));
+		// 399 messages fill up to 401 items, then seq 402 refreshes `live` (occurrence 2 -> completed).
+		s = give(s, page(run(200, 3), 402, true));
+		s = give(s, page([...run(199, 203), tool(402, "live", "completed", 2)], 402, false));
+		expect(s.items).toHaveLength(MAX_ITEMS);
+		expect(s.trimmed).toBe(1);
+		// `stale` (evidence seq 1) was evicted; `live` (displayed at seq 2, refreshed at seq 402) is kept!
+		expect(s.items[0]).toMatchObject({ kind: "tool", seq: 2, callId: "live", status: "completed" });
+		expect(s.items.some((i) => i.kind === "tool" && i.callId === "stale")).toBe(false);
+		expect(s.itemEvidenceSeq).toEqual({ 2: 402 });
+	});
 });
 
 describe("launch, pairing and availability", () => {

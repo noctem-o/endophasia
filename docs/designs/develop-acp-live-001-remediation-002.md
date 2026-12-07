@@ -20,8 +20,8 @@
 `ACP-LIVE-CLOSURE-001` independently closed five of the original six findings (`D01`, `D02`, `D04`, `D05`, `D06`) plus the automated Codex evicted-origin folding finding, leaving two P2 retention-boundary defects (`C01` / partial `D03` and `C04`) and one P3 documentation discrepancy.
 
 This tranche made targeted, minimal changes strictly to those three items without reopening verified subsystems:
-- **Unchanged:** `adapters/acp/client.ts`, `adapters/acp/native-permissions.ts`, `adapters/acp/develop-adapter.ts`, `cli/acp.ts`, `studio-ui/src/model/private-activity-wire.ts`, `studio-ui/src/model/workbench-wire.ts`, `studio-ui/src/develop/Live.tsx`, `protocol/private-activity.ts`, `package.json` (zero new runtime dependencies), and all existing resource budgets (`128` active tools, `256` settled tools, `16 KiB` total native-ID bytes, `1 KiB` single native-ID cap, `400`-item / `2 MiB` transcript ring and Studio bounds).
-- **Modified:** `adapters/acp/tool-lifecycle.ts`, `adapters/acp/live-transcript.ts`, `studio-ui/src/model/workbench.ts`, `tests/develop-acp-remediation.test.ts`, `tests/endo-studio-workbench-model.test.ts`, and ACP design/acceptance/remediation documentation.
+- **Unchanged:** `adapters/acp/client.ts`, `adapters/acp/native-permissions.ts`, `adapters/acp/develop-adapter.ts`, `cli/acp.ts`, `studio-ui/src/model/private-activity-wire.ts`, `studio-ui/src/model/workbench-wire.ts`, `protocol/private-activity.ts`, `package.json` (zero new runtime dependencies), and all existing resource budgets (`128` active tools, `256` settled tools, `16 KiB` total native-ID bytes, `1 KiB` single native-ID cap, `400`-item / `2 MiB` transcript ring and Studio bounds).
+- **Modified:** `adapters/acp/tool-lifecycle.ts`, `adapters/acp/live-transcript.ts`, `studio-ui/src/model/workbench.ts`, `studio-ui/src/develop/Live.tsx` (follow-up Codex finding: surface native ACP `stopReason: "cancelled"` on finalized assistant messages), `studio-ui/src/model/course.ts` (`reportedCancelled` on `CourseRun`), `tests/develop-acp-remediation.test.ts`, `tests/endo-studio-workbench-model.test.ts`, `tests/endo-studio-course-model.test.ts`, `tests/develop-acp-studio-browser.test.ts`, and ACP design/acceptance/remediation documentation.
 
 ---
 
@@ -103,8 +103,8 @@ Executed locally on Node `v26.13.1`, Chromium `158.0.8127.107 Arch Linux`, using
 | `npm run test:inventory` | `0` | Passed (`370` test files: `fast` 148, `browser` 32, `process` 190) |
 | `npm run build && npm run build:studio-ui` | `0` | Passed (bundled CLI + 12 Studio UI dist files) |
 | `npx vitest --run tests/acp-adapter.test.ts tests/acp-boundary.test.ts tests/acp-schema.test.ts tests/acp-semantics.test.ts tests/acp-loss-accounting.test.ts tests/develop-adapter-contract.test.ts tests/develop-acp-live.test.ts tests/develop-acp-remediation.test.ts tests/endo-multi-attachment-acp-process.test.ts tests/endo-multi-attachment-process.test.ts tests/endo-workbench-tools.test.ts tests/endo-studio-workbench-model.test.ts tests/endo-studio-reasoning-model.test.ts tests/codex-workbench-broker.test.ts tests/endo-studio-source.test.ts` | `0` | **15/15 test files passed, 314/314 tests passed** (`develop-acp-remediation.test.ts` 17/17, `endo-studio-workbench-model.test.ts` 26/26) |
-| `npx vitest --run tests/endo-studio-course-model.test.ts` | `0` | **1/1 test file passed, 16/16 tests passed** |
-| `ENDO_REQUIRE_BROWSER=1 npx vitest --run tests/develop-acp-studio-browser.test.ts tests/develop-multi-attachment-studio-browser.test.ts` | `0` | **2/2 test files passed, 9/9 real Chromium tests passed** (3 ACP + 6 multi-attachment) |
+| `npx vitest --run tests/endo-studio-course-model.test.ts` | `0` | **1/1 test file passed, 17/17 tests passed** (includes ACP `stopReason: "cancelled"` course reporting) |
+| `ENDO_REQUIRE_BROWSER=1 npx vitest --run tests/develop-acp-studio-browser.test.ts tests/develop-multi-attachment-studio-browser.test.ts` | `0` | **2/2 test files passed, 10/10 real Chromium tests passed** (4 ACP including D04 open truncation & finalized `cancelled` warning + 6 multi-attachment) |
 | `ENDO_REQUIRE_BROWSER=1 npm run test:package` | `0` | **Passed (`118` `ok` checks**, `--no-strip-types`, real Chromium, ACP handshake/prompt/teardown) |
 
 ---
@@ -123,9 +123,12 @@ d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/t
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
 a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-b57b3ba6a4182f265eca464a4866d164a68aa8ddbdca1ec8c505669775e77022  studio-ui/src/develop/Live.tsx
+5dd67b107a202c422af5fcfd33671968173fd0011032f0802179c0e80adba92c  studio-ui/src/develop/Live.tsx
+fee03cb739ffe0bec574a09fb1083ff84a94b1b5131f7e22511b6f79b614d118  studio-ui/src/model/course.ts
 d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
 c1e183ca2041c7107b2e59e877dd8c43188a67000fca6652ada13e762364e0f1  tests/endo-studio-workbench-model.test.ts
+dcf49454364523ee01a3ea11ac2fe04f49db09c9c54a87f9c62fc0fc2fbb0805  tests/develop-acp-studio-browser.test.ts
+254c284863c947ebb56c492b4aef7dac8d2d825f8b0b3139c7c5979760b874bb  tests/endo-studio-course-model.test.ts
 ```
 
 ---

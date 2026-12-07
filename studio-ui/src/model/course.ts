@@ -81,6 +81,7 @@ export interface CourseRun {
 	/** What a message in it reported about how it stopped. */
 	reportedError: boolean;
 	reportedAbort: boolean;
+	reportedCancelled: boolean;
 	interventions: { operation: WorkbenchIntervention["operation"]; state: WorkbenchIntervention["state"] }[];
 }
 
@@ -117,6 +118,7 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 			messages: 0,
 			reportedError: false,
 			reportedAbort: false,
+			reportedCancelled: false,
 			interventions: [],
 		};
 		runs.push(run);
@@ -149,6 +151,7 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 			open.messages += 1;
 			if (item.stopReason === "error") open.reportedError = true;
 			if (item.stopReason === "aborted") open.reportedAbort = true;
+			if (item.stopReason === "cancelled") open.reportedCancelled = true;
 		}
 	}
 	// An intervention belongs to the run that was open at the transcript position it was requested at.
@@ -310,6 +313,7 @@ export function runWords(r: CourseRun): string {
 		...(r.errors > 0 ? [`${r.errors} reported as error`] : []),
 		...(r.reportedError ? ["a message reported a run error"] : []),
 		...(r.reportedAbort ? ["a message reported an abort"] : []),
+		...(r.reportedCancelled ? ["a message reported a cancellation"] : []),
 		...r.interventions.map((i) => `${i.operation} ${i.state.replace("-", " ")}`),
 	];
 	return parts.join(" · ");

@@ -354,4 +354,69 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(settledMeta).toContain("cut at the display limit (3 more parts not kept)");
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
+
+	it("surfaces ACP cancelled stopReason on the finalized assistant message and retains it after a follow-up turn", async () => {
+		const root = tempRoot("endo-acp-browser-cancel-store-");
+		initEndoEventStoreV0(root);
+		const acpDir = tempRoot("endo-acp-browser-cancel-ws-");
+		mkdirSync(acpDir, { recursive: true });
+		const triggerFile = join(acpDir, "release-turn.flag");
+
+		const acp = await openAcpFixture(root, acpDir, "live-hold", undefined, {
+			FAKE_ACP_TRIGGER_FILE: triggerFile,
+		});
+		owned.push(async () => {
+			if (!existsSync(triggerFile)) writeFileSync(triggerFile, "1");
+			await acp.close();
+		});
+
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			model: acp.adapter.liveView().reportedModel,
+			recording: "available",
+			broker: acp.broker,
+		});
+		if (!acpReg.ok) throw new Error("failed to register acp test attachment");
+
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		await page.waitFor(exists(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`));
+		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+
+		// Turn 1: stream partial output, then cancel on the controlling terminal -> finalized message gets stopReason="cancelled".
+		await fill(page, composer, "first turn to cancel");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(exists("[data-testid=turn-open]"), 15_000);
+
+		const cancelOutcome = await acp.adapter.requestTerminalCancel();
+		expect(cancelOutcome.notificationSent).toBe(true);
+		await page.waitFor(`!${exists("[data-testid=turn-open]")}`, 15_000);
+		await page.waitFor(exists("[data-testid=turn-assistant] .turn-meta .flag"), 15_000);
+
+		const cancelFlagText = await page.eval<string>(
+			`${exists("[data-testid=turn-assistant] .turn-meta .flag")}.innerText`,
+		);
+		expect(cancelFlagText).toContain("cancelled (reported): what is shown may be incomplete");
+
+		// Turn 2: complete normally (`end_turn`), overwriting the context panel's lastStopReason.
+		writeFileSync(triggerFile, "release");
+		await fill(page, composer, "second turn normal");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.querySelectorAll("[data-testid=turn-assistant]").length === 2`, 15_000);
+
+		// Turn 1's historical partial answer STILL displays the cancellation warning; Turn 2 does not!
+		const metas = await page.eval<Array<string | null>>(
+			`Array.from(document.querySelectorAll("[data-testid=turn-assistant]")).map((el) => el.querySelector(".turn-meta")?.innerText ?? null)`,
+		);
+		expect(metas[0]).toContain("cancelled (reported): what is shown may be incomplete");
+		expect(metas[1]).toBeNull();
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
 });

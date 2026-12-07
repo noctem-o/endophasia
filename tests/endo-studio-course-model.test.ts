@@ -217,6 +217,14 @@ describe("the live course", () => {
 		// A prompt held before its run's start marker opens no phantom run.
 		expect(runsOf([{ ...user, seq: 1 }, run(2, "started")], []).length).toBe(1);
 	});
+
+	it("surfaces ACP cancelled stopReason separately from Pi abort without rewriting native stopReason", () => {
+		const cancelledRun = runsOf([run(1, "started"), message(2, "cancelled"), run(3, "ended")], []);
+		expect(cancelledRun).toHaveLength(1);
+		expect(cancelledRun[0]!.reportedCancelled).toBe(true);
+		expect(cancelledRun[0]!.reportedAbort).toBe(false);
+		expect(runWords(cancelledRun[0]!)).toBe("ended · 0 tool calls · a message reported a cancellation");
+	});
 });
 
 const attempt = (over: Partial<Attempt> = {}): Attempt =>

@@ -380,7 +380,8 @@ const Turn = memo(function Turn({
 
 function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
 	const aborted = item.stopReason === "aborted";
-	if (!item.truncated && item.stopReason !== "error" && !aborted) return null;
+	const cancelled = item.stopReason === "cancelled";
+	if (!item.truncated && item.stopReason !== "error" && !aborted && !cancelled) return null;
 	return (
 		<p className="turn-meta">
 			{item.truncated ? (
@@ -392,6 +393,7 @@ function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
 			) : null}
 			{item.stopReason === "error" ? <span className="flag flag-anomaly"> run error (reported)</span> : null}
 			{aborted ? <span className="flag"> aborted (reported): what is shown may be incomplete</span> : null}
+			{cancelled ? <span className="flag"> cancelled (reported): what is shown may be incomplete</span> : null}
 		</p>
 	);
 }

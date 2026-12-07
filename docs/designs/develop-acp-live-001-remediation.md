@@ -56,7 +56,7 @@ All commands below were executed on this branch immediately prior to commit/push
 
 ## 4. Artifact Digests (SHA-256)
 
-> **Manifest Update (`ACP-LIVE-REMEDIATION-002`, P3):** Corrected the one-digit transcription error on `studio-ui/src/develop/Live.tsx` (`a464a6866` → `a464a4866`, verified directly via `sha256sum`) and regenerated hashes for files updated in `ACP-LIVE-REMEDIATION-002` (`adapters/acp/tool-lifecycle.ts`, `adapters/acp/live-transcript.ts`, `studio-ui/src/model/workbench.ts`, `tests/develop-acp-remediation.test.ts`). See `docs/designs/develop-acp-live-001-remediation-002.md` for the follow-up implementation and verification report.
+> **Manifest Update (`ACP-LIVE-REMEDIATION-002`, P3 + ACP cancellation presentation):** Corrected the one-digit transcription error on `studio-ui/src/develop/Live.tsx` at `86ec1466b8` (`a464a6866` → `a464a4866`, verified `b57b3ba6a4182f265eca464a4866d164a68aa8ddbdca1ec8c505669775e77022`) and regenerated hashes for files updated in `ACP-LIVE-REMEDIATION-002` (including `Live.tsx` after surfacing ACP `stopReason: "cancelled"` in `TurnMeta`). See `docs/designs/develop-acp-live-001-remediation-002.md` for the follow-up implementation and verification report.
 
 ```text
 d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
@@ -68,7 +68,7 @@ d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/t
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
 a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-b57b3ba6a4182f265eca464a4866d164a68aa8ddbdca1ec8c505669775e77022  studio-ui/src/develop/Live.tsx
+5dd67b107a202c422af5fcfd33671968173fd0011032f0802179c0e80adba92c  studio-ui/src/develop/Live.tsx
 d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
 ```
 

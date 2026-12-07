@@ -14,7 +14,7 @@
  * - Independent read vs control target switching between Pi and ACP without cross-target dispatch or console errors.
  */
 
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -110,6 +110,7 @@ async function openAcpFixture(
 	cwd: string,
 	mode: string,
 	onNativePermissionRequest?: AcpNativePermissionHandlerV0,
+	extraEnv: Record<string, string> = {},
 ) {
 	const adapter = new AcpDevelopAdapterV0({
 		root,
@@ -122,6 +123,7 @@ async function openAcpFixture(
 			HOME: process.env.HOME ?? "",
 			FAKE_ACP_MODE: mode,
 			FAKE_ACP_CONFIG: "1",
+			...extraEnv,
 		},
 		...(onNativePermissionRequest === undefined ? {} : { onNativePermissionRequest }),
 	});
@@ -293,6 +295,63 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Resolve permission on the "terminal" side and watch the turn complete cleanly in the browser.
 		resolvePerm("accept");
 		await page.waitFor(`document.body.innerText.includes("opt_allow_once")`, 15_000);
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
+
+	it("shows open-message part truncation in Studio during streaming and settles without duplicating the assistant message (D04)", async () => {
+		const root = tempRoot("endo-acp-browser-trunc-store-");
+		initEndoEventStoreV0(root);
+		const acpDir = tempRoot("endo-acp-browser-trunc-ws-");
+		mkdirSync(acpDir, { recursive: true });
+		const triggerFile = join(acpDir, "release-turn.flag");
+
+		const acp = await openAcpFixture(root, acpDir, "live-open-truncate", undefined, {
+			FAKE_ACP_TRIGGER_FILE: triggerFile,
+		});
+		owned.push(async () => {
+			if (!existsSync(triggerFile)) writeFileSync(triggerFile, "1");
+			await acp.close();
+		});
+
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			model: acp.adapter.liveView().reportedModel,
+			recording: "available",
+			broker: acp.broker,
+		});
+		if (!acpReg.ok) throw new Error("failed to register acp test attachment");
+
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		await page.waitFor(exists(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`));
+		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+
+		// Send a prompt that streams 35 alternating parts (32 kept + 3 dropped) and holds the turn open.
+		await fill(page, composer, "stream 35 alternating parts");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+
+		// Verify open-message truncation is VISIBLE in Chromium while the turn is still active!
+		await page.waitFor(exists("[data-testid=turn-open-truncated]"), 15_000);
+		const openTruncText = await page.eval<string>(`${exists("[data-testid=turn-open-truncated]")}.innerText`);
+		expect(openTruncText).toContain("cut at the display limit");
+		expect(openTruncText).toContain("3 more parts not kept");
+
+		// Release the turn and confirm open is replaced by exactly ONE settled assistant row with matching cutoff meta.
+		writeFileSync(triggerFile, "release");
+		await page.waitFor(`!${exists("[data-testid=turn-open]")}`, 15_000);
+		await page.waitFor(exists("[data-testid=turn-assistant]"), 15_000);
+		const assistantCount = await page.eval<number>(
+			`document.querySelectorAll("[data-testid=turn-assistant]").length`,
+		);
+		expect(assistantCount).toBe(1);
+		const settledMeta = await page.eval<string>(`${exists("[data-testid=turn-assistant] .turn-meta")}.innerText`);
+		expect(settledMeta).toContain("cut at the display limit (3 more parts not kept)");
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 });

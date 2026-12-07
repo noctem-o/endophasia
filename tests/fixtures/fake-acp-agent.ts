@@ -82,6 +82,7 @@ const agent = acp
 	.onRequest(acp.methods.agent.session.new, () => {
 		if (mode === "exit-after-init") process.exit(3);
 		if (mode === "new-refuse") throw new acp.RequestError(-32002, "SECRET-NEW-REFUSAL");
+		if (mode === "auth-refuse") throw new acp.RequestError(-32000, "401 unauthorized: \x1b[2Jlogin required");
 		if (mode === "init-missing-session-id") return {} as never;
 		// The agent's stdout closes while the process lives on.
 		if (mode === "close-stdout") setTimeout(() => process.stdout.end(), 50);
@@ -252,6 +253,74 @@ const agent = acp
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: `Permission outcome: ${JSON.stringify(response.outcome)}` },
 			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-open-truncate") {
+			liveTurnCounter += 1;
+			// 35 alternating parts (17 thought/text pairs = 34, plus a 35th thought split across 3 chunks):
+			// keeps 32 parts and drops 3 parts (33, 34, 35) while open AND when settled.
+			for (let i = 0; i < 17; i += 1) {
+				await update({
+					sessionUpdate: "agent_thought_chunk",
+					content: { type: "text", text: `open-thought-${i}` },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `open-text-${i}` },
+				});
+			}
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-a" } });
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-b" } });
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-c" } });
+			const triggerFile = process.env.FAKE_ACP_TRIGGER_FILE;
+			if (triggerFile) {
+				while (!existsSync(triggerFile)) {
+					await sleep(25);
+				}
+			}
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-flood") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			const count = turn === 1 ? Number(process.env.FAKE_ACP_FLOOD_COUNT ?? "12") : 1;
+			const requests = Array.from({ length: count }, (_, i) =>
+				ctx.client
+					.request(acp.methods.client.session.requestPermission, {
+						sessionId,
+						toolCall: {
+							toolCallId: `flood_call_${turn}_${i}`,
+							title: `SECRET_PERM_LABEL_${turn}_${i}`,
+							kind: "execute",
+						},
+						options: [
+							{ kind: "allow_once", name: `Allow once ${i}`, optionId: `opt_allow_${i}` },
+							{ kind: "reject_once", name: `Reject once ${i}`, optionId: `opt_reject_${i}` },
+						],
+					})
+					.then((response) => ({ index: i, outcome: response.outcome })),
+			);
+			const results = await Promise.all(requests);
+			note({ turn, floodOutcomes: results });
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Flood turn ${turn} settled (${results.length} requests)` },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-excessive-options") {
+			liveTurnCounter += 1;
+			const options = Array.from({ length: 20 }, (_, i) => ({
+				kind: (i % 2 === 0 ? "allow_once" : "reject_once") as "allow_once" | "reject_once",
+				name: `SECRET_OPT_${i}`,
+				optionId: `opt_${i}`,
+			}));
+			const response = (await ctx.client.request(acp.methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: { toolCallId: "excessive_opt_call", title: "SECRET_EXCESSIVE_TOOL", kind: "execute" },
+				options,
+			})) as { outcome: unknown };
+			note({ excessiveOptionsOutcome: response.outcome });
 			return { stopReason: "end_turn" as const };
 		}
 		if (mode === "live-permission-only-always") {

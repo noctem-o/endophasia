@@ -495,7 +495,15 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					obs.body.event === "turn-interrupted" ||
 					obs.body.event === "turn-failed"
 				) {
-					this.transcript.pushRunEnded(this.#adapter.liveView().lastStopReason);
+					const stopReason =
+						obs.body.event === "turn-failed"
+							? "error"
+							: obs.body.event === "turn-interrupted"
+								? "aborted"
+								: obs.body.event === "turn-aborted"
+									? (this.#adapter.liveView().lastStopReason ?? "aborted")
+									: this.#adapter.liveView().lastStopReason;
+					this.transcript.pushRunEnded(stopReason);
 				} else if (obs.body.event === "connection-lost" || obs.body.event === "session-detached") {
 					this.endSession();
 				}

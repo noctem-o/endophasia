@@ -1497,16 +1497,19 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				detail = `Agent reported stopReason ${outcome.stopReason} (unclassified terminal stop).`;
 			}
 		} else if (outcome.kind === "refused") {
+			this.#lastStopReason = null;
 			lifecycleEvent = "turn-failed";
 			turnState = "failed";
 			detail = `Agent refused session/prompt (JSON-RPC error ${outcome.code}).`;
 		} else if (outcome.kind === "interrupted") {
+			this.#lastStopReason = null;
 			lifecycleEvent = "turn-interrupted";
 			turnState = "interrupted";
 			basis = "controller-observed";
 			if (outcome.stopRequested) this.#cancelState = "process-ended";
 			detail = `ACP agent process exited during open turn (code=${String(outcome.exit.code)}, signal=${String(outcome.exit.signal)}).`;
 		} else {
+			this.#lastStopReason = null;
 			lifecycleEvent = "turn-failed";
 			turnState = "unclassified";
 			basis = "controller-observed";

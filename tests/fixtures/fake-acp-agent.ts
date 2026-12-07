@@ -171,6 +171,20 @@ const agent = acp
 			liveTurnCounter += 1;
 			const turn = liveTurnCounter;
 			note({ liveTurn: turn, pid: process.pid, sessionId, promptText });
+			if (promptText.includes("FAIL_AFTER_PARTIAL")) {
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `Partial turn ${turn} before error` },
+				});
+				throw new acp.RequestError(-32000, "SECRET-PROMPT-ERROR");
+			}
+			if (promptText.includes("CANCEL_AFTER_PARTIAL")) {
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `Partial turn ${turn} before cancel` },
+				});
+				return { stopReason: "cancelled" as const };
+			}
 			await update({
 				sessionUpdate: "agent_thought_chunk",
 				content: { type: "text", text: `Runtime thought for turn ${turn}` },

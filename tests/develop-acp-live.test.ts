@@ -45,6 +45,7 @@ import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { runsOf } from "../studio-ui/src/model/course.ts";
 import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
 import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
@@ -1430,5 +1431,91 @@ describe("ACP live transcript and terminal session regressions", () => {
 			const lastKept = msg.parts[31]!;
 			expect(lastKept.kind === "text" ? lastKept.text : "").toBe("text-15");
 		}
+	});
+
+	it("finalizes failed turns with stopReason error and clears stale lastStopReason instead of reusing prior end_turn or cancelled", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "everyday", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+
+		await fx.adapter.open();
+		const pairCode = broker.issuePairingCode({ control: true }).code;
+		const pairRes = await brokerReq(broker, "POST", ["pair"], { body: { code: pairCode } });
+		expect(pairRes.status).toBe(200);
+		const { grant } = pairRes.body as { grant: string };
+
+		let nonceIdx = 0;
+		const sendAndWait = async (message: string) => {
+			nonceIdx += 1;
+			const epochBefore = fx.adapter.promptIdleEpoch ?? -1;
+			const pt = await brokerReq(broker, "GET", ["prompt", "target"], { grant });
+			expect(pt.status).toBe(200);
+			const { idleGeneration, target } = pt.body as { idleGeneration: string; target: string };
+			const sendRes = await brokerReq(broker, "POST", ["prompt", "propose"], {
+				grant,
+				target,
+				promptTarget: idleGeneration,
+				body: { message, nonce: `fail_turn_nonce_000${nonceIdx}` },
+			});
+			expect(sendRes.status).toBe(202);
+			const proposalId = (sendRes.body as { proposalId: string }).proposalId;
+			const cmd = await pollUntil(
+				async () => (await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as { state: string },
+				(v) => v.state === "accepted" || v.state === "refused",
+				10_000,
+			);
+			expect(cmd.state).toBe("accepted");
+			await pollUntil(
+				() => !fx.adapter.runActive && (fx.adapter.promptIdleEpoch ?? -1) > epochBefore,
+				(done) => done,
+				10_000,
+			);
+		};
+
+		// Turn 1: normal completion (`end_turn`).
+		await sendAndWait("turn one ok");
+		expect(fx.adapter.liveView().lastStopReason).toBe("end_turn");
+
+		// Turn 2: streams partial answer, then rejects `session/prompt` with JSON-RPC error -> must NOT reuse `end_turn`!
+		await sendAndWait("FAIL_AFTER_PARTIAL turn two");
+		expect(fx.adapter.liveView().lastStopReason).toBeNull();
+
+		// Turn 3: streams partial answer, then returns `cancelled`.
+		await sendAndWait("CANCEL_AFTER_PARTIAL turn three");
+		expect(fx.adapter.liveView().lastStopReason).toBe("cancelled");
+
+		// Turn 4: streams partial answer, then rejects `session/prompt` with JSON-RPC error -> must NOT reuse `cancelled`!
+		await sendAndWait("FAIL_AFTER_PARTIAL turn four");
+		expect(fx.adapter.liveView().lastStopReason).toBeNull();
+
+		const wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: broker.launchId,
+			...broker.transcript.view(0),
+		});
+		expect(wire).not.toBeNull();
+		const assistantMessages = wire!.items.filter((i) => i.kind === "message" && i.role === "assistant");
+		expect(assistantMessages.map((m) => (m.kind === "message" ? m.stopReason : null))).toEqual([
+			"end_turn",
+			"error",
+			"cancelled",
+			"error",
+		]);
+		expect(JSON.stringify(wire)).not.toContain("SECRET-PROMPT-ERROR");
+
+		const runs = runsOf(wire!.items, []);
+		expect(runs.map((r) => [r.reportedError, r.reportedCancelled])).toEqual([
+			[false, false],
+			[true, false],
+			[false, true],
+			[true, false],
+		]);
 	});
 });

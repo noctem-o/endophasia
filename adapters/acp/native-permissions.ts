@@ -19,6 +19,9 @@ import type { acp } from "./vendor.ts";
 
 export const ACP_KNOWN_APPROVAL_KINDS_V0 = ["permissions"] as const;
 export const ACP_MAX_PERMISSION_SUMMARY_CHARS_V0 = 4096;
+export const ACP_MAX_PERMISSION_OPTIONS_V0 = 12;
+export const ACP_MAX_PENDING_PERMISSIONS_V0 = 8;
+export const ACP_MAX_PENDING_PERMISSION_BYTES_V0 = 64 * 1024;
 
 const VALID_OPTION_KINDS = new Set(["allow_once", "allow_always", "reject_once", "reject_always"]);
 export type AcpPermissionOptionKindV0 = "allow_once" | "allow_always" | "reject_once" | "reject_always";
@@ -95,6 +98,8 @@ export function parseAcpPermissionRequestV0(args: {
 
 	if (!Array.isArray(request?.options) || request.options.length === 0) {
 		malformedReason = "ACP permission request offered no options.";
+	} else if (request.options.length > ACP_MAX_PERMISSION_OPTIONS_V0) {
+		malformedReason = `ACP permission request offered ${request.options.length} options (exceeds limit of ${ACP_MAX_PERMISSION_OPTIONS_V0}).`;
 	} else {
 		for (const rawOption of request.options) {
 			if (rawOption === null || typeof rawOption !== "object") {
@@ -174,6 +179,21 @@ export function parseAcpPermissionRequestV0(args: {
 			summary,
 		},
 	};
+}
+
+/** Compute retained UTF-8 byte footprint of one parsed pending permission view for admission accounting. */
+export function acpPendingPermissionBytesV0(parsed: ParsedAcpPermissionRequestV0): number {
+	let total = Buffer.byteLength(parsed.requestId, "utf8") + Buffer.byteLength(parsed.normalized.summary, "utf8");
+	if (parsed.toolCallId !== null) total += Buffer.byteLength(parsed.toolCallId, "utf8");
+	if (parsed.toolTitle !== null) total += Buffer.byteLength(parsed.toolTitle, "utf8");
+	if (parsed.toolKind !== null) total += Buffer.byteLength(parsed.toolKind, "utf8");
+	for (const opt of parsed.options) {
+		total +=
+			Buffer.byteLength(opt.optionId, "utf8") +
+			Buffer.byteLength(opt.name, "utf8") +
+			Buffer.byteLength(opt.kind, "utf8");
+	}
+	return total;
 }
 
 /** Build an explicit single-use operator decision bound to one pending ACP `session/request_permission`. */

@@ -22,6 +22,7 @@ import { AcpLiveControllerV0, type AcpOperationApproverV0 } from "../adapters/ac
 import { AcpDevelopAdapterV0, type AcpNativePermissionHandlerV0 } from "../adapters/acp/develop-adapter.ts";
 import { resolveAcpExecutableV0 } from "../adapters/acp/identity.ts";
 import {
+	ACP_MAX_PENDING_PERMISSIONS_V0,
 	ACP_MAX_PERMISSION_SUMMARY_CHARS_V0,
 	buildAcpNativePermissionDecisionV0,
 } from "../adapters/acp/native-permissions.ts";
@@ -60,11 +61,141 @@ const BOOL_FLAGS = new Set(["--workbench"]);
 const SHORT_CONFIRM_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const sanitizeTerminalField = (value: string, max = 256): string =>
-	value
-		.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ")
-		.trim()
-		.slice(0, max);
+const ANSI_ESCAPE_SEQUENCES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const UNSAFE_TERMINAL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+const sanitizeTerminalField = (value: string, max = 256): string => {
+	const cleaned = value.replace(ANSI_ESCAPE_SEQUENCES, "").replace(UNSAFE_TERMINAL_CHARS, " ").trim();
+	if (cleaned.length <= max) return cleaned;
+	return max > 3 ? `${cleaned.slice(0, max - 3)}...` : cleaned.slice(0, max);
+};
+
+/** Bounded, control-sequence-free single-line terminal diagnostic sanitizer (D06). */
+export function sanitizeAcpTerminalDiagnosticV0(value: string, max = 512): string {
+	return sanitizeTerminalField(value, max);
+}
+
+/**
+ * Bounded, immediately cancellable FIFO terminal prompt queue (D05).
+ *
+ * Unlike a naive `.then()` promise chain:
+ * - Queued entries whose `AbortSignal` fires while waiting are IMMEDIATELY evicted from the queue, release their
+ *   callbacks/references, remove abort listeners, and resolve with `onCancelled()` — never reaching the terminal later.
+ * - Enqueuing past `maxQueued` fails closed immediately with `onCancelled()` without growing retained state.
+ * - `cancelAll()` immediately drains and cancels all queued entries on disconnect, close, or shutdown.
+ */
+interface QueuedTerminalPromptEntry {
+	readonly fn: () => Promise<unknown>;
+	readonly urgent: boolean;
+	readonly signal: AbortSignal | undefined;
+	readonly resolve: (value: unknown) => void;
+	readonly reject: (reason: unknown) => void;
+	readonly onCancelled: () => unknown;
+	onAbort: (() => void) | undefined;
+}
+
+export class CancellableTerminalPromptQueueV0 {
+	readonly #maxQueued: number;
+	readonly #onPreemptRepl: (() => void) | undefined;
+	readonly #queue: QueuedTerminalPromptEntry[] = [];
+	#running = false;
+	#urgentCount = 0;
+
+	constructor(options?: { readonly maxQueued?: number; readonly onPreemptRepl?: () => void }) {
+		this.#maxQueued = options?.maxQueued ?? ACP_MAX_PENDING_PERMISSIONS_V0 + 4;
+		this.#onPreemptRepl = options?.onPreemptRepl;
+	}
+
+	get queuedCount(): number {
+		return this.#queue.length;
+	}
+
+	get urgentCount(): number {
+		return this.#urgentCount;
+	}
+
+	get active(): boolean {
+		return this.#running;
+	}
+
+	enqueue<T>(
+		fn: () => Promise<T>,
+		options: { readonly preemptRepl: boolean; readonly signal?: AbortSignal; readonly onCancelled: () => T },
+	): Promise<T> {
+		const { preemptRepl, signal, onCancelled } = options;
+		if (signal?.aborted) {
+			return Promise.resolve(onCancelled());
+		}
+		if (this.#queue.length >= this.#maxQueued) {
+			return Promise.resolve(onCancelled());
+		}
+		return new Promise<T>((resolve, reject) => {
+			if (preemptRepl) {
+				this.#urgentCount += 1;
+				this.#onPreemptRepl?.();
+			}
+			const entry: QueuedTerminalPromptEntry = {
+				fn,
+				urgent: preemptRepl,
+				signal,
+				resolve: resolve as (value: unknown) => void,
+				reject,
+				onCancelled,
+				onAbort: undefined,
+			};
+			if (signal !== undefined) {
+				const onAbort = () => {
+					const idx = this.#queue.indexOf(entry);
+					if (idx !== -1) {
+						this.#queue.splice(idx, 1);
+						if (entry.urgent) this.#urgentCount = Math.max(0, this.#urgentCount - 1);
+						entry.resolve(entry.onCancelled());
+					}
+				};
+				entry.onAbort = onAbort;
+				signal.addEventListener("abort", onAbort, { once: true });
+			}
+			this.#queue.push(entry);
+			void this.#drain();
+		});
+	}
+
+	/** Immediately evict and resolve all waiting entries as cancelled (active item is cancelled via its AbortSignal). */
+	cancelAll(): void {
+		while (this.#queue.length > 0) {
+			const entry = this.#queue.shift()!;
+			if (entry.onAbort !== undefined) entry.signal?.removeEventListener("abort", entry.onAbort);
+			if (entry.urgent) this.#urgentCount = Math.max(0, this.#urgentCount - 1);
+			entry.resolve(entry.onCancelled());
+		}
+	}
+
+	async #drain(): Promise<void> {
+		if (this.#running) return;
+		this.#running = true;
+		try {
+			while (this.#queue.length > 0) {
+				const entry = this.#queue.shift()!;
+				if (entry.onAbort !== undefined) entry.signal?.removeEventListener("abort", entry.onAbort);
+				if (entry.signal?.aborted) {
+					if (entry.urgent) this.#urgentCount = Math.max(0, this.#urgentCount - 1);
+					entry.resolve(entry.onCancelled());
+					continue;
+				}
+				try {
+					const value = await entry.fn();
+					entry.resolve(value);
+				} catch (error) {
+					entry.reject(error);
+				} finally {
+					if (entry.urgent) this.#urgentCount = Math.max(0, this.#urgentCount - 1);
+				}
+			}
+		} finally {
+			this.#running = false;
+		}
+	}
+}
 
 const TERMINAL_MULTILINE_UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 
@@ -159,18 +290,19 @@ function parseFlags(args: readonly string[]): {
 					agentArgs.push(val);
 				} else if (token === "--env-pass") {
 					if (!ENV_NAME_PATTERN.test(val)) {
-						throw new TypeError(`invalid --env-pass variable name "${val}"`);
+						throw new TypeError(`invalid --env-pass variable name "${sanitizeTerminalField(val, 64)}"`);
 					}
 					envPass.push(val);
 				}
 			} else {
-				if (flags.has(token)) throw new TypeError(`flag ${token} was given more than once`);
+				if (flags.has(token))
+					throw new TypeError(`flag ${sanitizeTerminalField(token, 64)} was given more than once`);
 				flags.set(token, val);
 			}
 			i += 1;
 			continue;
 		}
-		throw new TypeError(`unknown flag: ${token}`);
+		throw new TypeError(`unknown flag: ${sanitizeTerminalField(token, 64)}`);
 	}
 	return { flags, agentArgs, envPass, booleans };
 }
@@ -185,7 +317,7 @@ export function buildAcpChildEnvV0(
 	if (typeof sourceEnv.HOME === "string") env.HOME = sourceEnv.HOME;
 	for (const name of envPass) {
 		if (!ENV_NAME_PATTERN.test(name)) {
-			throw new TypeError(`invalid --env-pass variable name "${name}"`);
+			throw new TypeError(`invalid --env-pass variable name "${sanitizeTerminalField(name, 64)}"`);
 		}
 		const val = sourceEnv[name];
 		if (typeof val === "string") env[name] = val;
@@ -220,6 +352,24 @@ export async function acpSessionCommand(argv: readonly string[]): Promise<void> 
 		process.stdout.write(`${ENDO_ACP_SESSION_USAGE_V0}\n`);
 		return;
 	}
+	try {
+		await runAcpSessionCommand(argv);
+	} catch (error) {
+		// Deliberate terminal display sanitization boundary (D06): preserve intentional usage text, but ensure every
+		// startup diagnostic thrown to `cli/index.ts` is bounded and stripped of terminal/bidi control sequences.
+		if (error instanceof TypeError && error.message.includes(ENDO_ACP_SESSION_USAGE_V0)) {
+			throw error;
+		}
+		const raw = error instanceof Error ? error.message : String(error);
+		const safe = sanitizeAcpTerminalDiagnosticV0(raw, 512) || "ACP session failed to start.";
+		if (error instanceof TypeError) {
+			throw new TypeError(safe, { cause: error });
+		}
+		throw new Error(safe, { cause: error });
+	}
+}
+
+async function runAcpSessionCommand(argv: readonly string[]): Promise<void> {
 	const { head, passthrough } = splitPassthroughArgs(argv);
 	const taken = takeEndoRootV0(head, 0, VALUE_FLAGS);
 	const { flags, agentArgs, envPass, booleans } = parseFlags(taken.rest);
@@ -295,7 +445,7 @@ export async function acpSessionCommand(argv: readonly string[]): Promise<void> 
 	const resolved = await resolveAcpExecutableV0({ command: agentCommand, ...(env.PATH ? { path: env.PATH } : {}) });
 	if (resolved.resolvedPath === null) {
 		throw new Error(
-			`ACP agent executable "${agentCommand}" could not be resolved on PATH or as an explicit executable file. Check --agent-command and PATH; Endophasia never installs or invokes a shell to locate agents.`,
+			`ACP agent executable "${sanitizeTerminalField(agentCommand, 128)}" could not be resolved on PATH or as an explicit executable file. Check --agent-command and PATH; Endophasia never installs or invokes a shell to locate agents.`,
 		);
 	}
 	announceEndoRootV0(taken);
@@ -334,18 +484,25 @@ async function withAcpWriter(
 	}
 }
 
-function formatOpenError(error: unknown, agentCommand: string): Error {
-	const msg = sanitizeTerminalField(error instanceof Error ? error.message : String(error), 512);
-	const safeCmd = sanitizeTerminalField(agentCommand, 128);
-	if (/auth|unauthenticated|credential|login|401|403/i.test(msg)) {
+/** Format an ACP startup error with bounded terminal sanitization across all branches (auth, handshake, and generic). */
+export function formatAcpOpenErrorV0(error: unknown, agentCommand: string): Error {
+	const msg = sanitizeAcpTerminalDiagnosticV0(error instanceof Error ? error.message : String(error), 512);
+	const safeCmd = sanitizeTerminalField(agentCommand, 128) || "(unknown)";
+	const safeDetail = msg.length > 0 ? msg : "unknown startup failure";
+	if (/auth|unauthenticated|credential|login|401|403|-32000/i.test(safeDetail)) {
 		return new Error(
-			`ACP agent "${safeCmd}" rejected session startup due to authentication (${msg}). Authenticate the agent natively outside Endophasia, then retry.`,
+			`ACP agent "${safeCmd}" rejected session startup due to authentication (${safeDetail}). Authenticate the agent natively outside Endophasia, then retry.`,
+			{ cause: error },
 		);
 	}
-	if (/protocolVersion|unsupported|invalid.*initialize|missing.*sessionId/i.test(msg)) {
-		return new Error(`ACP agent "${safeCmd}" failed ACP v1 protocol handshake (${msg}).`);
+	if (
+		/protocol ?version|unsupported|invalid.*initialize|missing.*sessionId|no numeric protocolVersion/i.test(
+			safeDetail,
+		)
+	) {
+		return new Error(`ACP agent "${safeCmd}" failed ACP v1 protocol handshake (${safeDetail}).`, { cause: error });
 	}
-	return error instanceof Error ? error : new Error(msg);
+	return new Error(`ACP agent "${safeCmd}" failed to start (${safeDetail}).`, { cause: error });
 }
 
 function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0>[0]): string {
@@ -377,73 +534,70 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 	const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
 	const write = (text: string) => process.stderr.write(text);
 
-	let promptQueue: Promise<unknown> = Promise.resolve();
 	let replPromptAbort: AbortController | null = null;
-	let pendingUrgentPrompts = 0;
 	let shuttingDown = false;
 	const shutdownAbort = new AbortController();
+	const promptQueue = new CancellableTerminalPromptQueueV0({
+		onPreemptRepl: () => replPromptAbort?.abort(),
+	});
 	const onSignal = (): void => {
 		shuttingDown = true;
 		shutdownAbort.abort();
 		replPromptAbort?.abort();
+		promptQueue.cancelAll();
 		rl.close();
 	};
 	process.on("SIGINT", onSignal);
 	process.on("SIGTERM", onSignal);
 
-	const enqueuePrompt = <T>(fn: () => Promise<T>, preemptRepl: boolean): Promise<T> => {
-		if (preemptRepl) {
-			pendingUrgentPrompts += 1;
-			replPromptAbort?.abort();
-		}
-		const run = async (): Promise<T> => {
-			try {
-				return await fn();
-			} finally {
-				if (preemptRepl) pendingUrgentPrompts = Math.max(0, pendingUrgentPrompts - 1);
-			}
-		};
-		const task = promptQueue.then(run);
-		promptQueue = task.catch(() => {});
-		return task;
+	const approveOperation: AcpOperationApproverV0 = (prompt, signal) => {
+		const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
+		return promptQueue.enqueue(
+			async () => {
+				if (shuttingDown || combinedSignal.aborted) return { approved: false, reason: "aborted" };
+				write(
+					`\n[GOVERNED APPROVAL REQUIRED — ACP]\n` +
+						`  Operation: ${prompt.operation}\n` +
+						`  Session:   ${sanitizeTerminalField(prompt.sessionId, 160)} (instance ${prompt.instanceId})\n` +
+						`  Workspace: ${prompt.projectScope}\n` +
+						`  Preview:   ${prompt.preview}\n` +
+						`  Type exact phrase to approve: ${prompt.requiredPhrase}\n`,
+				);
+				try {
+					const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
+					if (shuttingDown || combinedSignal.aborted) return { approved: false, reason: "aborted" };
+					if (answer === prompt.requiredPhrase) {
+						return { approved: true, mechanism: "terminal-phrase" };
+					}
+					return { approved: false, reason: "Approval phrase did not match." };
+				} catch {
+					return { approved: false, reason: "aborted" };
+				}
+			},
+			{ preemptRepl: true, signal: combinedSignal, onCancelled: () => ({ approved: false, reason: "aborted" }) },
+		);
 	};
 
-	const approveOperation: AcpOperationApproverV0 = (prompt, signal) =>
-		enqueuePrompt(async () => {
-			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
-			if (shuttingDown || combinedSignal.aborted) return { approved: false, reason: "aborted" };
-			write(
-				`\n[GOVERNED APPROVAL REQUIRED — ACP]\n` +
-					`  Operation: ${prompt.operation}\n` +
-					`  Session:   ${sanitizeTerminalField(prompt.sessionId, 160)} (instance ${prompt.instanceId})\n` +
-					`  Workspace: ${prompt.projectScope}\n` +
-					`  Preview:   ${prompt.preview}\n` +
-					`  Type exact phrase to approve: ${prompt.requiredPhrase}\n`,
-			);
-			try {
-				const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
-				if (answer === prompt.requiredPhrase) {
-					return { approved: true, mechanism: "terminal-phrase" };
+	const handleNativePermission: AcpNativePermissionHandlerV0 = (request, signal) => {
+		const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
+		return promptQueue.enqueue(
+			async () => {
+				if (shuttingDown || combinedSignal.aborted) return null;
+				write(formatPermissionPrompt(request));
+				try {
+					const answer = (await rl.question("native-permission> ", { signal: combinedSignal })).trim();
+					if (shuttingDown || combinedSignal.aborted || adapter.snapshot().connection.state !== "connected") {
+						return null;
+					}
+					const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
+					return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
+				} catch {
+					return null;
 				}
-				return { approved: false, reason: "Approval phrase did not match." };
-			} catch {
-				return { approved: false, reason: "aborted" };
-			}
-		}, true);
-
-	const handleNativePermission: AcpNativePermissionHandlerV0 = (request, signal) =>
-		enqueuePrompt(async () => {
-			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
-			if (shuttingDown || combinedSignal.aborted) return null;
-			write(formatPermissionPrompt(request));
-			try {
-				const answer = (await rl.question("native-permission> ", { signal: combinedSignal })).trim();
-				const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-				return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
-			} catch {
-				return null;
-			}
-		}, true);
+			},
+			{ preemptRepl: true, signal: combinedSignal, onCancelled: () => null },
+		);
+	};
 
 	const adapter = new AcpDevelopAdapterV0({
 		root: args.root,
@@ -498,7 +652,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 		try {
 			opened = await adapter.open(writer);
 		} catch (error) {
-			throw formatOpenError(error, args.agentCommand);
+			throw formatAcpOpenErrorV0(error, args.agentCommand);
 		}
 		const view = adapter.liveView();
 		write(
@@ -512,10 +666,10 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 			})}Commands: prompt <text> | cancel | status | view | quit\n`,
 		);
 		while (!shuttingDown) {
-			const result = await enqueuePrompt(
+			const result = await promptQueue.enqueue(
 				async (): Promise<{ kind: "line"; line: string } | { kind: "preempted" } | { kind: "eof" }> => {
 					if (shuttingDown) return { kind: "eof" };
-					if (pendingUrgentPrompts > 0) return { kind: "preempted" };
+					if (promptQueue.urgentCount > 0) return { kind: "preempted" };
 					const ac = new AbortController();
 					replPromptAbort = ac;
 					try {
@@ -528,7 +682,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 						if (replPromptAbort === ac) replPromptAbort = null;
 					}
 				},
-				false,
+				{ preemptRepl: false, signal: shutdownAbort.signal, onCancelled: () => ({ kind: "eof" as const }) },
 			);
 			if (result.kind === "eof") break;
 			if (result.kind === "preempted") continue;
@@ -559,6 +713,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 	} finally {
 		process.off("SIGINT", onSignal);
 		process.off("SIGTERM", onSignal);
+		promptQueue.cancelAll();
 		stopLiveSub();
 		stopSub();
 		flushStreamLine();
@@ -609,18 +764,20 @@ async function runAcpWorkbenchWithWriter(
 	for (const note of live.notes) write(`${note}\n`);
 
 	const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
-	let promptQueue: Promise<unknown> = Promise.resolve();
 	let replPromptAbort: AbortController | null = null;
 	let nativePromptAbort: AbortController | null = null;
-	let pendingUrgentPrompts = 0;
 	let shuttingDown = false;
 	let rlClosed = false;
 	const shutdownAbort = new AbortController();
+	const promptQueue = new CancellableTerminalPromptQueueV0({
+		onPreemptRepl: () => replPromptAbort?.abort(),
+	});
 	const onSignal = (): void => {
 		shuttingDown = true;
 		shutdownAbort.abort();
 		replPromptAbort?.abort();
 		nativePromptAbort?.abort();
+		promptQueue.cancelAll();
 		if (!rlClosed) rl.close();
 	};
 	process.on("SIGINT", onSignal);
@@ -632,6 +789,7 @@ async function runAcpWorkbenchWithWriter(
 		shutdownAbort.abort();
 		replPromptAbort?.abort();
 		nativePromptAbort?.abort();
+		promptQueue.cancelAll();
 	});
 
 	let adapter: AcpDevelopAdapterV0 | null = null;
@@ -650,62 +808,52 @@ async function runAcpWorkbenchWithWriter(
 	};
 
 	try {
-		const enqueuePrompt = <T>(fn: () => Promise<T>, preemptRepl: boolean): Promise<T> => {
-			if (preemptRepl) {
-				pendingUrgentPrompts += 1;
-				replPromptAbort?.abort();
-			}
-			const run = async (): Promise<T> => {
-				try {
-					return await fn();
-				} finally {
-					if (preemptRepl) pendingUrgentPrompts = Math.max(0, pendingUrgentPrompts - 1);
-				}
-			};
-			const task = promptQueue.then(run);
-			promptQueue = task.catch(() => {});
-			return task;
-		};
-
 		const handleNativePermission: AcpNativePermissionHandlerV0 = async (request, signal) => {
 			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 			while (!shuttingDown && !rlClosed && !combinedSignal.aborted) {
-				const attempt = await enqueuePrompt(async () => {
-					if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
-					const localAbort = new AbortController();
-					nativePromptAbort = localAbort;
-					write(formatPermissionPrompt(request));
-					try {
-						const answer = (
-							await rl.question("native-permission> ", {
-								signal: AbortSignal.any([combinedSignal, localAbort.signal]),
-							})
-						).trim();
-						if (answer === "revoke") {
-							revokeControl();
-							return { kind: "preempted" as const };
+				const attempt = await promptQueue.enqueue(
+					async () => {
+						if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
+						const localAbort = new AbortController();
+						nativePromptAbort = localAbort;
+						write(formatPermissionPrompt(request));
+						try {
+							const answer = (
+								await rl.question("native-permission> ", {
+									signal: AbortSignal.any([combinedSignal, localAbort.signal]),
+								})
+							).trim();
+							if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
+							if (answer === "revoke") {
+								revokeControl();
+								return { kind: "preempted" as const };
+							}
+							if (answer === "unjoin" && joinActive) {
+								await joined?.close();
+								return { kind: "preempted" as const };
+							}
+							if (adapter === null || adapter.snapshot().connection.state !== "connected") {
+								return { kind: "aborted" as const };
+							}
+							const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
+							return {
+								kind: "decided" as const,
+								decision: buildAcpNativePermissionDecisionV0({ request: request.normalized, decision }),
+							};
+						} catch {
+							if (!shuttingDown && !rlClosed) {
+								rl.write(null, { ctrl: true, name: "u" });
+							}
+							if (localAbort.signal.aborted && !combinedSignal.aborted) {
+								return { kind: "preempted" as const };
+							}
+							return { kind: "aborted" as const };
+						} finally {
+							if (nativePromptAbort === localAbort) nativePromptAbort = null;
 						}
-						if (answer === "unjoin" && joinActive) {
-							await joined?.close();
-							return { kind: "preempted" as const };
-						}
-						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-						return {
-							kind: "decided" as const,
-							decision: buildAcpNativePermissionDecisionV0({ request: request.normalized, decision }),
-						};
-					} catch {
-						if (!shuttingDown && !rlClosed) {
-							rl.write(null, { ctrl: true, name: "u" });
-						}
-						if (localAbort.signal.aborted && !combinedSignal.aborted) {
-							return { kind: "preempted" as const };
-						}
-						return { kind: "aborted" as const };
-					} finally {
-						if (nativePromptAbort === localAbort) nativePromptAbort = null;
-					}
-				}, true);
+					},
+					{ preemptRepl: true, signal: combinedSignal, onCancelled: () => ({ kind: "aborted" as const }) },
+				);
 				if (attempt.kind === "decided") return attempt.decision;
 				if (attempt.kind === "aborted") return null;
 				await Promise.resolve();
@@ -759,50 +907,60 @@ async function runAcpWorkbenchWithWriter(
 								),
 						},
 					}),
-			approver: (ctx, signal) =>
-				enqueuePrompt(async () => {
-					const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
-					if (shuttingDown || rlClosed || combinedSignal.aborted) return { approved: false, reason: "aborted" };
-					const code = args.confirm === "short" ? shortCode() : null;
-					const fullBody =
-						ctx.fullMessage !== null
-							? `\n--- exact ${ctx.prompt.operation} ---\n${sanitizeAcpTerminalMultilineV0(ctx.fullMessage)}\n--- end ---\n`
-							: "";
-					write(
-						`\n[GOVERNED APPROVAL REQUIRED — STRICT ACP WORKBENCH]\n` +
-							`  Origin:    ${ctx.requestedFrom === "page" ? "paired browser page" : "attached terminal"}\n` +
-							`  Operation: ${ctx.prompt.operation} (idle-only)\n` +
-							`  Session:   ${sanitizeTerminalField(ctx.prompt.sessionId, 160)} (instance ${ctx.prompt.instanceId})\n` +
-							`  Workspace: ${ctx.prompt.projectScope}\n` +
-							`  Digest:    ${ctx.digestPrefix} (expires ${hhmmss(ctx.expiresAtMs)})\n` +
-							(fullBody.length > 0 ? fullBody : `  Preview:   ${ctx.prompt.preview}\n`) +
-							`  Type ${code === null ? ctx.prompt.requiredPhrase : `${code} (or ${ctx.prompt.requiredPhrase})`} to approve; anything else declines:\n`,
-					);
-					try {
-						const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
-						if (answer === "revoke") {
-							revokeControl();
-							return { approved: false, reason: "not-authorized" };
+			approver: (ctx, signal) => {
+				const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
+				return promptQueue.enqueue(
+					async () => {
+						if (shuttingDown || rlClosed || combinedSignal.aborted) return { approved: false, reason: "aborted" };
+						const code = args.confirm === "short" ? shortCode() : null;
+						const fullBody =
+							ctx.fullMessage !== null
+								? `\n--- exact ${ctx.prompt.operation} ---\n${sanitizeAcpTerminalMultilineV0(ctx.fullMessage)}\n--- end ---\n`
+								: "";
+						write(
+							`\n[GOVERNED APPROVAL REQUIRED — STRICT ACP WORKBENCH]\n` +
+								`  Origin:    ${ctx.requestedFrom === "page" ? "paired browser page" : "attached terminal"}\n` +
+								`  Operation: ${ctx.prompt.operation} (idle-only)\n` +
+								`  Session:   ${sanitizeTerminalField(ctx.prompt.sessionId, 160)} (instance ${ctx.prompt.instanceId})\n` +
+								`  Workspace: ${ctx.prompt.projectScope}\n` +
+								`  Digest:    ${ctx.digestPrefix} (expires ${hhmmss(ctx.expiresAtMs)})\n` +
+								(fullBody.length > 0 ? fullBody : `  Preview:   ${ctx.prompt.preview}\n`) +
+								`  Type ${code === null ? ctx.prompt.requiredPhrase : `${code} (or ${ctx.prompt.requiredPhrase})`} to approve; anything else declines:\n`,
+						);
+						try {
+							const answer = (await rl.question("approval> ", { signal: combinedSignal })).trim();
+							if (shuttingDown || rlClosed || combinedSignal.aborted)
+								return { approved: false, reason: "aborted" };
+							if (answer === "revoke") {
+								revokeControl();
+								return { approved: false, reason: "not-authorized" };
+							}
+							if (answer === "unjoin" && joinActive) {
+								await joined?.close();
+								return { approved: false, reason: "not-authorized" };
+							}
+							if (answer === ctx.prompt.requiredPhrase) {
+								return { approved: true, mechanism: "terminal-phrase" };
+							}
+							if (code !== null && answer === code) {
+								return { approved: true, mechanism: "terminal-code" };
+							}
+							return { approved: false, reason: "Approval phrase did not match." };
+						} catch {
+							if (!shuttingDown && !rlClosed) {
+								rl.write(null, { ctrl: true, name: "u" });
+								write("\nworkbench: that approval prompt ended without confirmation.\n");
+							}
+							return { approved: false, reason: "aborted" };
 						}
-						if (answer === "unjoin" && joinActive) {
-							await joined?.close();
-							return { approved: false, reason: "not-authorized" };
-						}
-						if (answer === ctx.prompt.requiredPhrase) {
-							return { approved: true, mechanism: "terminal-phrase" };
-						}
-						if (code !== null && answer === code) {
-							return { approved: true, mechanism: "terminal-code" };
-						}
-						return { approved: false, reason: "Approval phrase did not match." };
-					} catch {
-						if (!shuttingDown && !rlClosed) {
-							rl.write(null, { ctrl: true, name: "u" });
-							write("\nworkbench: that approval prompt ended without confirmation.\n");
-						}
-						return { approved: false, reason: "aborted" };
-					}
-				}, true),
+					},
+					{
+						preemptRepl: true,
+						signal: combinedSignal,
+						onCancelled: () => ({ approved: false, reason: "aborted" }),
+					},
+				);
+			},
 		});
 
 		stopSub = adapter.subscribeObservations((obs) => {
@@ -817,7 +975,7 @@ async function runAcpWorkbenchWithWriter(
 		try {
 			opened = await adapter.open(writer);
 		} catch (error) {
-			throw formatOpenError(error, args.agentCommand);
+			throw formatAcpOpenErrorV0(error, args.agentCommand);
 		}
 		const view = adapter.liveView();
 
@@ -916,10 +1074,10 @@ async function runAcpWorkbenchWithWriter(
 		write("workbench: commands: pair | control | revoke | cancel | status | view | prompt <text> | quit\n");
 
 		while (!shuttingDown && !rlClosed) {
-			const result = await enqueuePrompt(
+			const result = await promptQueue.enqueue(
 				async (): Promise<{ kind: "line"; line: string } | { kind: "preempted" } | { kind: "eof" }> => {
 					if (shuttingDown || rlClosed) return { kind: "eof" };
-					if (pendingUrgentPrompts > 0) return { kind: "preempted" };
+					if (promptQueue.urgentCount > 0) return { kind: "preempted" };
 					const ac = new AbortController();
 					replPromptAbort = ac;
 					try {
@@ -932,7 +1090,7 @@ async function runAcpWorkbenchWithWriter(
 						if (replPromptAbort === ac) replPromptAbort = null;
 					}
 				},
-				false,
+				{ preemptRepl: false, signal: shutdownAbort.signal, onCancelled: () => ({ kind: "eof" as const }) },
 			);
 			if (result.kind === "eof") break;
 			if (result.kind === "preempted") continue;
@@ -979,6 +1137,7 @@ async function runAcpWorkbenchWithWriter(
 	} finally {
 		process.off("SIGINT", onSignal);
 		process.off("SIGTERM", onSignal);
+		promptQueue.cancelAll();
 		stopSub?.();
 		broker?.beginClose();
 		if (!rlClosed) rl.close();

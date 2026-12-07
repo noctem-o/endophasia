@@ -60,7 +60,22 @@ export interface AcpLaunchV0 {
 
 export type AcpPermissionHandlerV0 = (
 	request: acp.RequestPermissionRequest,
+	signal?: AbortSignal,
 ) => acp.RequestPermissionResponse | Promise<acp.RequestPermissionResponse>;
+
+/** Default concurrent pending `session/request_permission` admission limit per ACP session (strictly below Studio's 20-item display bound). */
+export const ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0 = 8;
+/** Hard upper ceiling for configurable `maxPendingPermissions` (never exceeds Studio's 20-item presentation ceiling). */
+export const ACP_MAX_PENDING_PERMISSIONS_CEILING_V0 = 20;
+/** Maximum offered options accepted on one `session/request_permission` request before failing closed as overflow. */
+export const ACP_MAX_PERMISSION_OPTIONS_V0 = 12;
+
+export interface AcpPermissionOverflowInfoV0 {
+	readonly reason: "pending-limit" | "option-limit";
+	readonly pendingCount: number;
+	readonly limit: number;
+	readonly optionCount: number;
+}
 
 /**
  * Validated, memory-only live `session/update` projection passed to `onLiveUpdate`.
@@ -105,6 +120,10 @@ export interface AcpClientOptionsV0 {
 	readonly onProcessExit?: (exit: ProcessExitV0) => void;
 	/** Absent: every permission request is rejected or cancelled. Present: it decides, still bounded to offered options. */
 	readonly permissionHandler?: AcpPermissionHandlerV0;
+	/** Maximum concurrently pending permission requests before failing closed as cancelled. Default 8 (range 1..20). */
+	readonly maxPendingPermissions?: number;
+	/** Optional memory-only callback invoked when a permission request is rejected at the admission/option bound. Throws are isolated. */
+	readonly onPermissionOverflow?: (info: AcpPermissionOverflowInfoV0) => void;
 	/** initialize and session/new each. Default 30 s. */
 	readonly requestTimeoutMs?: number;
 	/** A prompt turn. Default 10 min. On expiry the turn is left open; cancel() or close() ends it. */
@@ -334,7 +353,9 @@ export class AcpClientV0 {
 	readonly #requestTimeoutMs: number;
 	readonly #promptTimeoutMs: number;
 	readonly #closeGraceMs: number;
+	readonly #maxPendingPermissions: number;
 	readonly #pendingPermissions = new Set<() => void>();
+	#permissionOverflowCount = 0;
 	// Null-prototype: a variant named `constructor` or `__proto__` must count as itself, not as an inherited property.
 	readonly #updates: Record<string, number> = Object.create(null);
 	#initialize: AcpInitializeEvidenceV0 | null = null;
@@ -359,6 +380,7 @@ export class AcpClientV0 {
 		this.#requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
 		this.#promptTimeoutMs = options.promptTimeoutMs ?? 600_000;
 		this.#closeGraceMs = options.closeGraceMs ?? 2_000;
+		this.#maxPendingPermissions = options.maxPendingPermissions ?? ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0;
 		const maxLineBytes = options.maxLineBytes ?? ACP_DEFAULT_MAX_LINE_BYTES_V0;
 		this.#recorder = new AcpRecorderV0({
 			attachment: options.attachment,
@@ -420,6 +442,16 @@ export class AcpClientV0 {
 			["closeGraceMs", options.closeGraceMs ?? 0],
 		] as const)
 			checkTimeout(name, value);
+		if (
+			options.maxPendingPermissions !== undefined &&
+			(!Number.isInteger(options.maxPendingPermissions) ||
+				options.maxPendingPermissions < 1 ||
+				options.maxPendingPermissions > ACP_MAX_PENDING_PERMISSIONS_CEILING_V0)
+		) {
+			throw new RangeError(
+				`maxPendingPermissions must be an integer between 1 and ${ACP_MAX_PENDING_PERMISSIONS_CEILING_V0}`,
+			);
+		}
 		const client = new AcpClientV0(options);
 		try {
 			await client.#negotiate();
@@ -471,6 +503,21 @@ export class AcpClientV0 {
 	/** Whether `cancel()` (or `closeSession()`) was already requested for the currently open turn. */
 	get stopRequested(): boolean {
 		return this.#run?.stopRequested ?? false;
+	}
+
+	/** Current number of concurrently admitted pending permission requests held by this client. */
+	get pendingPermissionCount(): number {
+		return this.#pendingPermissions.size;
+	}
+
+	/** Configured concurrent pending permission admission limit for this client. */
+	get maxPendingPermissions(): number {
+		return this.#maxPendingPermissions;
+	}
+
+	/** Bounded integer count of permission requests rejected fail-closed at the admission/option limit. */
+	get permissionOverflowCount(): number {
+		return this.#permissionOverflowCount;
 	}
 
 	/** Verified process cleanup result recorded by `close()`, or null before `close()` completes. */
@@ -889,6 +936,7 @@ export class AcpClientV0 {
 			const fault = this.#recorder.record("harness.protocol-fault", { fault: "stop-reason-malformed" });
 			this.#recorder.derive("lifecycle.run-unclassified", { reason: "stop-reason-malformed" }, fault);
 			this.#run = null;
+			this.#cancelPendingPermissions();
 			this.#notifyTurnSettled({ kind: "fault", reason: "stop-reason-malformed", stopRequested: run.stopRequested });
 			throw new AcpProtocolErrorV0("the agent's session/prompt response carries no ACP v1 stopReason");
 		}
@@ -896,6 +944,7 @@ export class AcpClientV0 {
 		const end = lifecycleEndForStopReasonV0(stopReason, run.stopRequested);
 		this.#recorder.derive(end.kind, end.payload, responded);
 		this.#run = null;
+		this.#cancelPendingPermissions();
 		this.#notifyTurnSettled({ kind: "responded", stopReason, stopRequested: run.stopRequested });
 		return { stopReason, updates: { ...run.updates } };
 	}
@@ -921,11 +970,13 @@ export class AcpClientV0 {
 				failed,
 			);
 			this.#run = null;
+			this.#cancelPendingPermissions();
 			this.#notifyTurnSettled({ kind: "refused", code: classified.code, stopRequested: run.stopRequested });
 		} else {
 			const fault = this.#recorder.record("harness.protocol-fault", { fault: "prompt-transport-failed" });
 			this.#recorder.derive("lifecycle.run-unclassified", { reason: "prompt-transport-failed" }, fault);
 			this.#run = null;
+			this.#cancelPendingPermissions();
 			this.#notifyTurnSettled({
 				kind: "fault",
 				reason: "prompt-transport-failed",
@@ -953,7 +1004,7 @@ export class AcpClientV0 {
 		);
 		this.#own(own, this.#recorder.derive("lifecycle.stop-requested", { runOpen: true }, requested));
 		// A client must answer pending permission requests with `cancelled` once it cancels the turn.
-		for (const cancel of [...this.#pendingPermissions]) cancel();
+		this.#cancelPendingPermissions();
 		await this.#connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.sessionId });
 		this.#reportObserverFailure(own);
 		return true;
@@ -1056,19 +1107,25 @@ export class AcpClientV0 {
 			this.#recorder.record("harness.late-message", { method: acp.methods.client.session.requestPermission, after });
 			return cancelledResponse();
 		}
-		// What was offered, snapshotted before any user code sees the request: a handler that mutates what it was given
-		// cannot widen what it may select.
-		const offered: ReadonlyArray<{ readonly optionId: string; readonly kind: string }> = (
-			Array.isArray(request.options) ? request.options : []
-		).map((option) => ({ optionId: String(option?.optionId), kind: String(option?.kind) }));
+		// What was offered, snapshotted before any user code sees the request: bounded to ACP_MAX_PERMISSION_OPTIONS_V0
+		// so an oversized option list fails closed before allocating unbounded state.
+		const rawOptions = Array.isArray(request.options) ? request.options : [];
+		const optionLimitExceeded = rawOptions.length > ACP_MAX_PERMISSION_OPTIONS_V0;
+		const offered: ReadonlyArray<{ readonly optionId: string; readonly kind: string }> = rawOptions
+			.slice(0, ACP_MAX_PERMISSION_OPTIONS_V0)
+			.map((option) => ({ optionId: String(option?.optionId), kind: String(option?.kind) }));
 		// Two options sharing an id cannot be told apart by the agent from the answer: nothing is selected.
-		const duplicateIds = new Set(offered.map((option) => option.optionId)).size !== offered.length;
+		const duplicateIds =
+			!optionLimitExceeded && new Set(offered.map((option) => option.optionId)).size !== offered.length;
+		const pendingLimitExceeded = this.#pendingPermissions.size >= this.#maxPendingPermissions;
 		const requested = this.#recorder.record("permission.requested", {
 			toolCallId: opaqueIdRefV0(request.toolCall?.toolCallId) ?? null,
 			optionKinds: offered.map((option) => shortText(option.kind, 32) ?? null),
 			runOpen: this.#run !== null,
 			sessionMatches: request.sessionId === this.#sessionId,
 			...(duplicateIds ? { duplicateOptionIds: true } : {}),
+			...(optionLimitExceeded ? { optionLimitExceeded: true, optionCount: rawOptions.length } : {}),
+			...(pendingLimitExceeded ? { pendingLimitExceeded: true } : {}),
 		});
 		const run = this.#run;
 		let response: acp.RequestPermissionResponse = cancelledResponse();
@@ -1076,23 +1133,51 @@ export class AcpClientV0 {
 		// refused, threw, or lost a race to cancel/close did not decide.
 		let decidedBy: "adapter-default" | "handler" = "adapter-default";
 		let handlerConsulted = false;
-		if (!this.#canApprove(run) || duplicateIds || request.sessionId !== this.#sessionId) {
-			// No open turn, a turn being cancelled, a closing attachment, ambiguous options, or another session's id:
-			// nothing here can be approved, and the handler is not consulted.
+		if (
+			!this.#canApprove(run) ||
+			duplicateIds ||
+			optionLimitExceeded ||
+			pendingLimitExceeded ||
+			request.sessionId !== this.#sessionId
+		) {
+			// No open turn, a turn being cancelled, a closing attachment, ambiguous/excessive options, admission limit
+			// saturation, or another session's id: nothing here can be approved, and the handler is not consulted.
+			if (
+				this.#canApprove(run) &&
+				request.sessionId === this.#sessionId &&
+				(pendingLimitExceeded || optionLimitExceeded)
+			) {
+				this.#permissionOverflowCount += 1;
+				try {
+					this.#options.onPermissionOverflow?.({
+						reason: pendingLimitExceeded ? "pending-limit" : "option-limit",
+						pendingCount: this.#pendingPermissions.size,
+						limit: this.#maxPendingPermissions,
+						optionCount: rawOptions.length,
+					});
+				} catch {}
+			}
 		} else if (this.#options.permissionHandler === undefined) {
 			const reject = offered.find((option) => option.kind === "reject_once");
 			if (reject !== undefined) response = { outcome: { outcome: "selected", optionId: reject.optionId } };
 		} else {
 			handlerConsulted = true;
+			const handlerAbort = new AbortController();
 			let cancel!: () => void;
 			const cancelled = new Promise<typeof ADAPTER_CANCEL>((resolve) => {
-				cancel = () => resolve(ADAPTER_CANCEL);
+				cancel = () => {
+					handlerAbort.abort("cancelled");
+					resolve(ADAPTER_CANCEL);
+				};
 			});
 			this.#pendingPermissions.add(cancel);
 			try {
 				const answer = await Promise.race([
 					Promise.resolve().then(() =>
-						(this.#options.permissionHandler as AcpPermissionHandlerV0)(structuredClone(request)),
+						(this.#options.permissionHandler as AcpPermissionHandlerV0)(
+							structuredClone(request),
+							handlerAbort.signal,
+						),
 					),
 					cancelled,
 				]);
@@ -1116,6 +1201,7 @@ export class AcpClientV0 {
 			} catch {
 				// A handler that throws decided nothing: cancelled.
 			} finally {
+				handlerAbort.abort("settled");
 				this.#pendingPermissions.delete(cancel);
 			}
 		}
@@ -1135,6 +1221,10 @@ export class AcpClientV0 {
 		return response;
 	}
 
+	#cancelPendingPermissions(): void {
+		for (const cancel of [...this.#pendingPermissions]) cancel();
+	}
+
 	/**
 	 * The ACP stream ended. If the agent process is ending too, its exit is what gets recorded. If it is not (stdout
 	 * closed, the child lives on), the attachment is unusable: record the fault and end the owned group.
@@ -1143,7 +1233,7 @@ export class AcpClientV0 {
 		if (this.#closed) return;
 		// Unusable at once, before the diagnostic wait: no prompt, cancel or approval gets through in the meantime.
 		this.#unusable = true;
-		for (const cancel of [...this.#pendingPermissions]) cancel();
+		this.#cancelPendingPermissions();
 		try {
 			this.#options.onConnectionClosed?.();
 		} catch {}
@@ -1155,6 +1245,7 @@ export class AcpClientV0 {
 
 	#onExit(exit: ProcessExitV0): void {
 		this.#exit = exit;
+		this.#cancelPendingPermissions();
 		const recorded = this.#recorder.record("harness.process-exited", {
 			code: exit.code,
 			signal: exit.signal,
@@ -1208,7 +1299,7 @@ export class AcpClientV0 {
 	close(): Promise<ProcessExitV0> {
 		this.#closing ??= (async () => {
 			this.#closed = true;
-			for (const cancel of [...this.#pendingPermissions]) cancel();
+			this.#cancelPendingPermissions();
 			try {
 				this.#connection.close();
 			} catch {

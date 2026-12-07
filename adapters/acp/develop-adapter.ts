@@ -75,9 +75,13 @@ import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../..
 import type { ProcessCleanupV0, ProcessExitV0, ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import { acpChangeV0, buildAcpHandshakeCapabilityEvidenceV0 } from "./capabilities.ts";
 import {
+	ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0,
+	ACP_MAX_PENDING_PERMISSIONS_CEILING_V0,
+	ACP_MAX_PERMISSION_OPTIONS_V0,
 	AcpClientV0,
 	type AcpInitializeEvidenceV0,
 	type AcpLiveUpdateEventV0,
+	type AcpPermissionOverflowInfoV0,
 	type AcpSessionCapabilitiesV0,
 	AcpTimeoutErrorV0,
 	type AcpTurnSettlementV0,
@@ -85,8 +89,10 @@ import {
 import { acpConfigurationDigestV0, fingerprintAcpRuntimeV0, resolveAcpExecutableV0 } from "./identity.ts";
 import {
 	ACP_KNOWN_APPROVAL_KINDS_V0,
+	ACP_MAX_PENDING_PERMISSION_BYTES_V0,
 	type AcpOfferedPermissionOptionV0,
 	type AcpPermissionOptionKindV0,
+	acpPendingPermissionBytesV0,
 	encodeAcpPermissionResponseV0,
 	type ParsedAcpPermissionRequestV0,
 	parseAcpPermissionRequestV0,
@@ -176,6 +182,10 @@ export interface AcpLiveViewV0 {
 	readonly cancelState: AcpCancelSettlementStateV0;
 	readonly pendingPermissions: readonly AcpLivePendingPermissionV0[];
 	readonly recentPermissions: readonly AcpRecentPermissionV0[];
+	readonly pendingPermissionLimit: number;
+	readonly pendingPermissionBytes: number;
+	readonly permissionOverflowCount: number;
+	readonly lastPermissionOverflowReason: "pending-limit" | "option-limit" | "byte-limit" | null;
 }
 
 export type AcpNativePermissionDecisionInputV0 = {
@@ -207,6 +217,8 @@ export interface AcpDevelopAdapterOptionsV0 {
 	readonly scope?: ProcessScopeV0;
 	/** Optional interactive terminal native-permission handler; if omitted, all permission requests fail closed. */
 	readonly onNativePermissionRequest?: AcpNativePermissionHandlerV0;
+	/** Maximum concurrently pending native permissions admitted per session. Default 8 (range 1..20). */
+	readonly maxPendingPermissions?: number;
 	/** Per-request timeout for `initialize` and `session/new`. Default: 30_000 ms. */
 	readonly requestTimeoutMs?: number;
 	/** Prompt turn wait timeout. Default: 600_000 ms. On timeout, attachment stays blocked until turn settles or closes. */
@@ -307,6 +319,7 @@ interface PendingPermissionEntry {
 	readonly parsed: ParsedAcpPermissionRequestV0;
 	readonly view: AcpLivePendingPermissionV0;
 	readonly abort: AbortController;
+	readonly bytes: number;
 }
 
 interface ActiveRunState {
@@ -368,10 +381,14 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		scopeName: null,
 	};
 
+	readonly #maxPendingPermissions: number;
 	readonly #consumedAuthorizations = new Set<string>();
 	readonly #consumedPermissions = new Set<string>();
 	readonly #pendingPermissions = new Map<string, PendingPermissionEntry>();
 	readonly #recentPermissions: AcpRecentPermissionV0[] = [];
+	#pendingPermissionBytes = 0;
+	#permissionOverflowCount = 0;
+	#lastPermissionOverflowReason: "pending-limit" | "option-limit" | "byte-limit" | null = null;
 	#permissionSeq = 0;
 
 	readonly #guard: EndoObservationGuardV0;
@@ -386,6 +403,13 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	constructor(options: AcpDevelopAdapterOptionsV0) {
 		this.#o = options;
+		const limit = options.maxPendingPermissions ?? ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0;
+		if (!Number.isInteger(limit) || limit < 1 || limit > ACP_MAX_PENDING_PERMISSIONS_CEILING_V0) {
+			throw new RangeError(
+				`maxPendingPermissions must be an integer between 1 and ${ACP_MAX_PENDING_PERMISSIONS_CEILING_V0}`,
+			);
+		}
+		this.#maxPendingPermissions = limit;
 		this.#launchId = options.launchId ?? randomBytes(8).toString("hex");
 		this.#instanceId = randomBytes(8).toString("hex");
 		this.#now = options.now ?? Date.now;
@@ -445,6 +469,11 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		return this.#capabilityState;
 	}
 
+	/** Underlying ACP client pending permission count (exposed for D05 resource-bound verification). */
+	get clientPendingPermissionCount(): number {
+		return this.#client?.pendingPermissionCount ?? 0;
+	}
+
 	/** Memory-only live view for DEVELOP presentation and CLI inspection. */
 	liveView(): AcpLiveViewV0 {
 		return {
@@ -473,6 +502,10 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				options: [...e.view.options],
 			})),
 			recentPermissions: [...this.#recentPermissions],
+			pendingPermissionLimit: this.#maxPendingPermissions,
+			pendingPermissionBytes: this.#pendingPermissionBytes,
+			permissionOverflowCount: this.#permissionOverflowCount,
+			lastPermissionOverflowReason: this.#lastPermissionOverflowReason,
 		};
 	}
 
@@ -568,7 +601,9 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					onTurnSettled: (outcome) => this.#onAcpTurnSettled(outcome),
 					onConnectionClosed: () => this.#onAcpConnectionClosed(),
 					onProcessExit: (exit) => this.#onAcpProcessExit(exit),
-					permissionHandler: (request) => this.#onAcpPermissionRequest(request),
+					permissionHandler: (request, signal) => this.#onAcpPermissionRequest(request, signal),
+					maxPendingPermissions: this.#maxPendingPermissions,
+					onPermissionOverflow: (info) => this.#onAcpPermissionOverflow(info),
 					...(this.#o.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: this.#o.requestTimeoutMs }),
 					...(this.#o.promptTimeoutMs === undefined ? {} : { promptTimeoutMs: this.#o.promptTimeoutMs }),
 					...(this.#o.closeGraceMs === undefined ? {} : { closeGraceMs: this.#o.closeGraceMs }),
@@ -1504,26 +1539,60 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		);
 	}
 
-	async #onAcpPermissionRequest(request: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
+	#onAcpPermissionOverflow(info: AcpPermissionOverflowInfoV0): void {
+		this.#permissionOverflowCount += 1;
+		this.#lastPermissionOverflowReason = info.reason;
+		this.#permissionSeq += 1;
+		const requestId = `acp-perm:${this.#instanceId}:${this.#permissionSeq}`;
+		const code = info.reason === "option-limit" ? "option-limit-exceeded" : "permission-limit-exceeded";
+		this.#recentPermissions.push({
+			requestId,
+			toolCallId: null,
+			resolution: "cancelled",
+			chosenOptionKind: null,
+			code,
+			resolvedAtMs: this.#now(),
+		});
+		if (this.#recentPermissions.length > 20) this.#recentPermissions.shift();
+		this.#emitObservation(
+			{
+				kind: "native-approval",
+				phase: "resolved",
+				requestId,
+				approvalKind: "permissions",
+				resolution: "cancelled",
+			},
+			"controller-observed",
+		);
+		this.#emitObservation(
+			{
+				kind: "evidence-gap",
+				gap: "partial-operation-result",
+				reason:
+					info.reason === "option-limit"
+						? `ACP native permission rejected fail-closed: offered ${info.optionCount} options (limit ${ACP_MAX_PERMISSION_OPTIONS_V0}).`
+						: `ACP native permission rejected fail-closed: concurrent pending limit reached (${info.pendingCount}/${info.limit}).`,
+			},
+			"controller-observed",
+		);
+	}
+
+	async #onAcpPermissionRequest(
+		request: acp.RequestPermissionRequest,
+		clientSignal?: AbortSignal,
+	): Promise<acp.RequestPermissionResponse> {
 		const sessionKey = endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? "acp-live:launch:unknown";
 		this.#permissionSeq += 1;
 		const requestId = `acp-perm:${this.#instanceId}:${this.#permissionSeq}`;
-		const parsed = parseAcpPermissionRequestV0({
-			requestId,
-			request,
-			source: "acp-live",
-			sessionKey,
-			instanceId: this.#instanceId,
-		});
-
 		const recordRecent = (
 			resolution: "accepted" | "declined" | "cancelled",
 			chosenOptionKind: AcpPermissionOptionKindV0 | null,
 			code: string | null,
+			toolCallId: string | null,
 		) => {
 			this.#recentPermissions.push({
 				requestId,
-				toolCallId: parsed.toolCallId,
+				toolCallId,
 				resolution,
 				chosenOptionKind,
 				code,
@@ -1532,8 +1601,44 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			if (this.#recentPermissions.length > 20) this.#recentPermissions.shift();
 		};
 
-		// Foreign session, closed/disconnected, no open turn, or malformed/ambiguous options -> fail closed immediately.
+		// Defense-in-depth admission bound BEFORE allocating/retaining parsed private metadata.
 		if (
+			this.#pendingPermissions.size >= this.#maxPendingPermissions ||
+			(Array.isArray(request?.options) && request.options.length > ACP_MAX_PERMISSION_OPTIONS_V0)
+		) {
+			const reason = this.#pendingPermissions.size >= this.#maxPendingPermissions ? "pending-limit" : "option-limit";
+			this.#permissionOverflowCount += 1;
+			this.#lastPermissionOverflowReason = reason;
+			recordRecent(
+				"cancelled",
+				null,
+				reason === "pending-limit" ? "permission-limit-exceeded" : "option-limit-exceeded",
+				null,
+			);
+			this.#emitObservation(
+				{
+					kind: "native-approval",
+					phase: "resolved",
+					requestId,
+					approvalKind: "permissions",
+					resolution: "cancelled",
+				},
+				"controller-observed",
+			);
+			return { outcome: { outcome: "cancelled" } };
+		}
+
+		const parsed = parseAcpPermissionRequestV0({
+			requestId,
+			request,
+			source: "acp-live",
+			sessionKey,
+			instanceId: this.#instanceId,
+		});
+
+		// Foreign session, closed/disconnected, no open turn, client already aborted, or malformed/ambiguous options -> fail closed immediately.
+		if (
+			clientSignal?.aborted ||
 			!this.#connected ||
 			this.#closed ||
 			this.#activeRun === null ||
@@ -1542,7 +1647,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			parsed.malformedReason !== null
 		) {
 			const code = parsed.malformedReason !== null ? "unknown-approval-kind" : "stale-attachment";
-			recordRecent("cancelled", null, code);
+			recordRecent("cancelled", null, code, parsed.toolCallId);
 			this.#emitObservation(
 				{
 					kind: "native-approval",
@@ -1556,9 +1661,32 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			return { outcome: { outcome: "cancelled" } };
 		}
 
+		const retainedBytes = acpPendingPermissionBytesV0(parsed);
+		if (this.#pendingPermissionBytes + retainedBytes > ACP_MAX_PENDING_PERMISSION_BYTES_V0) {
+			this.#permissionOverflowCount += 1;
+			this.#lastPermissionOverflowReason = "byte-limit";
+			recordRecent("cancelled", null, "byte-limit-exceeded", null);
+			this.#emitObservation(
+				{
+					kind: "native-approval",
+					phase: "resolved",
+					requestId,
+					approvalKind: "permissions",
+					resolution: "cancelled",
+				},
+				"controller-observed",
+			);
+			return { outcome: { outcome: "cancelled" } };
+		}
+
 		const run = this.#activeRun;
 		const requestInstance = this.#instanceId;
 		const abort = new AbortController();
+		const onClientAbort = () => abort.abort("client-cancelled");
+		if (clientSignal !== undefined) {
+			if (clientSignal.aborted) abort.abort("client-cancelled");
+			else clientSignal.addEventListener("abort", onClientAbort, { once: true });
+		}
 		const view: AcpLivePendingPermissionV0 = {
 			requestId,
 			toolCallId: parsed.toolCallId,
@@ -1569,7 +1697,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			options: parsed.options,
 			normalized: parsed.normalized,
 		};
-		this.#pendingPermissions.set(requestId, { parsed, view, abort });
+		this.#pendingPermissions.set(requestId, { parsed, view, abort, bytes: retainedBytes });
+		this.#pendingPermissionBytes += retainedBytes;
 		this.#emitObservation(
 			{
 				kind: "native-approval",
@@ -1589,19 +1718,25 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		} catch {
 			decisionInput = null;
 		} finally {
-			this.#pendingPermissions.delete(requestId);
+			clientSignal?.removeEventListener("abort", onClientAbort);
+			const held = this.#pendingPermissions.get(requestId);
+			if (held !== undefined) {
+				this.#pendingPermissions.delete(requestId);
+				this.#pendingPermissionBytes = Math.max(0, this.#pendingPermissionBytes - held.bytes);
+			}
 		}
 
 		// Re-verify AFTER awaiting operator decision: turn, connection, instance, and cancellation must all still hold.
 		if (
 			abort.signal.aborted ||
+			clientSignal?.aborted ||
 			!this.#connected ||
 			this.#closed ||
 			this.#instanceId !== requestInstance ||
 			this.#activeRun !== run ||
 			run.stopRequested
 		) {
-			recordRecent("cancelled", null, "stale-attachment");
+			recordRecent("cancelled", null, "stale-attachment", parsed.toolCallId);
 			this.#emitObservation(
 				{
 					kind: "native-approval",
@@ -1630,7 +1765,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					: null
 				: outcome.code;
 
-		recordRecent(effectiveResolution, encoded.chosenOptionKind, code);
+		recordRecent(effectiveResolution, encoded.chosenOptionKind, code, parsed.toolCallId);
 		this.#emitObservation(
 			{
 				kind: "native-approval",
@@ -1647,8 +1782,10 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#cancelAllPendingPermissions(reason: string): void {
 		for (const [requestId, entry] of [...this.#pendingPermissions.entries()]) {
 			this.#pendingPermissions.delete(requestId);
+			this.#pendingPermissionBytes = Math.max(0, this.#pendingPermissionBytes - entry.bytes);
 			entry.abort.abort(reason);
 		}
+		this.#pendingPermissionBytes = 0;
 	}
 
 	#notifyRunWaiters(state: EndoAdapterTurnStateV0 | "disconnected"): void {

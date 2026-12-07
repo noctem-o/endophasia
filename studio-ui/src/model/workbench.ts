@@ -38,6 +38,12 @@ export interface WorkbenchState {
 	/** The operator grant: held in memory only, dropped when the broker says the page is no longer paired. */
 	grant: string | null;
 	items: TranscriptItem[];
+	/**
+	 * Latest incorporated evidence sequence per retained folded row (`row.seq -> lastUpdatedSeq`), strictly bounded to
+	 * retained rows (`<= MAX_ITEMS`). Separates chronological display position (`row.seq`) from evidence recency so
+	 * local trimming retains newly refreshed folded rows over unrelated older items while still evicting stale rows.
+	 */
+	itemEvidenceSeq: Readonly<Record<number, number>>;
 	/** What the source said its activity reports can show. Presentation only: no offer, grant or request reads it. */
 	activityDescriptor: ActivityDescriptor | null;
 	watermark: number;
@@ -87,6 +93,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	launchId: null,
 	grant: null,
 	items: [],
+	itemEvidenceSeq: {},
 	activityDescriptor: null,
 	watermark: 0,
 	evicted: 0,
@@ -236,6 +243,7 @@ export const stopInFlight = (s: WorkbenchState): WorkbenchIntervention | null =>
 
 const emptyTranscript = {
 	items: [],
+	itemEvidenceSeq: {},
 	activityDescriptor: null,
 	watermark: 0,
 	evicted: 0,
@@ -394,6 +402,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				return state;
 			if (t.watermark < state.watermark) return state;
 			const items = [...state.items];
+			const itemEvidenceSeq: Record<number, number> = { ...state.itemEvidenceSeq };
 			for (const item of t.items) {
 				if (item.seq <= state.watermark) continue;
 				// A later report folds into its occurrence's first row when that row is the same kind of activity, from the same
@@ -429,7 +438,12 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 							})
 						: -1;
 				const existing = items[at];
-				if (existing !== undefined && existing.kind === item.kind && item.kind !== "message" && item.kind !== "run")
+				if (
+					existing !== undefined &&
+					existing.kind === item.kind &&
+					item.kind !== "message" &&
+					item.kind !== "run"
+				) {
 					items[at] = isAcpToolUpdate
 						? ({
 								...existing,
@@ -448,19 +462,21 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 									...item.fields,
 								],
 							} as typeof item);
-				else items.push(item);
+					itemEvidenceSeq[existing.seq] = Math.max(itemEvidenceSeq[existing.seq] ?? existing.seq, item.seq);
+				} else items.push(item);
 			}
 			// The cursor is what was RECEIVED: when more pages follow, it is the last item of this one, not the broker's highest number,
 			// so a later page that fails is read again and nothing is skipped.
 			const cursor = t.more ? (t.items.at(-1)?.seq ?? state.watermark) : t.watermark;
-			const kept = bounded(items);
+			const kept = bounded(items, itemEvidenceSeq);
 			return {
 				...state,
-				items: kept,
+				items: kept.items,
+				itemEvidenceSeq: kept.itemEvidenceSeq,
 				activityDescriptor: t.descriptor,
 				watermark: Math.max(state.watermark, cursor),
 				evicted: t.evicted,
-				trimmed: state.trimmed + (items.length - kept.length),
+				trimmed: state.trimmed + (items.length - kept.items.length),
 				// Every page carries the snapshot as of its own read: the last one read is the newest.
 				open: t.open,
 				reasoning: t.reasoning,
@@ -512,18 +528,47 @@ const textOf = (item: TranscriptItem): number =>
 		: item.kind === "run"
 			? 0
 			: JSON.stringify(item).length;
-/** At most MAX_ITEMS items and MAX_TEXT of text, the newest kept (always the newest one). */
-function bounded(items: TranscriptItem[]): TranscriptItem[] {
-	let from = Math.max(0, items.length - MAX_ITEMS);
-	let total = 0;
-	for (let i = items.length - 1; i >= from; i -= 1) {
-		total += textOf(items[i]!);
-		if (total > MAX_TEXT && i < items.length - 1) {
-			from = i + 1;
-			break;
-		}
+const evidenceSeqOf = (item: TranscriptItem, itemEvidenceSeq: Readonly<Record<number, number>>): number =>
+	itemEvidenceSeq[item.seq] ?? item.seq;
+
+/**
+ * At most MAX_ITEMS items and MAX_TEXT of text, ranked by latest incorporated evidence sequence (always keeping the
+ * single newest-evidence item) while preserving chronological first-seen display order.
+ */
+function bounded(
+	items: TranscriptItem[],
+	itemEvidenceSeq: Readonly<Record<number, number>>,
+): { items: TranscriptItem[]; itemEvidenceSeq: Readonly<Record<number, number>> } {
+	const sizes = items.map(textOf);
+	let totalText = 0;
+	for (const size of sizes) totalText += size;
+	if (items.length <= MAX_ITEMS && totalText <= MAX_TEXT) {
+		return { items, itemEvidenceSeq };
 	}
-	return from === 0 ? items : items.slice(from);
+	const order = Array.from({ length: items.length }, (_, i) => i).sort((a, b) => {
+		const recDiff = evidenceSeqOf(items[b]!, itemEvidenceSeq) - evidenceSeqOf(items[a]!, itemEvidenceSeq);
+		return recDiff !== 0 ? recDiff : b - a;
+	});
+	const keep = new Set<number>();
+	let keptText = 0;
+	const limit = Math.min(order.length, MAX_ITEMS);
+	for (let rank = 0; rank < limit; rank += 1) {
+		const idx = order[rank]!;
+		const size = sizes[idx]!;
+		if (rank > 0 && keptText + size > MAX_TEXT) break;
+		keptText += size;
+		keep.add(idx);
+	}
+	const kept: TranscriptItem[] = [];
+	const nextEvidenceSeq: Record<number, number> = {};
+	for (let i = 0; i < items.length; i += 1) {
+		if (!keep.has(i)) continue;
+		const item = items[i]!;
+		kept.push(item);
+		const last = itemEvidenceSeq[item.seq];
+		if (last !== undefined && last > item.seq) nextEvidenceSeq[item.seq] = last;
+	}
+	return { items: kept, itemEvidenceSeq: nextEvidenceSeq };
 }
 
 /** One line for the run strip, from what the broker reported and nothing more. */

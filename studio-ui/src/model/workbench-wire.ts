@@ -306,6 +306,8 @@ export interface OpenMessage {
 	id: number;
 	afterSeq: number;
 	parts: MessagePart[];
+	truncated?: boolean;
+	partsDropped?: number;
 }
 /** What the source relays of model-provided reasoning: harness-neutral, said by the source, not inferred by the page. */
 export interface ReasoningRelay {
@@ -659,6 +661,12 @@ const item: Check = (v) =>
 	isPrivateActivity(v) ||
 	shape(v, { seq: (n) => count(n) && n >= 1, kind: one("run"), state: one("started", "ended") });
 
+const openBase = { id: (n: unknown) => count(n) && n >= 1, afterSeq: count, parts };
+const openMessage: Check = (o) =>
+	shape(o, openBase) ||
+	(shape(o, { ...openBase, truncated: bool, partsDropped: count }) &&
+		((o.partsDropped as number) === 0 || (o.truncated as boolean)));
+
 export function readWorkbenchTranscript(v: unknown): WorkbenchTranscript | null {
 	if (
 		!shape(v, {
@@ -670,7 +678,7 @@ export function readWorkbenchTranscript(v: unknown): WorkbenchTranscript | null 
 			firstSeq: count,
 			evicted: count,
 			more: bool,
-			open: eitherNull((o) => shape(o, { id: (n) => count(n) && n >= 1, afterSeq: count, parts })),
+			open: eitherNull(openMessage),
 			reasoning: (r) =>
 				shape(r, { relay: one("relayed", "withheld", "unsupported"), reason: eitherNull(text(400)) }),
 		})

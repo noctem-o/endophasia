@@ -7,17 +7,19 @@
 // and is cleared immediately when the session disconnects, detaches, or is disposed.
 //
 // Semantics:
-// - `agent_message_chunk` and `agent_thought_chunk` update a single bounded `open` snapshot during an open turn, then
-//   finalize into one completed `message` item with `from` pointing at that snapshot when the turn settles.
+// - `agent_message_chunk` and `agent_thought_chunk` update a single bounded `open` snapshot during an open turn
+//   (including live `truncated` and `partsDropped` loss accounting), then finalize into one completed `message` item
+//   with `from` pointing at that snapshot when the turn settles.
 // - Thought chunks are ALWAYS marked with `provenance: "reasoning-summary"` (runtime-provided reasoning, never asserted
 //   to be complete raw internal chain-of-thought).
 // - Unsupported content block types (`image`, `audio`, `resource`, `resource_link`) render honestly as short bounded
 //   placeholders rather than being silently dropped or fabricated.
-// - `tool_call` and `tool_call_update` correlate by `toolCallId` into `PrivateActivity` (`kind: "tool"`, `source: "acp-live"`).
+// - `tool_call` and `tool_call_update` flow through `AcpToolLifecycleReducerV0` (bounded native/projected identity
+//   separation, partial metadata updates, idempotency, contradiction handling, and capacity degradation) into
+//   `PrivateActivity` (`kind: "tool"`, `source: "acp-live"`).
 // - `plan` updates render as `PrivateActivity` (`kind: "activity"`, `name: "plan"`).
 // - All untrusted runtime strings are bounded and sanitized before display.
 
-import { createHash } from "node:crypto";
 import type { EndoDevelopAdapterDescriptorV0 } from "../../protocol/develop-adapter.ts";
 import {
 	LIVE_TRANSCRIPT_MAX_BYTES_V0,
@@ -32,12 +34,17 @@ import {
 	type LiveTranscriptReasoningV1,
 } from "../../protocol/live-transcript.ts";
 import type {
-	ActivityCategory,
 	ActivityDescriptor,
 	ActivityField,
 	DescriptorBasis,
 	PrivateActivity,
 } from "../../protocol/private-activity.ts";
+import {
+	type AcpToolLifecycleEmissionV0,
+	AcpToolLifecycleReducerV0,
+	type AcpToolReducerLimitsV0,
+	type AcpToolTrackingStatsV0,
+} from "./tool-lifecycle.ts";
 
 export {
 	LIVE_TRANSCRIPT_MAX_BYTES_V0,
@@ -80,6 +87,8 @@ export interface AcpTranscriptOpenV1 {
 	id: number;
 	afterSeq: number;
 	parts: AcpTranscriptPartV1[];
+	truncated: boolean;
+	partsDropped: number;
 }
 
 export interface AcpTranscriptViewV0 {
@@ -113,69 +122,10 @@ const itemBytes = (item: AcpTranscriptItemV0): number =>
 			? 0
 			: bytes(JSON.stringify(item));
 
-const SAFE_NAME = /^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$/;
-const SAFE_REF = /^[a-zA-Z0-9_.:|-]{1,128}$/;
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
-
-const MAX_ACTIVITY_FIELD_BYTES = 256;
 
 function sanitizeShort(value: string, max: number): string {
 	return value.replace(UNSAFE_CHARS, " ").trim().slice(0, max);
-}
-
-/** Sanitize and bound a private-activity field text by UTF-8 bytes (guarantees <= 256 bytes and <= 256 UTF-16 units, within the 512-byte wire gate). */
-function sanitizeActivityField(value: string, maxBytes = MAX_ACTIVITY_FIELD_BYTES): string {
-	return cut(value.replace(UNSAFE_CHARS, " ").trim(), maxBytes).text.trimEnd();
-}
-
-function safeActivityName(raw: string | null | undefined, fallback = "tool"): string {
-	if (typeof raw !== "string") return fallback;
-	const cleaned = sanitizeShort(raw, 128);
-	if (SAFE_NAME.test(cleaned)) return cleaned;
-	const normalized = cleaned.replace(/[^a-zA-Z0-9_.-]+/g, "_").replace(/^[^a-zA-Z]+/, "");
-	if (normalized.length > 0 && SAFE_NAME.test(normalized)) return normalized;
-	return cleaned.length === 0 ? "name unavailable" : "name withheld";
-}
-
-function safeRef(raw: string | null | undefined): string | null {
-	if (typeof raw !== "string" || raw.length === 0) return null;
-	if (SAFE_REF.test(raw)) return raw;
-	// Encode valid opaque ACP IDs outside SAFE_REF (e.g. `call/1`, spaces, >128 chars) into a deterministic wire-safe ref
-	// so native call identity and Studio occurrence folding are preserved.
-	return `acp-ref:${createHash("sha256").update(raw).digest("hex").slice(0, 48)}`;
-}
-
-function mapToolCategory(kind: unknown): ActivityCategory {
-	switch (kind) {
-		case "execute":
-			return "command";
-		case "read":
-			return "file-read";
-		case "edit":
-		case "delete":
-		case "move":
-			return "file-change";
-		case "search":
-		case "fetch":
-			return "retrieval";
-		default:
-			return "other";
-	}
-}
-
-function mapToolStatus(status: unknown): "requested" | "running" | "completed" | "failed" | "unknown" {
-	switch (status) {
-		case "pending":
-			return "requested";
-		case "in_progress":
-			return "running";
-		case "completed":
-			return "completed";
-		case "failed":
-			return "failed";
-		default:
-			return "unknown";
-	}
 }
 
 function extractChunkText(content: unknown): string {
@@ -206,6 +156,7 @@ type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K>
 
 export class AcpLiveTranscriptV0 {
 	readonly #describe: (() => EndoDevelopAdapterDescriptorV0) | undefined;
+	readonly #tools: AcpToolLifecycleReducerV0;
 	#items: AcpTranscriptItemV0[] = [];
 	#bytes = 0;
 	#seq = 0;
@@ -215,16 +166,8 @@ export class AcpLiveTranscriptV0 {
 	#runOpen = false;
 	#turnCount = 0;
 	#turn: number | null = null;
-	#sawToolStart = false;
-	#sawToolEnd = false;
 	#sawPermission = false;
 	#pendingLocalUserPrompt: string | null = null;
-	readonly #toolInfo = new Map<string, { name: string; category: ActivityCategory }>();
-	readonly #pending = new Map<
-		string,
-		{ kind: PrivateActivity["kind"]; occurrence: number; status: "requested" | "running" } | null
-	>();
-	#overflow = false;
 	#open: {
 		id: number;
 		afterSeq: number;
@@ -234,8 +177,9 @@ export class AcpLiveTranscriptV0 {
 	} | null = null;
 	#openIds = 0;
 
-	constructor(describe?: () => EndoDevelopAdapterDescriptorV0) {
+	constructor(describe?: () => EndoDevelopAdapterDescriptorV0, toolLimits?: AcpToolReducerLimitsV0) {
 		this.#describe = describe;
+		this.#tools = new AcpToolLifecycleReducerV0(toolLimits);
 	}
 
 	/** Record an operator-dispatched prompt immediately when sent, before the agent streams back. */
@@ -259,9 +203,7 @@ export class AcpLiveTranscriptV0 {
 		if (this.#cleared) return;
 		this.#turnCount += 1;
 		this.#turn = this.#turnCount;
-		this.#pending.clear();
-		this.#toolInfo.clear();
-		this.#overflow = false;
+		this.#tools.beginTurn();
 		this.#open = null;
 		if (!this.#runOpen) {
 			this.#runOpen = true;
@@ -269,15 +211,14 @@ export class AcpLiveTranscriptV0 {
 		}
 	}
 
-	/** Finalize any open streamed assistant message/thought blocks and mark the run ended. */
+	/** Finalize any open streamed assistant message/thought blocks, close unsettled open tools honestly, and mark the run ended. */
 	pushRunEnded(stopReason: string | null): void {
 		if (this.#cleared) return;
 		this.#flushOpen(stopReason);
+		// Close any still-open tracked tools honestly as `unknown` (`outcome unavailable`) before releasing turn state.
+		this.#emitToolEmissions(this.#tools.endTurn());
 		this.#turn = null;
-		this.#pending.clear();
-		this.#toolInfo.clear();
 		this.#pendingLocalUserPrompt = null;
-		this.#overflow = false;
 		if (this.#runOpen) {
 			this.#runOpen = false;
 			this.#add({ kind: "run", state: "ended" });
@@ -322,70 +263,47 @@ export class AcpLiveTranscriptV0 {
 		});
 	}
 
-	/** Apply a validated `tool_call` or `tool_call_update` update into PrivateActivity. */
+	/** Apply a validated `tool_call` or `tool_call_update` update via `AcpToolLifecycleReducerV0`. */
 	pushToolUpdate(variant: "tool_call" | "tool_call_update", update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
-		const hasStatus = update.status !== undefined && update.status !== null;
-		if (variant === "tool_call_update" && !hasStatus) {
-			// Status-less `tool_call_update` patches (title/location/content only) preserve prior status and
-			// must never fabricate a new `running` occurrence (especially for already-settled tools).
-			return;
-		}
-		const callId = safeRef(typeof update.toolCallId === "string" ? update.toolCallId : null);
-		const priorInfo = callId !== null ? this.#toolInfo.get(callId) : undefined;
-		const status = hasStatus ? mapToolStatus(update.status) : "requested";
-		const preservePrior = priorInfo !== undefined && status !== "requested";
-		const rawName =
-			typeof update.name === "string"
-				? update.name
-				: typeof update.kind === "string"
-					? update.kind
-					: typeof update.title === "string"
-						? update.title
-						: undefined;
-		const name = preservePrior ? priorInfo.name : safeActivityName(rawName, "tool");
-		const category = preservePrior
-			? priorInfo.category
-			: update.kind !== undefined
-				? mapToolCategory(update.kind)
-				: "other";
-		const isOpen = status === "requested" || status === "running";
-		if (callId !== null) {
-			if (isOpen) {
-				this.#rememberToolInfo(callId, { name, category });
-			} else {
-				this.#toolInfo.delete(callId);
-			}
-		}
-		if (isOpen) this.#sawToolStart = true;
-		else this.#sawToolEnd = true;
+		const emissions = this.#tools.reduce(variant, update, () => this.#seq + 1);
+		this.#emitToolEmissions(emissions);
+	}
 
-		const occurrence = this.#correlate("tool", callId, name, status);
-		if (occurrence === null) return;
-		const fields: ActivityField[] = [];
-		const locations = Array.isArray(update.locations) ? update.locations : [];
-		const firstLoc =
-			locations.length > 0 && locations[0] !== null && typeof locations[0] === "object"
-				? (locations[0] as Record<string, unknown>).path
-				: undefined;
-		if (typeof firstLoc === "string" && firstLoc.length > 0) {
-			const safePath = sanitizeActivityField(firstLoc);
-			if (safePath.length > 0) fields.push({ label: "Path", state: "reported", text: safePath });
-		} else if (typeof update.title === "string" && update.title.length > 0 && category === "command") {
-			const safeCmd = sanitizeActivityField(update.title);
-			if (safeCmd.length > 0) fields.push({ label: "Command", state: "reported", text: safeCmd });
+	#emitToolEmissions(emissions: readonly AcpToolLifecycleEmissionV0[]): void {
+		for (const emission of emissions) {
+			if (emission.kind === "notice") {
+				const occurrence = this.#seq + 1;
+				this.#add({
+					kind: "activity",
+					source: "acp-live",
+					turn: this.#turn,
+					category: "other",
+					occurrence,
+					name: emission.name,
+					nativeRef: null,
+					status: "reported",
+					fields: [],
+				});
+				continue;
+			}
+			const fields: ActivityField[] = emission.fields.map((f) => ({
+				label: f.label,
+				state: "reported" as const,
+				text: f.text,
+			}));
+			this.#add({
+				kind: "tool",
+				source: "acp-live",
+				turn: this.#turn,
+				category: emission.category,
+				occurrence: emission.occurrence,
+				callId: emission.projectedCallId,
+				name: emission.name,
+				status: emission.status,
+				fields,
+			});
 		}
-		this.#add({
-			kind: "tool",
-			source: "acp-live",
-			turn: this.#turn,
-			category,
-			occurrence,
-			callId,
-			name,
-			status,
-			fields,
-		});
 	}
 
 	/** Apply a validated `plan` update as structured activity. */
@@ -410,6 +328,16 @@ export class AcpLiveTranscriptV0 {
 	/** Note that a native ACP permission request was observed during this connection. */
 	notePermissionObserved(): void {
 		this.#sawPermission = true;
+	}
+
+	/** Current bounded size of the auxiliary open-tool metadata cache (exposed for regression verification). */
+	get toolInfoCacheSize(): number {
+		return this.#tools.stats().activeCount;
+	}
+
+	/** Full bounded tool-tracking stats (exposed for invariant and capacity tests). */
+	toolTrackingStats(): AcpToolTrackingStatsV0 {
+		return this.#tools.stats();
 	}
 
 	#appendOpenBlock(kind: "text" | "reasoning", chunk: string): void {
@@ -494,73 +422,6 @@ export class AcpLiveTranscriptV0 {
 		return { parts, truncated: anyTruncated };
 	}
 
-	#rememberToolInfo(callId: string, info: { name: string; category: ActivityCategory }): void {
-		if (this.#toolInfo.has(callId)) {
-			this.#toolInfo.delete(callId);
-		} else if (this.#toolInfo.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
-			const oldest = this.#toolInfo.keys().next().value;
-			if (oldest !== undefined) this.#toolInfo.delete(oldest);
-		}
-		this.#toolInfo.set(callId, info);
-	}
-
-	/** Current bounded size of the auxiliary open-tool metadata cache (exposed for regression verification). */
-	get toolInfoCacheSize(): number {
-		return this.#toolInfo.size;
-	}
-
-	#correlate(
-		kind: PrivateActivity["kind"],
-		ref: string | null,
-		name: string,
-		status: "requested" | "running" | "completed" | "failed" | "unknown",
-	): number | null {
-		const nextSeq = this.#seq + 1;
-		if (this.#overflow || ref === null) return nextSeq;
-		const key = JSON.stringify([kind, ref, name]);
-		const prior = this.#pending.get(key);
-		if (status === "requested") {
-			if (prior === undefined) {
-				if (this.#pending.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
-					this.#pending.clear();
-					this.#overflow = true;
-				} else {
-					this.#pending.set(key, { kind, occurrence: nextSeq, status: "requested" });
-				}
-			} else {
-				// Re-used `callId` on a fresh `requested` cannot reuse an earlier occurrence (wire rule: requested => occurrence === seq).
-				this.#pending.set(key, null);
-			}
-			return nextSeq;
-		}
-		if (status === "running") {
-			if (prior === undefined) {
-				if (this.#pending.size >= LIVE_TRANSCRIPT_MAX_ITEMS_V0) {
-					this.#pending.clear();
-					this.#overflow = true;
-				} else {
-					this.#pending.set(key, { kind, occurrence: nextSeq, status: "running" });
-				}
-				return nextSeq;
-			}
-			if (prior !== null && prior.kind === kind) {
-				if (prior.status === "requested") {
-					// Fold `pending -> in_progress` onto the original occurrence so Studio updates the single open row.
-					prior.status = "running";
-					return prior.occurrence;
-				}
-				// Already reported as `running` for this occurrence: skip redundant progress tick so Studio never spawns an un-foldable duplicate row.
-				return null;
-			}
-			return nextSeq;
-		}
-		if (prior !== undefined && prior !== null && prior.kind === kind) {
-			this.#pending.delete(key);
-			return prior.occurrence;
-		}
-		return nextSeq;
-	}
-
 	#add(item: DistributiveOmit<AcpTranscriptItemV0, "seq">): void {
 		this.#seq += 1;
 		const full = { ...item, seq: this.#seq } as AcpTranscriptItemV0;
@@ -581,17 +442,25 @@ export class AcpLiveTranscriptV0 {
 	#openView(): AcpTranscriptOpenV1 | null {
 		const open = this.#open;
 		if (open === null || open.blocks.length === 0) return null;
-		const { parts } = this.#materializeParts(open.blocks);
-		return parts.length === 0 ? null : { id: open.id, afterSeq: open.afterSeq, parts };
+		const { parts, truncated } = this.#materializeParts(open.blocks);
+		if (parts.length === 0) return null;
+		return {
+			id: open.id,
+			afterSeq: open.afterSeq,
+			parts,
+			truncated: truncated || open.partsDropped > 0,
+			partsDropped: open.partsDropped,
+		};
 	}
 
 	#descriptor(): ActivityDescriptor {
 		const d = this.#describe?.();
+		const ts = this.#tools.stats();
 		return {
 			observation: {
 				nativeSessionIdentity: d?.session.nativeRef !== null && d !== undefined ? "observed" : "unknown",
-				stableCallIdentity: this.#sawToolStart || this.#sawToolEnd ? "observed" : "unknown",
-				toolBoundaries: this.#sawToolStart && this.#sawToolEnd ? "observed" : "unknown",
+				stableCallIdentity: !ts.degraded && (ts.sawStart || ts.sawEnd) ? "observed" : "unknown",
+				toolBoundaries: !ts.degraded && ts.sawStart && ts.sawEnd ? "observed" : "unknown",
 				argumentPreview: "unavailable",
 				resultPreview: "unavailable",
 				fileChanges: "unknown",
@@ -641,8 +510,7 @@ export class AcpLiveTranscriptV0 {
 		this.#items = [];
 		this.#bytes = 0;
 		this.#open = null;
-		this.#pending.clear();
-		this.#toolInfo.clear();
+		this.#tools.clear();
 		this.#pendingLocalUserPrompt = null;
 		this.#cleared = true;
 	}

@@ -425,6 +425,8 @@ function OpenTurn({
 	overrides: ReadonlyMap<string, Disclosure>;
 	onSet(key: string, disclosure: Disclosure): void;
 }): ReactElement {
+	const dropped = open.partsDropped ?? 0;
+	const truncated = (open.truncated ?? false) || dropped > 0 || open.parts.some((p) => p.truncated);
 	return (
 		<li className="turn turn-assistant turn-open" data-testid="turn-open">
 			<span className="turn-role">assistant</span>
@@ -438,6 +440,13 @@ function OpenTurn({
 					partial
 				/>
 				<p className="turn-meta turn-open-meta">
+					{truncated ? (
+						<span className="dim" data-testid="turn-open-truncated">
+							{dropped > 0
+								? `cut at the display limit (${dropped} more ${dropped === 1 ? "part" : "parts"} not kept) · `
+								: "cut at the display limit · "}
+						</span>
+					) : null}
 					<span className="dim">
 						Being written, as of the read at {readAt} (browser clock). Partial: the completed message replaces it.
 					</span>

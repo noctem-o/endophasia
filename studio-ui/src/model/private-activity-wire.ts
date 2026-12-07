@@ -87,8 +87,12 @@ export function isPrivateActivity(v: unknown): v is PrivateActivity {
 	)
 		return false;
 	const i = v as unknown as PrivateActivity;
-	// An open state (or a lone report) is a first observation; a later one names an earlier occurrence.
-	const first = i.status === "requested" || i.status === "reported" || i.status === "in-progress";
+	// A lone report or a non-tool in-progress start is always a first observation; a tool update with a stable callId
+	// may carry a metadata update against an earlier occurrence while requested, running, or settled.
+	const first =
+		i.status === "reported" ||
+		i.status === "in-progress" ||
+		(i.status === "requested" && (i.kind !== "tool" || i.callId === null));
 	if (i.occurrence > i.seq || (first && i.occurrence !== i.seq)) return false;
 	if (i.kind === "tool")
 		return !(

@@ -396,16 +396,30 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			const items = [...state.items];
 			for (const item of t.items) {
 				if (item.seq <= state.watermark) continue;
-				// A later report folds into its occurrence's first row only when that row is the same kind of activity, from the same source and
-				// turn, under the same native reference, and still open. Anything else stays its own row.
+				// A later report folds into its occurrence's first row when that row is the same kind of activity, from the same
+				// source and turn, under the same identity, and follows a valid non-regressive lifecycle transition.
+				// For `acp-live`, projected `callId` is disjoint and independent of mutable presentation (`name`, `category`,
+				// `fields`), so partial metadata updates while requested, running, or settled (same terminal status or degraded
+				// to `unknown`) fold cleanly without reopening settled tools or changing Pi/Codex semantics.
+				const isAcpToolUpdate = item.kind === "tool" && item.source === "acp-live" && item.callId !== null;
 				const at =
 					item.kind !== "message" && item.kind !== "run" && item.occurrence < item.seq
-						? items.findIndex(
-								(x) =>
-									x.kind === item.kind &&
-									x.seq === item.occurrence &&
-									x.source === item.source &&
-									x.turn === item.turn &&
+						? items.findIndex((x) => {
+								if (
+									x.kind !== item.kind ||
+									x.seq !== item.occurrence ||
+									x.source !== item.source ||
+									x.turn !== item.turn
+								)
+									return false;
+								if (isAcpToolUpdate && x.kind === "tool") {
+									if (x.callId !== item.callId) return false;
+									if (x.status === "requested") return true;
+									if (x.status === "running") return item.status !== "requested";
+									// Settled: allow same-status metadata update or degradation to `unknown`; never reopen or flip completed <-> failed.
+									return x.status === item.status || item.status === "unknown";
+								}
+								return (
 									x.category === item.category &&
 									(x.kind === "tool" && item.kind === "tool"
 										? x.name === item.name && x.callId === item.callId
@@ -413,21 +427,30 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 											item.kind !== "tool" &&
 											x.nativeRef === item.nativeRef &&
 											(x.kind !== "activity" || item.kind !== "activity" || x.name === item.name)) &&
-									(x.status === "requested" || (OPEN.has(x.status) && !OPEN.has(item.status))),
-							)
+									(x.status === "requested" || (OPEN.has(x.status) && !OPEN.has(item.status)))
+								);
+							})
 						: -1;
 				const existing = items[at];
 				if (existing !== undefined && existing.kind === item.kind && item.kind !== "message" && item.kind !== "run")
-					items[at] = {
-						...existing,
-						status: item.status,
-						fields: [
-							...(existing as typeof item).fields.filter(
-								(f) => !item.fields.some((next) => next.label === f.label),
-							),
-							...item.fields,
-						],
-					} as typeof item;
+					items[at] = isAcpToolUpdate
+						? ({
+								...existing,
+								name: item.name,
+								category: item.category,
+								status: item.status,
+								fields: item.fields,
+							} as typeof item)
+						: ({
+								...existing,
+								status: item.status,
+								fields: [
+									...(existing as typeof item).fields.filter(
+										(f) => !item.fields.some((next) => next.label === f.label),
+									),
+									...item.fields,
+								],
+							} as typeof item);
 				else items.push(item);
 			}
 			// The cursor is what was RECEIVED: when more pages follow, it is the last item of this one, not the broker's highest number,

@@ -76,6 +76,25 @@ export function sanitizeAcpTerminalMultilineV0(value: string): string {
 	});
 }
 
+/** Format the ACP startup banner for stderr, sanitizing all runtime-reported strings without mutating protocol IDs. */
+export function formatAcpStartupBannerV0(input: {
+	readonly prefix: string;
+	readonly sessionId: string;
+	readonly protocolVersion: number;
+	readonly agentName: string | null;
+	readonly agentVersion: string | null;
+	readonly reportedModel: string | null;
+}): string {
+	const safeSession = sanitizeTerminalField(input.sessionId, 160) || "unknown";
+	const safeAgent = sanitizeTerminalField(input.agentName ?? "unknown", 128) || "unknown";
+	const safeVersion = input.agentVersion ? sanitizeTerminalField(input.agentVersion, 64) : "";
+	const safeModel = sanitizeTerminalField(input.reportedModel ?? "unknown", 128) || "unknown";
+	return (
+		`${input.prefix}ACP live session ready (session=${safeSession}, protocol=v${input.protocolVersion}, ` +
+		`agent=${safeAgent}${safeVersion ? `@${safeVersion}` : ""}, model=${safeModel})\n`
+	);
+}
+
 function formatAcpLiveChunkForTerminal(content: unknown): string | null {
 	if (content === null || typeof content !== "object") return null;
 	const rec = content as Record<string, unknown>;
@@ -316,14 +335,15 @@ async function withAcpWriter(
 }
 
 function formatOpenError(error: unknown, agentCommand: string): Error {
-	const msg = error instanceof Error ? error.message : String(error);
+	const msg = sanitizeTerminalField(error instanceof Error ? error.message : String(error), 512);
+	const safeCmd = sanitizeTerminalField(agentCommand, 128);
 	if (/auth|unauthenticated|credential|login|401|403/i.test(msg)) {
 		return new Error(
-			`ACP agent "${agentCommand}" rejected session startup due to authentication (${msg}). Authenticate the agent natively outside Endophasia, then retry.`,
+			`ACP agent "${safeCmd}" rejected session startup due to authentication (${msg}). Authenticate the agent natively outside Endophasia, then retry.`,
 		);
 	}
 	if (/protocolVersion|unsupported|invalid.*initialize|missing.*sessionId/i.test(msg)) {
-		return new Error(`ACP agent "${agentCommand}" failed ACP v1 protocol handshake (${msg}).`);
+		return new Error(`ACP agent "${safeCmd}" failed ACP v1 protocol handshake (${msg}).`);
 	}
 	return error instanceof Error ? error : new Error(msg);
 }
@@ -395,7 +415,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 			write(
 				`\n[GOVERNED APPROVAL REQUIRED — ACP]\n` +
 					`  Operation: ${prompt.operation}\n` +
-					`  Session:   ${prompt.sessionId} (instance ${prompt.instanceId})\n` +
+					`  Session:   ${sanitizeTerminalField(prompt.sessionId, 160)} (instance ${prompt.instanceId})\n` +
 					`  Workspace: ${prompt.projectScope}\n` +
 					`  Preview:   ${prompt.preview}\n` +
 					`  Type exact phrase to approve: ${prompt.requiredPhrase}\n`,
@@ -482,10 +502,14 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 		}
 		const view = adapter.liveView();
 		write(
-			`ACP live session ready (session=${opened.sessionId}, protocol=v${opened.initialize.protocolVersion}, ` +
-				`agent=${view.agentInfo.name ?? "unknown"}${view.agentInfo.version ? `@${view.agentInfo.version}` : ""}, ` +
-				`model=${view.reportedModel ?? "unknown"})\n` +
-				`Commands: prompt <text> | cancel | status | view | quit\n`,
+			`${formatAcpStartupBannerV0({
+				prefix: "",
+				sessionId: opened.sessionId,
+				protocolVersion: opened.initialize.protocolVersion,
+				agentName: view.agentInfo.name,
+				agentVersion: view.agentInfo.version,
+				reportedModel: view.reportedModel,
+			})}Commands: prompt <text> | cancel | status | view | quit\n`,
 		);
 		while (!shuttingDown) {
 			const result = await enqueuePrompt(
@@ -748,7 +772,7 @@ async function runAcpWorkbenchWithWriter(
 						`\n[GOVERNED APPROVAL REQUIRED — STRICT ACP WORKBENCH]\n` +
 							`  Origin:    ${ctx.requestedFrom === "page" ? "paired browser page" : "attached terminal"}\n` +
 							`  Operation: ${ctx.prompt.operation} (idle-only)\n` +
-							`  Session:   ${ctx.prompt.sessionId} (instance ${ctx.prompt.instanceId})\n` +
+							`  Session:   ${sanitizeTerminalField(ctx.prompt.sessionId, 160)} (instance ${ctx.prompt.instanceId})\n` +
 							`  Workspace: ${ctx.prompt.projectScope}\n` +
 							`  Digest:    ${ctx.digestPrefix} (expires ${hhmmss(ctx.expiresAtMs)})\n` +
 							(fullBody.length > 0 ? fullBody : `  Preview:   ${ctx.prompt.preview}\n`) +
@@ -858,9 +882,14 @@ async function runAcpWorkbenchWithWriter(
 		};
 
 		write(
-			`workbench: ACP live session ready (session=${opened.sessionId}, protocol=v${opened.initialize.protocolVersion}, ` +
-				`agent=${view.agentInfo.name ?? "unknown"}${view.agentInfo.version ? `@${view.agentInfo.version}` : ""}, ` +
-				`model=${view.reportedModel ?? "unknown"})\n`,
+			formatAcpStartupBannerV0({
+				prefix: "workbench: ",
+				sessionId: opened.sessionId,
+				protocolVersion: opened.initialize.protocolVersion,
+				agentName: view.agentInfo.name,
+				agentVersion: view.agentInfo.version,
+				reportedModel: view.reportedModel,
+			}),
 		);
 		if (launched !== null) {
 			write(

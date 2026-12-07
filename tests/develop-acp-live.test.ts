@@ -40,7 +40,7 @@ import {
 } from "../adapters/acp/live-transcript.ts";
 import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permissions.ts";
 import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
-import { buildAcpChildEnvV0 } from "../cli/acp.ts";
+import { buildAcpChildEnvV0, formatAcpStartupBannerV0 } from "../cli/acp.ts";
 import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
@@ -1328,6 +1328,67 @@ describe("ACP live transcript and terminal session regressions", () => {
 		expect(opaqueRes.tools).toHaveLength(1);
 		expect(opaqueRes.tools[0]?.status).toBe("completed");
 		expect(opaqueRes.tools[0]?.callId).toMatch(/^acp-ref:[0-9a-f]{48}$/);
+
+		// 3. Status-less tool_call_update patches after completion/failure must NOT fabricate a new `running` row.
+		const txPostSettled = new AcpLiveTranscriptV0();
+		txPostSettled.pushRunStarted();
+		txPostSettled.pushToolUpdate("tool_call", {
+			toolCallId: "call_settled_1",
+			kind: "read",
+			title: "read README.md",
+			status: "pending",
+		});
+		txPostSettled.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_settled_1",
+			status: "completed",
+		});
+		txPostSettled.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_settled_1",
+			title: "late title-only patch",
+			locations: [{ path: "README.md" }],
+		});
+		txPostSettled.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_settled_1",
+			status: null,
+			title: "late null-status patch",
+		});
+		txPostSettled.pushToolUpdate("tool_call", {
+			toolCallId: "call_failed_1",
+			kind: "execute",
+			title: "false",
+			status: "pending",
+		});
+		txPostSettled.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_failed_1",
+			status: "failed",
+		});
+		txPostSettled.pushToolUpdate("tool_call_update", {
+			toolCallId: "call_failed_1",
+			title: "late patch after failure",
+		});
+		txPostSettled.pushRunEnded("end_turn");
+		const settledRes = reduceFrom(txPostSettled);
+		expect(settledRes.tools).toHaveLength(2);
+		expect(settledRes.tools.map((t) => t.status)).toEqual(["completed", "failed"]);
+	});
+
+	it("sanitizes terminal control and bidi sequences in ACP startup banners", () => {
+		const rawSessionId = "sess\x1b[2J\x1b[H\x1b]0;spoof\x07\r\n\u202e123";
+		for (const prefix of ["", "workbench: "]) {
+			const banner = formatAcpStartupBannerV0({
+				prefix,
+				sessionId: rawSessionId,
+				protocolVersion: 1,
+				agentName: "agent\x1b[31m-evil",
+				agentVersion: "1.0\x07",
+				reportedModel: "model\u202e-test",
+			});
+			expect(banner.startsWith(`${prefix}ACP live session ready (`)).toBe(true);
+			expect(banner.endsWith("\n")).toBe(true);
+			const body = banner.slice(0, -1);
+			// No raw control characters (C0/C1/DEL/ESC/BEL/CR/LF) or bidi overrides may appear in the banner line.
+			expect(body).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+		}
 	});
 
 	it("marks assistant messages truncated and counts partsDropped when alternating blocks exceed the part limit", () => {

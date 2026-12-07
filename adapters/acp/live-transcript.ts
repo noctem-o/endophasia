@@ -325,10 +325,15 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a validated `tool_call` or `tool_call_update` update into PrivateActivity. */
 	pushToolUpdate(variant: "tool_call" | "tool_call_update", update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
+		const hasStatus = update.status !== undefined && update.status !== null;
+		if (variant === "tool_call_update" && !hasStatus) {
+			// Status-less `tool_call_update` patches (title/location/content only) preserve prior status and
+			// must never fabricate a new `running` occurrence (especially for already-settled tools).
+			return;
+		}
 		const callId = safeRef(typeof update.toolCallId === "string" ? update.toolCallId : null);
 		const priorInfo = callId !== null ? this.#toolInfo.get(callId) : undefined;
-		const status =
-			update.status !== undefined ? mapToolStatus(update.status) : variant === "tool_call" ? "requested" : "running";
+		const status = hasStatus ? mapToolStatus(update.status) : "requested";
 		const preservePrior = priorInfo !== undefined && status !== "requested";
 		const rawName =
 			typeof update.name === "string"

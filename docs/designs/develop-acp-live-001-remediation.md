@@ -56,18 +56,20 @@ All commands below were executed on this branch immediately prior to commit/push
 
 ## 4. Artifact Digests (SHA-256)
 
+> **Manifest Update (`ACP-LIVE-REMEDIATION-002`, P3):** Corrected the one-digit transcription error on `studio-ui/src/develop/Live.tsx` (`a464a6866` → `a464a4866`, verified directly via `sha256sum`) and regenerated hashes for files updated in `ACP-LIVE-REMEDIATION-002` (`adapters/acp/tool-lifecycle.ts`, `adapters/acp/live-transcript.ts`, `studio-ui/src/model/workbench.ts`, `tests/develop-acp-remediation.test.ts`). See `docs/designs/develop-acp-live-001-remediation-002.md` for the follow-up implementation and verification report.
+
 ```text
-31e34542baa75def785e8d2a83679aed77f5d41f2f6a9389f7391c48d71cf111  adapters/acp/tool-lifecycle.ts
-9d75ca3d5696a18ca4a8fe270a35db8f4d77de588496db6c1d5e64c1d2089cc8  adapters/acp/live-transcript.ts
+d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
+70d6f8a08b391105dd3521e91ba902824755beb9f5341705a5613610f728c505  adapters/acp/live-transcript.ts
 9854cbf1782d2c1db632609c83f77b88c42c385a645e482ab3625abe1a5ece4f  adapters/acp/client.ts
 36752367fa13252fc30edc1f14cdbbe135a0f714596523218d471cf4cb173cd4  adapters/acp/native-permissions.ts
 4efab3d2980d7f08fc57c3554bbe5b6a2b30fee05173246bda424024c27d3f2c  adapters/acp/develop-adapter.ts
 655189c36028a42bee6a04f405fabb47a3c38edef5ee414e29c4df7177b4825a  cli/acp.ts
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
-cd8959b1fa57296f553217bb76babc29cdee812f57a0e498bad526e63c22788a  studio-ui/src/model/workbench.ts
+a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-b57b3ba6a4182f265eca464a6866d164a68aa8ddbdca1ec8c505669775e77022  studio-ui/src/develop/Live.tsx
-2a79348a25d3df31c59b068342260b5075cda647809a41279cb348d3be867eca  tests/develop-acp-remediation.test.ts
+b57b3ba6a4182f265eca464a4866d164a68aa8ddbdca1ec8c505669775e77022  studio-ui/src/develop/Live.tsx
+d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
 ```
 
 ---

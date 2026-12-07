@@ -21,6 +21,11 @@ export const ACP_TOOL_MAX_FIELD_BYTES_V0 = 256;
 export type AcpToolCategoryV0 = "command" | "file-read" | "file-change" | "retrieval" | "external" | "other";
 export type AcpToolStatusV0 = "requested" | "running" | "completed" | "failed" | "unknown";
 
+export interface AcpToolPathFieldV0 {
+	readonly label: "Path";
+	readonly text: string;
+}
+
 export interface AcpToolProjectedFieldV0 {
 	readonly label: "Path" | "Command";
 	readonly text: string;
@@ -43,7 +48,30 @@ export interface AcpToolSystemNoticeV0 {
 	readonly name: "tool_tracking_degraded" | "tool_lifecycle_anomaly";
 }
 
-export type AcpToolLifecycleEmissionV0 = AcpToolProjectedSnapshotV0 | AcpToolSystemNoticeV0;
+export type AcpToolUncorrelatedReportNameV0 =
+	| "uncorrelated_tool_completed"
+	| "uncorrelated_tool_failed"
+	| "uncorrelated_tool_update";
+
+/**
+ * An agent-reported tool update or terminal outcome whose occurrence identity cannot be established (for example,
+ * because bounded settled history was evicted, an earlier open call exceeded active capacity, or the native ID was
+ * missing/oversized). Preserves what the agent reported (`completed` / `failed` / `update`, category, safe `Path`)
+ * while refusing to fabricate a correlated tool occurrence or definite lifecycle outcome.
+ */
+export interface AcpToolUncorrelatedReportV0 {
+	readonly kind: "uncorrelated";
+	readonly name: AcpToolUncorrelatedReportNameV0;
+	readonly category: AcpToolCategoryV0;
+	/** `"unknown"` (outcome unavailable) for status-bearing reports; `"reported"` (no lifecycle) for metadata-only updates. */
+	readonly status: "unknown" | "reported";
+	readonly fields: readonly AcpToolPathFieldV0[];
+}
+
+export type AcpToolLifecycleEmissionV0 =
+	| AcpToolProjectedSnapshotV0
+	| AcpToolSystemNoticeV0
+	| AcpToolUncorrelatedReportV0;
 
 export interface AcpToolTrackingStatsV0 {
 	readonly activeCount: number;
@@ -254,6 +282,7 @@ export class AcpToolLifecycleReducerV0 {
 	#degradedReason: string | null = null;
 	#degradedNotified = false;
 	#settledEvicted = false;
+	#unadmittedOpen = false;
 	#sawStart = false;
 	#sawEnd = false;
 
@@ -276,6 +305,7 @@ export class AcpToolLifecycleReducerV0 {
 		this.#degradedReason = null;
 		this.#degradedNotified = false;
 		this.#settledEvicted = false;
+		this.#unadmittedOpen = false;
 	}
 
 	/**
@@ -315,6 +345,7 @@ export class AcpToolLifecycleReducerV0 {
 		this.#degradedReason = null;
 		this.#degradedNotified = false;
 		this.#settledEvicted = false;
+		this.#unadmittedOpen = false;
 	}
 
 	/** Current bounded memory & tracking status (used for descriptor honesty and invariant tests). */
@@ -352,7 +383,9 @@ export class AcpToolLifecycleReducerV0 {
 			const meta: ToolPresentationState = { programmaticName: null, toolKind: null, title: null, firstPath: null };
 			applyMetadataPatch(meta, variant, update);
 			const proj = projectPresentation(meta);
-			return this.#emitUnadmitted(status, proj, peekNextSeq, "missing-tool-call-id");
+			return isOpenStatus(status)
+				? this.#emitUnadmittedOpen(proj, peekNextSeq, "missing-tool-call-id")
+				: this.#emitUncorrelated(status, proj, "missing-tool-call-id");
 		}
 
 		// 1. Existing ACTIVE call?
@@ -367,31 +400,41 @@ export class AcpToolLifecycleReducerV0 {
 			return this.#updateSettled(settledRec, variant, update, explicitStatus);
 		}
 
-		// 3. Previously unseen native toolCallId.
-		// A status-less `tool_call_update` for an unknown (or evicted-settled) call must never fabricate a new `running` row.
-		if (variant === "tool_call_update" && explicitStatus === null) {
-			return [];
-		}
+		// 3. Previously unseen (or evicted/unadmitted) native toolCallId.
+		const historyIncomplete = this.#settledEvicted || this.#unadmittedOpen;
+		const incompleteReason = this.#settledEvicted ? "settled-history-evicted" : "active-capacity-reached";
 
-		const initialStatus: AcpToolStatusV0 = explicitStatus ?? "requested";
 		const meta: ToolPresentationState = { programmaticName: null, toolKind: null, title: null, firstPath: null };
 		applyMetadataPatch(meta, variant, update);
 		const proj = projectPresentation(meta);
 
-		// If settled history was evicted earlier in this turn and a bare `tool_call_update` arrives with an open status
-		// for an untracked ID, we cannot distinguish a fresh late-seen call from a regressive reopen of an evicted settled call.
-		if (variant === "tool_call_update" && this.#settledEvicted && isOpenStatus(initialStatus)) {
-			return this.#emitUnadmitted(initialStatus, proj, peekNextSeq, "settled-history-evicted");
+		// A metadata-only `tool_call_update` for an untracked ID must never fabricate a new `running` row.
+		// When turn identity history is incomplete, emit an explicit uncorrelated-update notice instead of dropping silently.
+		if (variant === "tool_call_update" && explicitStatus === null) {
+			return historyIncomplete ? this.#emitUncorrelated(null, proj, incompleteReason) : [];
+		}
+
+		const initialStatus: AcpToolStatusV0 = explicitStatus ?? "requested";
+
+		// Once settled identity history is incomplete (or an earlier open call could not be admitted), an untracked
+		// `tool_call_update` (open, terminal, or unknown) OR an untracked terminal `tool_call` cannot be distinguished
+		// from a duplicate, contradictory, or regressive report for an evicted/unadmitted call. Refuse to manufacture
+		// a new definite tool occurrence; preserve the reported outcome explicitly as uncorrelated (`status: "unknown"`).
+		// Genuinely new `tool_call` creations with open status still fall through to active admission below.
+		if (historyIncomplete && (variant === "tool_call_update" || !isOpenStatus(initialStatus))) {
+			return this.#emitUncorrelated(initialStatus, proj, incompleteReason);
 		}
 
 		const idBytes = Buffer.byteLength(rawId, "utf8");
 		if (idBytes > this.#maxSingleNativeIdBytes) {
-			return this.#emitUnadmitted(initialStatus, proj, peekNextSeq, "native-id-too-large");
+			return isOpenStatus(initialStatus)
+				? this.#emitUnadmittedOpen(proj, peekNextSeq, "native-id-too-large")
+				: this.#emitUncorrelated(initialStatus, proj, "native-id-too-large");
 		}
 
 		if (isOpenStatus(initialStatus)) {
 			if (!this.#reserveActiveCapacity(idBytes)) {
-				return this.#emitUnadmitted(initialStatus, proj, peekNextSeq, "active-capacity-reached");
+				return this.#emitUnadmittedOpen(proj, peekNextSeq, "active-capacity-reached");
 			}
 			this.#sawStart = true;
 			const projectedCallId = this.#allocateProjectedId();
@@ -420,7 +463,8 @@ export class AcpToolLifecycleReducerV0 {
 			];
 		}
 
-		// First-observed terminal report (`completed` / `failed` / `unknown`): emit honestly without inventing a start!
+		// First-observed terminal report BEFORE any identity loss (`!historyIncomplete`): emit honestly without
+		// inventing a start event, and retain in `#settled` within budget to correlate subsequent updates.
 		this.#sawEnd = true;
 		const projectedCallId = this.#allocateProjectedId();
 		const occurrence = peekNextSeq();
@@ -565,23 +609,24 @@ export class AcpToolLifecycleReducerV0 {
 		return emissions;
 	}
 
-	#emitUnadmitted(
-		incomingStatus: AcpToolStatusV0,
-		proj: ProjectedSignature,
-		peekNextSeq: () => number,
-		reason: string,
-	): AcpToolLifecycleEmissionV0[] {
-		const emissions: AcpToolLifecycleEmissionV0[] = [];
+	#markDegraded(reason: string, emissions: AcpToolLifecycleEmissionV0[]): void {
 		this.#degraded = true;
 		this.#degradedReason = reason;
 		if (!this.#degradedNotified) {
 			this.#degradedNotified = true;
 			emissions.push({ kind: "notice", name: "tool_tracking_degraded" });
 		}
-		// Never display an untracked/unadmitted open tool as definitively `running` or `requested` since we cannot track
-		// its settlement reliably; degrade open status to `unknown` (`outcome unavailable`). Terminal reports remain honest.
-		const effectiveStatus: AcpToolStatusV0 = isOpenStatus(incomingStatus) ? "unknown" : incomingStatus;
-		if (!isOpenStatus(incomingStatus)) this.#sawEnd = true;
+	}
+
+	/** Emit an unadmitted open tool call honestly as `status: "unknown"` with `projectedCallId: null`. */
+	#emitUnadmittedOpen(
+		proj: ProjectedSignature,
+		peekNextSeq: () => number,
+		reason: string,
+	): AcpToolLifecycleEmissionV0[] {
+		const emissions: AcpToolLifecycleEmissionV0[] = [];
+		this.#unadmittedOpen = true;
+		this.#markDegraded(reason, emissions);
 		const occurrence = peekNextSeq() + emissions.length;
 		emissions.push({
 			kind: "tool",
@@ -589,8 +634,39 @@ export class AcpToolLifecycleReducerV0 {
 			projectedCallId: null,
 			name: proj.name,
 			category: proj.category,
-			status: effectiveStatus,
+			status: "unknown",
 			fields: proj.fields,
+		});
+		return emissions;
+	}
+
+	/**
+	 * Emit an uncorrelated report when retained state is insufficient to establish whether an update belongs to an
+	 * earlier evicted/unadmitted occurrence or a fresh one. Preserves the reported outcome (`completed` / `failed` /
+	 * `update`) while explicitly refusing to establish a correlated tool lifecycle outcome.
+	 */
+	#emitUncorrelated(
+		reportedStatus: AcpToolStatusV0 | null,
+		proj: ProjectedSignature,
+		reason: string,
+	): AcpToolLifecycleEmissionV0[] {
+		const emissions: AcpToolLifecycleEmissionV0[] = [];
+		this.#markDegraded(reason, emissions);
+		const name: AcpToolUncorrelatedReportNameV0 =
+			reportedStatus === "completed"
+				? "uncorrelated_tool_completed"
+				: reportedStatus === "failed"
+					? "uncorrelated_tool_failed"
+					: "uncorrelated_tool_update";
+		const pathFields: AcpToolPathFieldV0[] = proj.fields
+			.filter((f) => f.label === "Path")
+			.map((f) => ({ label: "Path" as const, text: f.text }));
+		emissions.push({
+			kind: "uncorrelated",
+			name,
+			category: proj.category,
+			status: reportedStatus === null ? "reported" : "unknown",
+			fields: pathFields,
 		});
 		return emissions;
 	}

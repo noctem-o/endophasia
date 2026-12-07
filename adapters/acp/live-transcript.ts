@@ -287,6 +287,26 @@ export class AcpLiveTranscriptV0 {
 				});
 				continue;
 			}
+			if (emission.kind === "uncorrelated") {
+				const occurrence = this.#seq + 1;
+				const fields: ActivityField[] = emission.fields.map((f) => ({
+					label: f.label,
+					state: "reported" as const,
+					text: f.text,
+				}));
+				this.#add({
+					kind: "activity",
+					source: "acp-live",
+					turn: this.#turn,
+					category: emission.category,
+					occurrence,
+					name: emission.name,
+					nativeRef: null,
+					status: emission.status,
+					fields,
+				});
+				continue;
+			}
 			const fields: ActivityField[] = emission.fields.map((f) => ({
 				label: f.label,
 				state: "reported" as const,

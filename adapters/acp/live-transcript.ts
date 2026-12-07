@@ -17,6 +17,7 @@
 // - `plan` updates render as `PrivateActivity` (`kind: "activity"`, `name: "plan"`).
 // - All untrusted runtime strings are bounded and sanitized before display.
 
+import { createHash } from "node:crypto";
 import type { EndoDevelopAdapterDescriptorV0 } from "../../protocol/develop-adapter.ts";
 import {
 	LIVE_TRANSCRIPT_MAX_BYTES_V0,
@@ -137,7 +138,11 @@ function safeActivityName(raw: string | null | undefined, fallback = "tool"): st
 }
 
 function safeRef(raw: string | null | undefined): string | null {
-	return typeof raw === "string" && SAFE_REF.test(raw) ? raw : null;
+	if (typeof raw !== "string" || raw.length === 0) return null;
+	if (SAFE_REF.test(raw)) return raw;
+	// Encode valid opaque ACP IDs outside SAFE_REF (e.g. `call/1`, spaces, >128 chars) into a deterministic wire-safe ref
+	// so native call identity and Studio occurrence folding are preserved.
+	return `acp-ref:${createHash("sha256").update(raw).digest("hex").slice(0, 48)}`;
 }
 
 function mapToolCategory(kind: unknown): ActivityCategory {
@@ -220,7 +225,13 @@ export class AcpLiveTranscriptV0 {
 		{ kind: PrivateActivity["kind"]; occurrence: number; status: "requested" | "running" } | null
 	>();
 	#overflow = false;
-	#open: { id: number; afterSeq: number; blocks: OpenBlock[] } | null = null;
+	#open: {
+		id: number;
+		afterSeq: number;
+		blocks: OpenBlock[];
+		lastKind: "text" | "reasoning" | null;
+		partsDropped: number;
+	} | null = null;
 	#openIds = 0;
 
 	constructor(describe?: () => EndoDevelopAdapterDescriptorV0) {
@@ -316,6 +327,9 @@ export class AcpLiveTranscriptV0 {
 		if (this.#cleared || !this.#runOpen) return;
 		const callId = safeRef(typeof update.toolCallId === "string" ? update.toolCallId : null);
 		const priorInfo = callId !== null ? this.#toolInfo.get(callId) : undefined;
+		const status =
+			update.status !== undefined ? mapToolStatus(update.status) : variant === "tool_call" ? "requested" : "running";
+		const preservePrior = priorInfo !== undefined && status !== "requested";
 		const rawName =
 			typeof update.name === "string"
 				? update.name
@@ -323,12 +337,13 @@ export class AcpLiveTranscriptV0 {
 					? update.kind
 					: typeof update.title === "string"
 						? update.title
-						: priorInfo?.name;
-		const name = safeActivityName(rawName, priorInfo?.name ?? "tool");
-		const category = update.kind !== undefined ? mapToolCategory(update.kind) : (priorInfo?.category ?? "other");
-
-		const status =
-			update.status !== undefined ? mapToolStatus(update.status) : variant === "tool_call" ? "requested" : "running";
+						: undefined;
+		const name = preservePrior ? priorInfo.name : safeActivityName(rawName, "tool");
+		const category = preservePrior
+			? priorInfo.category
+			: update.kind !== undefined
+				? mapToolCategory(update.kind)
+				: "other";
 		const isOpen = status === "requested" || status === "running";
 		if (callId !== null) {
 			if (isOpen) {
@@ -395,13 +410,25 @@ export class AcpLiveTranscriptV0 {
 	#appendOpenBlock(kind: "text" | "reasoning", chunk: string): void {
 		if (this.#open === null) {
 			this.#openIds += 1;
-			this.#open = { id: this.#openIds, afterSeq: this.#seq, blocks: [] };
+			this.#open = { id: this.#openIds, afterSeq: this.#seq, blocks: [], lastKind: null, partsDropped: 0 };
+		}
+		if (this.#open.partsDropped > 0) {
+			if (this.#open.lastKind !== kind) {
+				this.#open.partsDropped += 1;
+				this.#open.lastKind = kind;
+			}
+			return;
 		}
 		let block = this.#open.blocks[this.#open.blocks.length - 1];
 		if (block === undefined || block.kind !== kind) {
-			if (this.#open.blocks.length >= LIVE_TRANSCRIPT_MAX_PARTS_V1) return;
+			if (this.#open.blocks.length >= LIVE_TRANSCRIPT_MAX_PARTS_V1) {
+				this.#open.partsDropped += 1;
+				this.#open.lastKind = kind;
+				return;
+			}
 			block = { kind, text: "", received: 0, kept: 0, truncated: false };
 			this.#open.blocks.push(block);
+			this.#open.lastKind = kind;
 		}
 		const limit =
 			kind === "text" ? LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 : LIVE_TRANSCRIPT_MAX_REASONING_BLOCK_BYTES_V1;
@@ -424,8 +451,8 @@ export class AcpLiveTranscriptV0 {
 			kind: "message",
 			role: "assistant",
 			parts: view.parts,
-			truncated: view.truncated,
-			partsDropped: 0,
+			truncated: view.truncated || open.partsDropped > 0,
+			partsDropped: open.partsDropped,
 			stopReason: stopReason === null ? null : sanitizeShort(stopReason, 32) || null,
 			from: open.id,
 		});

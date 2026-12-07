@@ -1226,4 +1226,140 @@ describe("ACP live transcript and terminal session regressions", () => {
 		tx.pushRunEnded("end_turn");
 		expect(tx.view(0).items.filter((i) => i.kind === "message" && i.role === "user")).toHaveLength(1);
 	});
+
+	it("preserves tool identity across title-only updates and opaque toolCallIds so Studio folds into one completed row", () => {
+		const reduceFrom = (tx: AcpLiveTranscriptV0) => {
+			const launchId = "0123456789abcdef";
+			const wire = readWorkbenchTranscript({
+				schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+				launchId,
+				...tx.view(0),
+			});
+			expect(wire).not.toBeNull();
+			let state = initialWorkbench();
+			state = {
+				...state,
+				availability: "available",
+				launchId,
+				grant: "test_grant_token_000000000000000000000000000",
+				status: {
+					schemaVersion: "endo.workbench-status.v0",
+					launchId,
+					harness: "acp",
+					connection: "connected",
+					run: "idle",
+					session: "endo.session.acp.test",
+					attachment: "acp.test",
+					offers: {
+						prompt: { offered: true, reason: null },
+						attempt: { offered: false, reason: "no" },
+						steer: { offered: false, reason: "no" },
+						queue: { offered: false, reason: "no" },
+						stop: { offered: false, reason: "no" },
+					},
+					paired: true,
+					mode: { requested: "everyday", effective: "everyday", reason: null },
+					protection: { state: "not-enforced", level: "none", mechanism: null, limitations: [] },
+					sessionControl: {
+						state: "none",
+						holder: false,
+						armed: false,
+						grantId: null,
+						operations: [],
+						expiresAtMs: null,
+						sendsLeft: null,
+						workspaceRoot: null,
+						ended: null,
+					},
+					command: null,
+					interventions: [],
+					transcript: { watermark: wire!.watermark, firstSeq: wire!.firstSeq },
+				},
+			};
+			state = reduceWorkbench(state, {
+				type: "reply",
+				reply: { kind: "transcript", record: wire! },
+				at: new Date("2026-12-07T16:00:00.000Z"),
+			});
+			return { wire: wire!, tools: state.items.filter((i) => i.kind === "tool") };
+		};
+
+		// 1. Title-only tool_call_update (without repeating `kind`) preserves name/category and folds into 1 completed row.
+		const txTitle = new AcpLiveTranscriptV0();
+		txTitle.pushRunStarted();
+		txTitle.pushToolUpdate("tool_call", {
+			toolCallId: "exec_title_1",
+			kind: "execute",
+			title: "npm test",
+			status: "pending",
+		});
+		txTitle.pushToolUpdate("tool_call_update", {
+			toolCallId: "exec_title_1",
+			title: "npm test (done)",
+			status: "completed",
+		});
+		txTitle.pushRunEnded("end_turn");
+		const titleRes = reduceFrom(txTitle);
+		expect(titleRes.tools).toHaveLength(1);
+		expect(titleRes.tools[0]?.status).toBe("completed");
+		expect(titleRes.tools[0]?.name).toBe("execute");
+		expect(titleRes.tools[0]?.category).toBe("command");
+		expect(
+			titleRes.tools[0]?.fields.some(
+				(f) => f.label === "Command" && f.state === "reported" && f.text === "npm test (done)",
+			),
+		).toBe(true);
+
+		// 2. Opaque toolCallId outside SAFE_REF (e.g. `call/1`) encodes into a stable wire-safe ref and folds into 1 row.
+		const txOpaque = new AcpLiveTranscriptV0();
+		txOpaque.pushRunStarted();
+		txOpaque.pushToolUpdate("tool_call", {
+			toolCallId: "call/1",
+			kind: "execute",
+			title: "git status",
+			status: "pending",
+		});
+		txOpaque.pushToolUpdate("tool_call_update", {
+			toolCallId: "call/1",
+			status: "completed",
+		});
+		txOpaque.pushRunEnded("end_turn");
+		const opaqueRes = reduceFrom(txOpaque);
+		expect(opaqueRes.tools).toHaveLength(1);
+		expect(opaqueRes.tools[0]?.status).toBe("completed");
+		expect(opaqueRes.tools[0]?.callId).toMatch(/^acp-ref:[0-9a-f]{48}$/);
+	});
+
+	it("marks assistant messages truncated and counts partsDropped when alternating blocks exceed the part limit", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+		// 16 alternating (reasoning, text) pairs fill all 32 kept parts (ending on text).
+		for (let i = 0; i < 16; i += 1) {
+			tx.pushAgentThoughtChunk({ type: "text", text: `thought-${i}` });
+			tx.pushAgentMessageChunk({ type: "text", text: `text-${i}` });
+		}
+		// 33rd part (reasoning, 2 chunks) and 34th part (text, 2 chunks) must be counted as 2 dropped parts,
+		// and the 34th text part must NOT be appended onto the 32nd kept text part.
+		tx.pushAgentThoughtChunk({ type: "text", text: "dropped-thought-a" });
+		tx.pushAgentThoughtChunk({ type: "text", text: "dropped-thought-b" });
+		tx.pushAgentMessageChunk({ type: "text", text: "dropped-final-" });
+		tx.pushAgentMessageChunk({ type: "text", text: "answer" });
+		tx.pushRunEnded("end_turn");
+
+		const wire = readWorkbenchTranscript({
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: "0123456789abcdef",
+			...tx.view(0),
+		});
+		expect(wire).not.toBeNull();
+		const msg = wire!.items.find((i) => i.kind === "message" && i.role === "assistant");
+		expect(msg).toBeDefined();
+		if (msg?.kind === "message") {
+			expect(msg.parts).toHaveLength(32);
+			expect(msg.truncated).toBe(true);
+			expect(msg.partsDropped).toBe(2);
+			const lastKept = msg.parts[31]!;
+			expect(lastKept.kind === "text" ? lastKept.text : "").toBe("text-15");
+		}
+	});
 });

@@ -60,7 +60,7 @@ All commands below were executed on this branch immediately prior to commit/push
 
 ```text
 d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
-70d6f8a08b391105dd3521e91ba902824755beb9f5341705a5613610f728c505  adapters/acp/live-transcript.ts
+24f81a1ae054ebc9f08e8b9dbea034804e54c1b2e89fc00e353590226a32d31c  adapters/acp/live-transcript.ts
 9854cbf1782d2c1db632609c83f77b88c42c385a645e482ab3625abe1a5ece4f  adapters/acp/client.ts
 36752367fa13252fc30edc1f14cdbbe135a0f714596523218d471cf4cb173cd4  adapters/acp/native-permissions.ts
 8e0899a14d2b6c836e88894de9eb23e4b41554ac59de63f9f23050c4acff5862  adapters/acp/develop-adapter.ts

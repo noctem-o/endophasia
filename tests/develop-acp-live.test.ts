@@ -1227,13 +1227,49 @@ describe("ACP live transcript and terminal session regressions", () => {
 		).toBe(true);
 		expect(JSON.stringify(items)).not.toContain("DECLINED_TERMINAL_PROMPT");
 
-		// 3. Echoed user_message_chunk after run:started must not duplicate the locally recorded user prompt.
+		// 3. Echoed user_message_chunk after run:started must not duplicate the locally recorded user prompt
+		//    (both single-chunk and multi-chunk echoes, plus oversized >64 KiB truncated echoes).
 		const tx = new AcpLiveTranscriptV0();
 		tx.pushUserPrompt("ECHOED_ONCE");
 		tx.pushRunStarted();
 		tx.pushUserMessageChunk({ type: "text", text: "ECHOED_ONCE" });
 		tx.pushRunEnded("end_turn");
 		expect(tx.view(0).items.filter((i) => i.kind === "message" && i.role === "user")).toHaveLength(1);
+
+		// Multi-chunk echo matching local prompt: "hello " + "world" must deduplicate cleanly to 1 user message.
+		const txChunked = new AcpLiveTranscriptV0();
+		txChunked.pushUserPrompt("hello world");
+		txChunked.pushRunStarted();
+		txChunked.pushUserMessageChunk({ type: "text", text: "hello " });
+		txChunked.pushUserMessageChunk({ type: "text", text: "world" });
+		txChunked.pushAgentMessageChunk({ type: "text", text: "reply" });
+		txChunked.pushRunEnded("end_turn");
+		const chunkedUsers = txChunked.view(0).items.filter((i) => i.kind === "message" && i.role === "user");
+		expect(chunkedUsers).toHaveLength(1);
+		expect(chunkedUsers[0]!.kind === "message" && chunkedUsers[0]!.parts[0]!.text).toBe("hello world");
+
+		// Multi-chunk user message with NO local prompt must assemble into 1 complete user message (not fragments).
+		const txNoLocal = new AcpLiveTranscriptV0();
+		txNoLocal.pushRunStarted();
+		txNoLocal.pushUserMessageChunk({ type: "text", text: "hello " });
+		txNoLocal.pushUserMessageChunk({ type: "text", text: "world" });
+		txNoLocal.pushAgentMessageChunk({ type: "text", text: "answer" });
+		txNoLocal.pushRunEnded("end_turn");
+		const assembledUsers = txNoLocal.view(0).items.filter((i) => i.kind === "message" && i.role === "user");
+		expect(assembledUsers).toHaveLength(1);
+		expect(assembledUsers[0]!.kind === "message" && assembledUsers[0]!.parts[0]!.text).toBe("hello world");
+
+		// Oversized (>64 KiB) truncated prompt echoed across 3 chunks must deduplicate cleanly with zero trailing fragment.
+		const bigPrompt = "u".repeat(70 * 1024);
+		const txBig = new AcpLiveTranscriptV0();
+		txBig.pushUserPrompt(bigPrompt);
+		txBig.pushRunStarted();
+		txBig.pushUserMessageChunk({ type: "text", text: bigPrompt.slice(0, 30 * 1024) });
+		txBig.pushUserMessageChunk({ type: "text", text: bigPrompt.slice(30 * 1024, 66 * 1024) });
+		txBig.pushUserMessageChunk({ type: "text", text: bigPrompt.slice(66 * 1024) });
+		txBig.pushAgentMessageChunk({ type: "text", text: "ok" });
+		txBig.pushRunEnded("end_turn");
+		expect(txBig.view(0).items.filter((i) => i.kind === "message" && i.role === "user")).toHaveLength(1);
 	});
 
 	it("preserves tool identity across title-only updates and opaque toolCallIds so Studio folds into one completed row", () => {

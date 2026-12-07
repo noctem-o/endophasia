@@ -167,7 +167,9 @@ export class AcpLiveTranscriptV0 {
 	#turnCount = 0;
 	#turn: number | null = null;
 	#sawPermission = false;
-	#pendingLocalUserPrompt: string | null = null;
+	#pendingLocalUserPrompt: { text: string; truncated: boolean } | null = null;
+	#openUser: { text: string; kept: number; truncated: boolean } | null = null;
+	#suppressingTruncatedUserEcho = false;
 	#open: {
 		id: number;
 		afterSeq: number;
@@ -185,8 +187,9 @@ export class AcpLiveTranscriptV0 {
 	/** Record an operator-dispatched prompt immediately when sent, before the agent streams back. */
 	pushUserPrompt(message: string): void {
 		if (this.#cleared) return;
+		this.#flushOpenUser();
 		const shown = cut(message, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
-		this.#pendingLocalUserPrompt = shown.text;
+		this.#pendingLocalUserPrompt = { text: shown.text, truncated: shown.truncated };
 		this.#add({
 			kind: "message",
 			role: "user",
@@ -201,6 +204,7 @@ export class AcpLiveTranscriptV0 {
 	/** Mark the start of an active prompt turn. */
 	pushRunStarted(): void {
 		if (this.#cleared) return;
+		this.#flushOpenUser();
 		this.#turnCount += 1;
 		this.#turn = this.#turnCount;
 		this.#tools.beginTurn();
@@ -214,6 +218,7 @@ export class AcpLiveTranscriptV0 {
 	/** Finalize any open streamed assistant message/thought blocks, close unsettled open tools honestly, and mark the run ended. */
 	pushRunEnded(stopReason: string | null): void {
 		if (this.#cleared) return;
+		this.#flushOpenUser();
 		this.#flushOpen(stopReason);
 		// Close any still-open tracked tools honestly as `unknown` (`outcome unavailable`) before releasing turn state.
 		this.#emitToolEmissions(this.#tools.endTurn());
@@ -228,6 +233,7 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a streaming assistant text chunk (`agent_message_chunk`). */
 	pushAgentMessageChunk(content: unknown): void {
 		if (this.#cleared || !this.#runOpen) return;
+		this.#flushOpenUser();
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
 		this.#appendOpenBlock("text", chunk);
@@ -236,27 +242,63 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a streaming runtime-provided thought chunk (`agent_thought_chunk`). */
 	pushAgentThoughtChunk(content: unknown): void {
 		if (this.#cleared || !this.#runOpen) return;
+		this.#flushOpenUser();
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
 		this.#appendOpenBlock("reasoning", chunk);
 	}
 
-	/** Apply a `user_message_chunk` (attributed user text when the agent emits one). */
+	/**
+	 * Apply a `user_message_chunk` (attributed user text when the agent emits one).
+	 * Consecutive chunks are assembled into a single bounded user message (capped at `LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0`)
+	 * and deduplicated against the locally recorded prompt across chunk boundaries.
+	 */
 	pushUserMessageChunk(content: unknown): void {
 		if (this.#cleared) return;
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
-		const shown = cut(chunk, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
-		// Avoid duplicating a user prompt we already recorded locally for this turn (even after `run: started` was pushed).
-		if (this.#pendingLocalUserPrompt !== null && shown.text === this.#pendingLocalUserPrompt) {
+		if (this.#suppressingTruncatedUserEcho) return;
+		if (this.#openUser === null) {
+			this.#openUser = { text: "", kept: 0, truncated: false };
+		}
+		if (!this.#openUser.truncated) {
+			const size = bytes(chunk);
+			const shown = cut(chunk, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 - this.#openUser.kept);
+			this.#openUser.text += shown.text;
+			this.#openUser.kept += shown.truncated ? bytes(shown.text) : size;
+			this.#openUser.truncated = shown.truncated;
+		}
+		// Avoid duplicating a user prompt we already recorded locally for this turn (even across multiple chunks).
+		if (
+			this.#pendingLocalUserPrompt !== null &&
+			this.#openUser.text === this.#pendingLocalUserPrompt.text &&
+			this.#openUser.truncated === this.#pendingLocalUserPrompt.truncated
+		) {
+			if (this.#openUser.truncated) this.#suppressingTruncatedUserEcho = true;
+			this.#openUser = null;
+			this.#pendingLocalUserPrompt = null;
+		}
+	}
+
+	#flushOpenUser(): void {
+		this.#suppressingTruncatedUserEcho = false;
+		const openUser = this.#openUser;
+		this.#openUser = null;
+		if (openUser === null || openUser.text.length === 0) return;
+		if (
+			this.#pendingLocalUserPrompt !== null &&
+			openUser.text === this.#pendingLocalUserPrompt.text &&
+			openUser.truncated === this.#pendingLocalUserPrompt.truncated
+		) {
 			this.#pendingLocalUserPrompt = null;
 			return;
 		}
+		this.#pendingLocalUserPrompt = null;
 		this.#add({
 			kind: "message",
 			role: "user",
-			parts: [{ kind: "text", text: shown.text, truncated: shown.truncated }],
-			truncated: shown.truncated,
+			parts: [{ kind: "text", text: openUser.text, truncated: openUser.truncated }],
+			truncated: openUser.truncated,
 			partsDropped: 0,
 			stopReason: null,
 			from: null,
@@ -266,6 +308,7 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a validated `tool_call` or `tool_call_update` update via `AcpToolLifecycleReducerV0`. */
 	pushToolUpdate(variant: "tool_call" | "tool_call_update", update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
+		this.#flushOpenUser();
 		const emissions = this.#tools.reduce(variant, update, () => this.#seq + 1);
 		this.#emitToolEmissions(emissions);
 	}
@@ -329,6 +372,7 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a validated `plan` update as structured activity. */
 	pushPlanUpdate(update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
+		this.#flushOpenUser();
 		const entries = Array.isArray(update.entries) ? update.entries : [];
 		if (entries.length === 0) return;
 		const occurrence = this.#seq + 1;
@@ -530,6 +574,8 @@ export class AcpLiveTranscriptV0 {
 		this.#items = [];
 		this.#bytes = 0;
 		this.#open = null;
+		this.#openUser = null;
+		this.#suppressingTruncatedUserEcho = false;
 		this.#tools.clear();
 		this.#pendingLocalUserPrompt = null;
 		this.#cleared = true;

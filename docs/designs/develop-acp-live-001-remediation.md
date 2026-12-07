@@ -48,7 +48,7 @@ All commands below were executed on this branch immediately prior to commit/push
 | `npm run lint` | `0` | Passed (`biome check .`, 0 errors) |
 | `npm run test:inventory` | `0` | Passed (`370` test files accounted across `fast` 148, `browser` 32, `process` 190) |
 | `npm run build && npm run build:studio-ui` | `0` | Passed (bundled CLI + 12 Studio UI dist files) |
-| `npx vitest --run tests/acp-adapter.test.ts tests/acp-boundary.test.ts tests/acp-schema.test.ts tests/acp-semantics.test.ts tests/acp-loss-accounting.test.ts tests/develop-adapter-contract.test.ts tests/develop-acp-live.test.ts tests/develop-acp-remediation.test.ts tests/endo-multi-attachment-acp-process.test.ts tests/endo-multi-attachment-process.test.ts tests/endo-workbench-tools.test.ts tests/endo-studio-workbench-model.test.ts tests/endo-studio-reasoning-model.test.ts tests/codex-workbench-broker.test.ts tests/endo-studio-source.test.ts` | `0` | **15/15 test files passed, 307/307 tests passed** |
+| `npx vitest --run tests/acp-adapter.test.ts tests/acp-boundary.test.ts tests/acp-schema.test.ts tests/acp-semantics.test.ts tests/acp-loss-accounting.test.ts tests/develop-adapter-contract.test.ts tests/develop-acp-live.test.ts tests/develop-acp-remediation.test.ts tests/endo-multi-attachment-acp-process.test.ts tests/endo-multi-attachment-process.test.ts tests/endo-workbench-tools.test.ts tests/endo-studio-workbench-model.test.ts tests/endo-studio-reasoning-model.test.ts tests/codex-workbench-broker.test.ts tests/endo-studio-source.test.ts` | `0` | **15/15 test files passed, 308/308 tests passed** (`develop-acp-remediation.test.ts` 12/12 including 400-plan evicted-origin folding) |
 | `ENDO_REQUIRE_BROWSER=1 npx vitest --run tests/develop-acp-studio-browser.test.ts tests/develop-multi-attachment-studio-browser.test.ts` | `0` | **2/2 test files passed, 9/9 real Chromium tests passed** (3 ACP including D04 open truncation + 6 multi-attachment) |
 | `ENDO_REQUIRE_BROWSER=1 npm run test:package` | `0` | **Passed (`118` `ok` checks**, including `--no-strip-types` ACP handshake/prompt/teardown and real Chromium Studio checks) |
 
@@ -64,10 +64,10 @@ All commands below were executed on this branch immediately prior to commit/push
 4efab3d2980d7f08fc57c3554bbe5b6a2b30fee05173246bda424024c27d3f2c  adapters/acp/develop-adapter.ts
 655189c36028a42bee6a04f405fabb47a3c38edef5ee414e29c4df7177b4825a  cli/acp.ts
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
-66e8a7e317e205a65c1e5f90cabf154b470442225ef559348007cbfbcd64ae48  studio-ui/src/model/workbench.ts
+cd8959b1fa57296f553217bb76babc29cdee812f57a0e498bad526e63c22788a  studio-ui/src/model/workbench.ts
 bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
 b57b3ba6a4182f265eca464a6866d164a68aa8ddbdca1ec8c505669775e77022  studio-ui/src/develop/Live.tsx
-00ae3d07980fd681ab28951e345475569fddb15e2bb5c59f01cc24bd53389b9f  tests/develop-acp-remediation.test.ts
+2a79348a25d3df31c59b068342260b5075cda647809a41279cb348d3be867eca  tests/develop-acp-remediation.test.ts
 ```
 
 ---

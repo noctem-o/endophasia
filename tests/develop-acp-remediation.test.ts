@@ -574,6 +574,44 @@ describe("D03 — Idempotent lifecycle, contradictions, capacity bounds, and gen
 		expect(turn2Tool.callId).toBe("acp-t2-1");
 	});
 
+	it("folds ACP tool updates into one completed row even when the original first occurrence was evicted from the 400-item ring buffer", () => {
+		const tx = new AcpLiveTranscriptV0();
+		tx.pushRunStarted();
+		tx.pushToolUpdate("tool_call", {
+			toolCallId: "evicted_origin_call",
+			name: "shell_exec",
+			kind: "execute",
+			title: "long build",
+			status: "pending",
+		});
+		// Push 400 plan reports so the initial pending tool item leaves the broker's 400-item ring buffer.
+		for (let i = 0; i < 400; i += 1) {
+			tx.pushPlanUpdate({ entries: [{ content: `step-${i}`, priority: "medium", status: "in_progress" }] });
+		}
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "evicted_origin_call",
+			status: "in_progress",
+			title: "long build (50%)",
+		});
+		tx.pushToolUpdate("tool_call_update", {
+			toolCallId: "evicted_origin_call",
+			status: "completed",
+			title: "long build (done)",
+		});
+		tx.pushRunEnded("end_turn");
+
+		expect(tx.view(0).evicted).toBeGreaterThan(0);
+		const reduced = readAndReduceAll(tx);
+		const tools = reduced.items.filter((i) => i.kind === "tool");
+		expect(tools).toHaveLength(1);
+		expect(tools[0]).toMatchObject({
+			name: "shell_exec",
+			category: "command",
+			status: "completed",
+			fields: [{ label: "Command", state: "reported", text: "long build (done)" }],
+		});
+	});
+
 	it("preserves all lifecycle, identity, bound, and incremental/full agreement invariants across 20 seeded generated sequences", () => {
 		// Mulberry32 deterministic PRNG so any failure is 100% reproducible by seed.
 		const mulberry32 = (seed: number) => {

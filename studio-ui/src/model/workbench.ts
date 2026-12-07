@@ -405,21 +405,18 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				const at =
 					item.kind !== "message" && item.kind !== "run" && item.occurrence < item.seq
 						? items.findIndex((x) => {
-								if (
-									x.kind !== item.kind ||
-									x.seq !== item.occurrence ||
-									x.source !== item.source ||
-									x.turn !== item.turn
-								)
-									return false;
+								if (x.kind !== item.kind || x.source !== item.source || x.turn !== item.turn) return false;
 								if (isAcpToolUpdate && x.kind === "tool") {
-									if (x.callId !== item.callId) return false;
+									// Correlate by stable disjoint `(occurrence, callId, turn)` even if the original first seq
+									// was evicted from the broker's 400-item ring buffer before Studio read this turn.
+									if (x.occurrence !== item.occurrence || x.callId !== item.callId) return false;
 									if (x.status === "requested") return true;
 									if (x.status === "running") return item.status !== "requested";
 									// Settled: allow same-status metadata update or degradation to `unknown`; never reopen or flip completed <-> failed.
 									return x.status === item.status || item.status === "unknown";
 								}
 								return (
+									x.seq === item.occurrence &&
 									x.category === item.category &&
 									(x.kind === "tool" && item.kind === "tool"
 										? x.name === item.name && x.callId === item.callId

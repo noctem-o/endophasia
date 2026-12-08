@@ -94,7 +94,7 @@ async function openDevelop(base: string, page?: Page) {
 	if (page === undefined) {
 		page = await browser.open();
 		tabs.push(page);
-		await page.reducedMotion();
+		if (process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM !== "1") await page.reducedMotion();
 	}
 	await page.goto(`${base}/`);
 	await page.settled();
@@ -286,6 +286,41 @@ async function captureMatrix(
 				mkdirSync(output, { recursive: true });
 				writeFileSync(join(output, image.file), png);
 			}
+		}
+		if (
+			output &&
+			process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM === "1" &&
+			width === 1440 &&
+			height === 900 &&
+			dpr === 1
+		) {
+			await page.eval(`document.documentElement.dataset.weather = "seed=42,manual"`);
+			await page.click("[data-testid=appearance-field]");
+			await page.waitFor(`document.querySelector('#develop-workspace')?.dataset.appearance === 'field'`);
+			await page.eval(
+				`(() => { const e = document.querySelector('[data-testid=atmosphere]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, 'storm'); e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+			);
+			await page.waitFor(
+				`document.querySelector('#develop-workspace')?.dataset.atmosphere === 'storm' && document.querySelector('.weather-rain') !== null && document.querySelector('.weather-rain')?.dataset.state !== 'loading'`,
+			);
+			// Step the seeded storm clock to an atmospheric frame with falling rain and a visible lightning flash.
+			await page.eval(`(async () => {
+				const c = document.querySelector('.weather-rain');
+				let best = 0;
+				for (let i = 0; i < 60; i++) c.dispatchEvent(new CustomEvent('weather-step', { detail: 1 / 30 }));
+				for (let i = 0; i < 30 * 400; i++) {
+					c.dispatchEvent(new CustomEvent('weather-step', { detail: 1 / 30 }));
+					const now = Number(c.dataset.level);
+					if (now >= 0.45 && Number(c.dataset.alight) > 0 && now >= best) { best = now; continue; }
+					if (best >= 0.45) break;
+				}
+				await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			})()`);
+			mkdirSync(output, { recursive: true });
+			const fieldPng = await page.screenshot();
+			writeFileSync(join(output, `${scene}-field-storm-1440x900.png`), fieldPng);
+			await page.click("[data-testid=appearance-instrument]");
+			await page.waitFor(`document.querySelector('#develop-workspace')?.dataset.appearance === 'instrument'`);
 		}
 		rows.push({ scene, ...measures, image });
 	}

@@ -523,7 +523,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					this.transcript.pushAgentThoughtChunk(u.content);
 					break;
 				case "user_message_chunk":
-					this.transcript.pushUserMessageChunk(u.content);
+					this.transcript.pushUserMessageChunk(u.content, u.messageId);
 					break;
 				case "tool_call":
 				case "tool_call_update":

@@ -20,6 +20,7 @@
 // - `plan` updates render as `PrivateActivity` (`kind: "activity"`, `name: "plan"`).
 // - All untrusted runtime strings are bounded and sanitized before display.
 
+import { createHash } from "node:crypto";
 import type { EndoDevelopAdapterDescriptorV0 } from "../../protocol/develop-adapter.ts";
 import {
 	LIVE_TRANSCRIPT_MAX_BYTES_V0,
@@ -69,6 +70,20 @@ export type AcpTranscriptPartV1 =
 			bytes: number;
 	  };
 
+export const ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0 = 1024;
+export const ACP_USER_MESSAGE_MAX_OPEN_V0 = 1;
+
+export interface AcpUserMessageLimitsV0 {
+	readonly maxSingleIdBytes?: number;
+}
+
+export interface AcpUserMessageStatsV0 {
+	readonly openCount: number;
+	readonly retainedMessageIdBytes: number;
+	readonly degraded: boolean;
+	readonly degradedReason: string | null;
+}
+
 export type AcpTranscriptItemV0 =
 	| {
 			seq: number;
@@ -81,7 +96,7 @@ export type AcpTranscriptItemV0 =
 			from: number | null;
 	  }
 	| PrivateActivity
-	| { seq: number; kind: "run"; state: "started" | "ended" };
+	| { seq: number; kind: "run"; state: "started" | "ended"; stopReason?: string | null };
 
 export interface AcpTranscriptOpenV1 {
 	id: number;
@@ -119,8 +134,101 @@ const itemBytes = (item: AcpTranscriptItemV0): number =>
 	item.kind === "message"
 		? item.parts.reduce((sum, part) => sum + partBytes(part), 0)
 		: item.kind === "run"
-			? 0
+			? item.stopReason
+				? bytes(item.stopReason)
+				: 0
 			: bytes(JSON.stringify(item));
+
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+
+/**
+ * Bounded streaming text accumulator for ACP user messages (`R04`):
+ * - Retains at most `maxDisplayBytes` of valid UTF-8 display text (recombining surrogate pairs split across JS chunks
+ *   so 4-byte Unicode characters are never corrupted into U+FFFD or sliced mid-codepoint).
+ * - Hashes the complete exact UTF-16LE code-unit stream with SHA-256 + total code-unit length (continuing after the
+ *   display limit is reached), which is injective (zero normalization of distinct JS strings) and partition-invariant
+ *   across arbitrary chunk boundaries including split surrogate pairs.
+ */
+class StreamingUserTextAccumulator {
+	readonly #hash = createHash("sha256");
+	readonly #maxDisplayBytes: number;
+	#displayText = "";
+	#displayBytes = 0;
+	#truncated = false;
+	#totalCodeUnits = 0;
+	#pendingHighSurrogate = "";
+
+	constructor(maxDisplayBytes = LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0) {
+		this.#maxDisplayBytes = maxDisplayBytes;
+	}
+
+	append(chunk: string): void {
+		if (chunk.length === 0) return;
+		this.#totalCodeUnits += chunk.length;
+		this.#hash.update(Buffer.from(chunk, "utf16le"));
+
+		if (this.#truncated) return;
+		let work = this.#pendingHighSurrogate.length > 0 ? this.#pendingHighSurrogate + chunk : chunk;
+		this.#pendingHighSurrogate = "";
+		if (isHighSurrogate(work.charCodeAt(work.length - 1))) {
+			this.#pendingHighSurrogate = work.slice(-1);
+			work = work.slice(0, -1);
+		}
+		if (work.length > 0) this.#appendDisplay(work);
+	}
+
+	finish(): { text: string; truncated: boolean; sha256: string; totalCodeUnits: number } {
+		if (!this.#truncated && this.#pendingHighSurrogate.length > 0) {
+			const lone = this.#pendingHighSurrogate;
+			this.#pendingHighSurrogate = "";
+			this.#appendDisplay(lone);
+		} else {
+			this.#pendingHighSurrogate = "";
+		}
+		return {
+			text: this.#displayText,
+			truncated: this.#truncated,
+			sha256: this.#hash.digest("hex"),
+			totalCodeUnits: this.#totalCodeUnits,
+		};
+	}
+
+	#appendDisplay(text: string): void {
+		const remaining = this.#maxDisplayBytes - this.#displayBytes;
+		if (remaining <= 0) {
+			this.#truncated = true;
+			return;
+		}
+		const encoded = Buffer.from(text, "utf8");
+		if (encoded.length <= remaining) {
+			this.#displayText += text;
+			this.#displayBytes += encoded.length;
+			return;
+		}
+		let end = remaining;
+		while (end > 0 && (encoded[end]! & 0xc0) === 0x80) end -= 1;
+		this.#displayText += encoded.subarray(0, end).toString("utf8");
+		this.#displayBytes += end;
+		this.#truncated = true;
+	}
+}
+
+function fingerprintFullUserText(text: string): {
+	text: string;
+	truncated: boolean;
+	sha256: string;
+	totalCodeUnits: number;
+} {
+	const acc = new StreamingUserTextAccumulator(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
+	acc.append(text);
+	return acc.finish();
+}
+
+function isNonTextContentBlock(content: unknown): boolean {
+	if (content === null || typeof content !== "object") return false;
+	const rec = content as Record<string, unknown>;
+	return !(rec.type === "text" && typeof rec.text === "string");
+}
 
 const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 
@@ -152,11 +260,21 @@ interface OpenBlock {
 	truncated: boolean;
 }
 
+interface OpenUserMessage {
+	/** Exact native `messageId` (never normalized/sanitized), or `null` for unidentified consecutive chunks. */
+	readonly messageId: string | null;
+	readonly messageIdBytes: number;
+	readonly acc: StreamingUserTextAccumulator;
+	hasNonTextBlock: boolean;
+	hasContent: boolean;
+}
+
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never;
 
 export class AcpLiveTranscriptV0 {
 	readonly #describe: (() => EndoDevelopAdapterDescriptorV0) | undefined;
 	readonly #tools: AcpToolLifecycleReducerV0;
+	readonly #maxSingleUserMessageIdBytes: number;
 	#items: AcpTranscriptItemV0[] = [];
 	#bytes = 0;
 	#seq = 0;
@@ -167,9 +285,16 @@ export class AcpLiveTranscriptV0 {
 	#turnCount = 0;
 	#turn: number | null = null;
 	#sawPermission = false;
-	#pendingLocalUserPrompt: { text: string; truncated: boolean } | null = null;
-	#openUser: { text: string; kept: number; truncated: boolean } | null = null;
-	#suppressingTruncatedUserEcho = false;
+	/**
+	 * Complete-content fingerprint (`sha256` over UTF-16LE + exact code-unit length) of the locally committed prompt
+	 * eligible for at-most-one post-completion echo deduplication. Never retains full prompt text beyond the 32 KiB
+	 * display message already committed in `#items`.
+	 */
+	#pendingLocalUserPrompt: { readonly sha256: string; readonly totalCodeUnits: number } | null = null;
+	#openUser: OpenUserMessage | null = null;
+	#userMessageDegraded = false;
+	#userMessageDegradedReason: string | null = null;
+	#userMessageDegradedNotified = false;
 	#open: {
 		id: number;
 		afterSeq: number;
@@ -179,22 +304,28 @@ export class AcpLiveTranscriptV0 {
 	} | null = null;
 	#openIds = 0;
 
-	constructor(describe?: () => EndoDevelopAdapterDescriptorV0, toolLimits?: AcpToolReducerLimitsV0) {
+	constructor(
+		describe?: () => EndoDevelopAdapterDescriptorV0,
+		toolLimits?: AcpToolReducerLimitsV0,
+		userMessageLimits?: AcpUserMessageLimitsV0,
+	) {
 		this.#describe = describe;
 		this.#tools = new AcpToolLifecycleReducerV0(toolLimits);
+		this.#maxSingleUserMessageIdBytes =
+			userMessageLimits?.maxSingleIdBytes ?? ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0;
 	}
 
 	/** Record an operator-dispatched prompt immediately when sent, before the agent streams back. */
 	pushUserPrompt(message: string): void {
 		if (this.#cleared) return;
-		this.#flushOpenUser();
-		const shown = cut(message, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
-		this.#pendingLocalUserPrompt = { text: shown.text, truncated: shown.truncated };
+		this.#finalizeOpenUser();
+		const fp = fingerprintFullUserText(message);
+		this.#pendingLocalUserPrompt = { sha256: fp.sha256, totalCodeUnits: fp.totalCodeUnits };
 		this.#add({
 			kind: "message",
 			role: "user",
-			parts: [{ kind: "text", text: shown.text, truncated: shown.truncated }],
-			truncated: shown.truncated,
+			parts: [{ kind: "text", text: fp.text, truncated: fp.truncated }],
+			truncated: fp.truncated,
 			partsDropped: 0,
 			stopReason: null,
 			from: null,
@@ -204,10 +335,13 @@ export class AcpLiveTranscriptV0 {
 	/** Mark the start of an active prompt turn. */
 	pushRunStarted(): void {
 		if (this.#cleared) return;
-		this.#flushOpenUser();
+		this.#finalizeOpenUser();
 		this.#turnCount += 1;
 		this.#turn = this.#turnCount;
 		this.#tools.beginTurn();
+		this.#userMessageDegraded = false;
+		this.#userMessageDegradedReason = null;
+		this.#userMessageDegradedNotified = false;
 		this.#open = null;
 		if (!this.#runOpen) {
 			this.#runOpen = true;
@@ -215,25 +349,32 @@ export class AcpLiveTranscriptV0 {
 		}
 	}
 
-	/** Finalize any open streamed assistant message/thought blocks, close unsettled open tools honestly, and mark the run ended. */
+	/** Finalize any open user/assistant messages, close unsettled open tools honestly, and mark the run ended. */
 	pushRunEnded(stopReason: string | null): void {
 		if (this.#cleared) return;
-		this.#flushOpenUser();
-		this.#flushOpen(stopReason);
+		const cleanStop = stopReason === null ? null : sanitizeShort(stopReason, 32) || null;
+		this.#finalizeOpenUser();
+		this.#flushOpen(cleanStop);
 		// Close any still-open tracked tools honestly as `unknown` (`outcome unavailable`) before releasing turn state.
 		this.#emitToolEmissions(this.#tools.endTurn());
 		this.#turn = null;
 		this.#pendingLocalUserPrompt = null;
 		if (this.#runOpen) {
 			this.#runOpen = false;
-			this.#add({ kind: "run", state: "ended" });
+			this.#add({
+				kind: "run",
+				state: "ended",
+				...(cleanStop === null ? {} : { stopReason: cleanStop }),
+			});
 		}
 	}
 
 	/** Apply a streaming assistant text chunk (`agent_message_chunk`). */
 	pushAgentMessageChunk(content: unknown): void {
 		if (this.#cleared || !this.#runOpen) return;
-		this.#flushOpenUser();
+		// Intervening non-user activity closes an UNIDENTIFIED user chunk group, but preserves an explicitly identified
+		// `messageId` group per pinned ACP v1 `ContentChunk` semantics.
+		this.#finalizeUnidentifiedOpenUser();
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
 		this.#appendOpenBlock("text", chunk);
@@ -242,63 +383,137 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a streaming runtime-provided thought chunk (`agent_thought_chunk`). */
 	pushAgentThoughtChunk(content: unknown): void {
 		if (this.#cleared || !this.#runOpen) return;
-		this.#flushOpenUser();
+		this.#finalizeUnidentifiedOpenUser();
 		const chunk = extractChunkText(content);
 		if (chunk.length === 0) return;
 		this.#appendOpenBlock("reasoning", chunk);
 	}
 
 	/**
-	 * Apply a `user_message_chunk` (attributed user text when the agent emits one).
-	 * Consecutive chunks are assembled into a single bounded user message (capped at `LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0`)
-	 * and deduplicated against the locally recorded prompt across chunk boundaries.
+	 * Apply a `user_message_chunk` (`ContentChunk` with optional native `messageId`).
+	 * - Preserves exact native `messageId` internally within `maxSingleIdBytes` (default 1 KiB); never normalizes or aliases IDs.
+	 * - Groups chunks sharing an explicit `messageId` across intervening non-user activity; a change of `messageId`
+	 *   (or transition between identified and unidentified chunks) finalizes the prior message and opens a new group.
+	 * - Never deduplicates prematurely on a matching prefix; eligible local-prompt echo deduplication runs ONLY upon
+	 *   message completion using exact full-content SHA-256 + code-unit length (content-equality heuristic, never
+	 *   misrepresented as protocol identity).
+	 * - Oversized `messageId`s degrade grouping honestly: never retained, never merged, never silently suppressed.
 	 */
-	pushUserMessageChunk(content: unknown): void {
+	pushUserMessageChunk(content: unknown, rawMessageId?: unknown): void {
 		if (this.#cleared) return;
 		const chunk = extractChunkText(content);
+		const isNonText = isNonTextContentBlock(content);
+		const explicitId = typeof rawMessageId === "string" && rawMessageId.length > 0 ? rawMessageId : null;
+
+		if (explicitId !== null) {
+			const idBytes = bytes(explicitId);
+			if (idBytes > this.#maxSingleUserMessageIdBytes) {
+				// Identity cannot safely be retained within budget: close any open group, signal degradation once per turn,
+				// and emit this chunk standalone without merging or echo suppression.
+				this.#finalizeOpenUser();
+				this.#markUserMessageDegraded("user-message-id-too-large");
+				if (chunk.length === 0) return;
+				const fp = fingerprintFullUserText(chunk);
+				this.#add({
+					kind: "message",
+					role: "user",
+					parts: [{ kind: "text", text: fp.text, truncated: fp.truncated }],
+					truncated: fp.truncated,
+					partsDropped: 0,
+					stopReason: null,
+					from: null,
+				});
+				return;
+			}
+			if (this.#openUser !== null && this.#openUser.messageId !== explicitId) {
+				this.#finalizeOpenUser();
+			}
+			if (chunk.length === 0) return;
+			if (this.#openUser === null) {
+				this.#openUser = {
+					messageId: explicitId,
+					messageIdBytes: idBytes,
+					acc: new StreamingUserTextAccumulator(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0),
+					hasNonTextBlock: false,
+					hasContent: false,
+				};
+			}
+			this.#openUser.acc.append(chunk);
+			if (isNonText) this.#openUser.hasNonTextBlock = true;
+			this.#openUser.hasContent = true;
+			return;
+		}
+
+		// Omitted/null `messageId`: never silently append to an explicitly identified open message.
+		if (this.#openUser !== null && this.#openUser.messageId !== null) {
+			this.#finalizeOpenUser();
+		}
 		if (chunk.length === 0) return;
-		if (this.#suppressingTruncatedUserEcho) return;
 		if (this.#openUser === null) {
-			this.#openUser = { text: "", kept: 0, truncated: false };
+			this.#openUser = {
+				messageId: null,
+				messageIdBytes: 0,
+				acc: new StreamingUserTextAccumulator(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0),
+				hasNonTextBlock: false,
+				hasContent: false,
+			};
 		}
-		if (!this.#openUser.truncated) {
-			const size = bytes(chunk);
-			const shown = cut(chunk, LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 - this.#openUser.kept);
-			this.#openUser.text += shown.text;
-			this.#openUser.kept += shown.truncated ? bytes(shown.text) : size;
-			this.#openUser.truncated = shown.truncated;
-		}
-		// Avoid duplicating a user prompt we already recorded locally for this turn (even across multiple chunks).
-		if (
-			this.#pendingLocalUserPrompt !== null &&
-			this.#openUser.text === this.#pendingLocalUserPrompt.text &&
-			this.#openUser.truncated === this.#pendingLocalUserPrompt.truncated
-		) {
-			if (this.#openUser.truncated) this.#suppressingTruncatedUserEcho = true;
-			this.#openUser = null;
-			this.#pendingLocalUserPrompt = null;
+		this.#openUser.acc.append(chunk);
+		if (isNonText) this.#openUser.hasNonTextBlock = true;
+		this.#openUser.hasContent = true;
+	}
+
+	#markUserMessageDegraded(reason: string): void {
+		this.#userMessageDegraded = true;
+		this.#userMessageDegradedReason = reason;
+		if (!this.#userMessageDegradedNotified) {
+			this.#userMessageDegradedNotified = true;
+			const occurrence = this.#seq + 1;
+			this.#add({
+				kind: "activity",
+				source: "acp-live",
+				turn: this.#turn,
+				category: "other",
+				occurrence,
+				name: "user_message_identity_degraded",
+				nativeRef: null,
+				status: "reported",
+				fields: [],
+			});
 		}
 	}
 
-	#flushOpenUser(): void {
-		this.#suppressingTruncatedUserEcho = false;
+	#finalizeUnidentifiedOpenUser(): void {
+		if (this.#openUser !== null && this.#openUser.messageId === null) {
+			this.#finalizeOpenUser();
+		}
+	}
+
+	#finalizeOpenUser(): void {
 		const openUser = this.#openUser;
 		this.#openUser = null;
-		if (openUser === null || openUser.text.length === 0) return;
+		if (openUser === null || !openUser.hasContent) return;
+		const finished = openUser.acc.finish();
+		if (finished.text.length === 0 && !finished.truncated) return;
+		// Deduplicate at most one eligible exact echo of the locally committed prompt ONLY after the complete native
+		// user message boundary is established, using complete-content SHA-256 + code-unit length (never display prefix).
 		if (
 			this.#pendingLocalUserPrompt !== null &&
-			openUser.text === this.#pendingLocalUserPrompt.text &&
-			openUser.truncated === this.#pendingLocalUserPrompt.truncated
+			!openUser.hasNonTextBlock &&
+			finished.sha256 === this.#pendingLocalUserPrompt.sha256 &&
+			finished.totalCodeUnits === this.#pendingLocalUserPrompt.totalCodeUnits
 		) {
 			this.#pendingLocalUserPrompt = null;
 			return;
 		}
+		// Any completed non-matching native user message consumes the local echo window so later distinct native
+		// messages carrying identical text are never suppressed.
 		this.#pendingLocalUserPrompt = null;
 		this.#add({
 			kind: "message",
 			role: "user",
-			parts: [{ kind: "text", text: openUser.text, truncated: openUser.truncated }],
-			truncated: openUser.truncated,
+			parts: [{ kind: "text", text: finished.text, truncated: finished.truncated }],
+			truncated: finished.truncated,
 			partsDropped: 0,
 			stopReason: null,
 			from: null,
@@ -308,7 +523,7 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a validated `tool_call` or `tool_call_update` update via `AcpToolLifecycleReducerV0`. */
 	pushToolUpdate(variant: "tool_call" | "tool_call_update", update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
-		this.#flushOpenUser();
+		this.#finalizeUnidentifiedOpenUser();
 		const emissions = this.#tools.reduce(variant, update, () => this.#seq + 1);
 		this.#emitToolEmissions(emissions);
 	}
@@ -372,7 +587,7 @@ export class AcpLiveTranscriptV0 {
 	/** Apply a validated `plan` update as structured activity. */
 	pushPlanUpdate(update: Readonly<Record<string, unknown>>): void {
 		if (this.#cleared || !this.#runOpen) return;
-		this.#flushOpenUser();
+		this.#finalizeUnidentifiedOpenUser();
 		const entries = Array.isArray(update.entries) ? update.entries : [];
 		if (entries.length === 0) return;
 		const occurrence = this.#seq + 1;
@@ -402,6 +617,16 @@ export class AcpLiveTranscriptV0 {
 	/** Full bounded tool-tracking stats (exposed for invariant and capacity tests). */
 	toolTrackingStats(): AcpToolTrackingStatsV0 {
 		return this.#tools.stats();
+	}
+
+	/** Current bounded native user-message assembly and identity-retention stats. */
+	userMessageStats(): AcpUserMessageStatsV0 {
+		return {
+			openCount: this.#openUser === null ? 0 : 1,
+			retainedMessageIdBytes: this.#openUser?.messageIdBytes ?? 0,
+			degraded: this.#userMessageDegraded,
+			degradedReason: this.#userMessageDegradedReason,
+		};
 	}
 
 	#appendOpenBlock(kind: "text" | "reasoning", chunk: string): void {
@@ -575,7 +800,9 @@ export class AcpLiveTranscriptV0 {
 		this.#bytes = 0;
 		this.#open = null;
 		this.#openUser = null;
-		this.#suppressingTruncatedUserEcho = false;
+		this.#userMessageDegraded = false;
+		this.#userMessageDegradedReason = null;
+		this.#userMessageDegradedNotified = false;
 		this.#tools.clear();
 		this.#pendingLocalUserPrompt = null;
 		this.#cleared = true;

@@ -20,7 +20,7 @@ checked. There are two kinds, and they are never mixed:
 
 ## Rendered surfaces added in December 2026
 
-Captured at `3e91cfceb2` with headless Chromium on Linux (`1440×900`, DPR 1, **Field** appearance with seeded **Storm** atmosphere `seed=42,manual`), then copied here unedited (no cropping, retouching or compositing):
+Captured at `3e91cfceb2` with headless Chromium on Linux (`1440×900`, DPR 1, **Field** appearance with seeded **Storm** atmosphere `seed:42,clock:manual`), then copied here unedited (no cropping, retouching or compositing):
 
 | File | Fixture and command |
 | :--- | :--- |

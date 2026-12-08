@@ -2409,6 +2409,108 @@ describe("R04 — Native user-message identity, bounded assembly, and echo dedup
 		).toHaveLength(1);
 	});
 
+	it("retires pending echo eligibility unconditionally in the oversized-ID degradation path (ACP-LIVE-REMEDIATION-004)", () => {
+		const bigId = `${"z".repeat(ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0)}1`;
+
+		// 1. Oversized-ID nonmatching message followed by a distinct bounded-ID message matching the local prompt:
+		//    all three user rows must survive (both incremental and fresh wire+Studio readers).
+		const txNonMatch = new AcpLiveTranscriptV0();
+		let incNonMatch = makePairedAcpState();
+		txNonMatch.pushUserPrompt("prompt-text");
+		txNonMatch.pushRunStarted();
+		incNonMatch = stepIncrementalRead(txNonMatch, incNonMatch);
+		txNonMatch.pushUserMessageChunk({ type: "text", text: "other-native" }, bigId);
+		incNonMatch = stepIncrementalRead(txNonMatch, incNonMatch);
+		txNonMatch.pushUserMessageChunk({ type: "text", text: "prompt-text" }, "nat-bounded-1");
+		txNonMatch.pushRunEnded("end_turn");
+		incNonMatch = stepIncrementalRead(txNonMatch, incNonMatch);
+		const expectedNonMatch = [
+			{ text: "prompt-text", truncated: false },
+			{ text: "other-native", truncated: false },
+			{ text: "prompt-text", truncated: false },
+		];
+		for (const st of [incNonMatch, readAndReduceAll(txNonMatch)]) {
+			expect(userTexts(st)).toEqual(expectedNonMatch);
+			expect(
+				st.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+			).toHaveLength(1);
+			expect(JSON.stringify(st.items)).not.toContain(bigId);
+		}
+		expect(txNonMatch.userMessageStats()).toEqual({
+			openCount: 0,
+			retainedMessageIdBytes: 0,
+			degraded: true,
+			degradedReason: "user-message-id-too-large",
+		});
+
+		// 2. Oversized-ID matching message followed by a distinct bounded-ID matching message:
+		//    all three user rows must survive.
+		const txMatchThenMatch = new AcpLiveTranscriptV0();
+		txMatchThenMatch.pushUserPrompt("prompt-text");
+		txMatchThenMatch.pushRunStarted();
+		txMatchThenMatch.pushUserMessageChunk({ type: "text", text: "prompt-text" }, bigId);
+		txMatchThenMatch.pushUserMessageChunk({ type: "text", text: "prompt-text" }, "nat-bounded-2");
+		txMatchThenMatch.pushRunEnded("end_turn");
+		const stMatchThenMatch = readAndReduceAll(txMatchThenMatch);
+		expect(userTexts(stMatchThenMatch)).toEqual([
+			{ text: "prompt-text", truncated: false },
+			{ text: "prompt-text", truncated: false },
+			{ text: "prompt-text", truncated: false },
+		]);
+		expect(
+			stMatchThenMatch.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+		).toHaveLength(1);
+
+		// 3. Empty oversized-ID chunk followed by a matching bounded-ID message:
+		//    echo eligibility is retired before the early empty-chunk return (no empty user row fabricated).
+		const txEmptyBig = new AcpLiveTranscriptV0();
+		let incEmptyBig = makePairedAcpState();
+		txEmptyBig.pushUserPrompt("prompt-text");
+		txEmptyBig.pushRunStarted();
+		txEmptyBig.pushUserMessageChunk({ type: "text", text: "" }, bigId);
+		incEmptyBig = stepIncrementalRead(txEmptyBig, incEmptyBig);
+		txEmptyBig.pushUserMessageChunk({ type: "text", text: "prompt-text" }, "nat-bounded-3");
+		txEmptyBig.pushRunEnded("end_turn");
+		incEmptyBig = stepIncrementalRead(txEmptyBig, incEmptyBig);
+		const expectedEmptyBig = [
+			{ text: "prompt-text", truncated: false },
+			{ text: "prompt-text", truncated: false },
+		];
+		for (const st of [incEmptyBig, readAndReduceAll(txEmptyBig)]) {
+			expect(userTexts(st)).toEqual(expectedEmptyBig);
+			expect(
+				st.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+			).toHaveLength(1);
+		}
+
+		// 4. Ordinary bounded-ID nonmatching message followed by a matching message:
+		//    existing correct behaviour remains intact (all three rows survive, no degradation).
+		const txOrdNonMatch = new AcpLiveTranscriptV0();
+		txOrdNonMatch.pushUserPrompt("prompt-text");
+		txOrdNonMatch.pushRunStarted();
+		txOrdNonMatch.pushUserMessageChunk({ type: "text", text: "other-native" }, "nat-ord-1");
+		txOrdNonMatch.pushUserMessageChunk({ type: "text", text: "prompt-text" }, "nat-ord-2");
+		txOrdNonMatch.pushRunEnded("end_turn");
+		const stOrdNonMatch = readAndReduceAll(txOrdNonMatch);
+		expect(userTexts(stOrdNonMatch)).toEqual([
+			{ text: "prompt-text", truncated: false },
+			{ text: "other-native", truncated: false },
+			{ text: "prompt-text", truncated: false },
+		]);
+		expect(
+			stOrdNonMatch.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+		).toHaveLength(0);
+
+		// 5. Ordinary eligible exact echo: existing deduplication remains functional.
+		const txOrdEcho = new AcpLiveTranscriptV0();
+		txOrdEcho.pushUserPrompt("prompt-text");
+		txOrdEcho.pushRunStarted();
+		txOrdEcho.pushUserMessageChunk({ type: "text", text: "prompt-" }, "nat-echo-1");
+		txOrdEcho.pushUserMessageChunk({ type: "text", text: "text" }, "nat-echo-1");
+		txOrdEcho.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txOrdEcho))).toEqual([{ text: "prompt-text", truncated: false }]);
+	});
+
 	it("applies conservative fallback for missing messageId and transitions cleanly between identified and unidentified chunks", () => {
 		// 1. Native-only consecutive unidentified chunks -> 1 assembled message.
 		const txAnon = new AcpLiveTranscriptV0();
@@ -2597,6 +2699,10 @@ describe("R04 — Native user-message identity, bounded assembly, and echo dedup
 		await sendTurn("successor turn");
 		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
 
+		// Turn 5 (ACP-LIVE-REMEDIATION-004): Oversized-ID nonmatching message followed by matching bounded-ID message!
+		await sendTurn("oversized-echo-boundary");
+		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
+
 		const expectedUsers = [
 			{ text: "hello", truncated: false },
 			{ text: "hello world", truncated: false },
@@ -2605,13 +2711,20 @@ describe("R04 — Native user-message identity, bounded assembly, and echo dedup
 			{ text: "fail prompt", truncated: false },
 			{ text: "fail divergent", truncated: false },
 			{ text: "successor turn", truncated: false },
+			{ text: "oversized-echo-boundary", truncated: false },
+			{ text: "oversized-other", truncated: false },
+			{ text: "oversized-echo-boundary", truncated: false },
 		];
 		expect(userTexts(inc)).toEqual(expectedUsers);
 		expect(userTexts(readAndReduceAll(broker.transcript, broker.launchId))).toEqual(expectedUsers);
+		expect(
+			inc.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+		).toHaveLength(1);
+		expect(JSON.stringify(inc.items)).not.toContain("x".repeat(1025));
 
-		// Verify run-ended stop reasons across all 4 turns (including no-output Turn 2 cancelled and Turn 3 error):
+		// Verify run-ended stop reasons across all 5 turns (including no-output Turn 2 cancelled and Turn 3 error):
 		const runs = runsOf(inc.items, []);
-		expect(runs.map((r) => r.stopReason)).toEqual(["end_turn", "cancelled", "error", "end_turn"]);
+		expect(runs.map((r) => r.stopReason)).toEqual(["end_turn", "cancelled", "error", "end_turn", "end_turn"]);
 
 		// Retirement clears private transcript and user assembly state immediately:
 		await broker.dispose();
@@ -2628,6 +2741,9 @@ describe("R04 — Native user-message identity, bounded assembly, and echo dedup
 			"nat-m2",
 			"nat-m3",
 			"nat-m4",
+			"nat-bounded-match",
+			"oversized-other",
+			"x".repeat(1025),
 			"fail divergent",
 			"SECRET-USER-CHUNK-ERROR",
 		]) {

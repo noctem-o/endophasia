@@ -111,11 +111,11 @@ Executed locally on Node `v26.13.1`, Chromium `158.0.8127.107 Arch Linux`, using
 
 ## 8. Updated Artifact Digests (SHA-256)
 
-Computed directly via `sha256sum` on the verified working tree (16 entries; regenerated in `ACP-LIVE-REMEDIATION-003` to match the current tree — see `docs/designs/develop-acp-live-001-remediation-003.md` for the full 17-entry manifest):
+Computed directly via `sha256sum` on the verified working tree (16 entries; regenerated in `ACP-LIVE-REMEDIATION-004` to match the current tree — see `docs/designs/develop-acp-live-001-remediation-004.md` for the full 17-entry manifest):
 
 ```text
 d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
-b889eb005e6882ca62784b38c8462fe012dcffa646a47b69140714eef09b91f1  adapters/acp/live-transcript.ts
+96ac353e93a9e837b7e2fe5265d398ac77e887f46c5274376e0be33c79aefcd1  adapters/acp/live-transcript.ts
 9854cbf1782d2c1db632609c83f77b88c42c385a645e482ab3625abe1a5ece4f  adapters/acp/client.ts
 36752367fa13252fc30edc1f14cdbbe135a0f714596523218d471cf4cb173cd4  adapters/acp/native-permissions.ts
 8e0899a14d2b6c836e88894de9eb23e4b41554ac59de63f9f23050c4acff5862  adapters/acp/develop-adapter.ts
@@ -126,9 +126,9 @@ ac1987a0ac5571d5aae12f50a427e10b62c4c1f552f83aacb5a94f8ab8ac99e2  studio-ui/src/
 76343cd64154cc01de100a8ff77977227dad009c204d84da29d182e7b1223544  studio-ui/src/model/workbench-wire.ts
 6b6ca84fd87e52fdd3057288f4b1860087b4992c8890bcb9699d605dbc6b6ebc  studio-ui/src/develop/Live.tsx
 422357b8ab61cb2403a38c1e729dfe81ffd668f957e7bc476949764e0e282a27  studio-ui/src/model/course.ts
-d73f4958451f9be5153b248776923c6663e7e00dcd42be7307c7d2aae3776832  tests/develop-acp-remediation.test.ts
+6e70d48fbbcf2886a4fc92d2988dcf2c2fbe10833abfcb2a624b40099c7f180d  tests/develop-acp-remediation.test.ts
 c1e183ca2041c7107b2e59e877dd8c43188a67000fca6652ada13e762364e0f1  tests/endo-studio-workbench-model.test.ts
-e2e79514d3d618eecc988f120561dcb613100a85dcf0783e01a0c0a6652b6401  tests/develop-acp-studio-browser.test.ts
+c8925261594e2983e90529b775d46531d95e097aee960438e5e5a7cf038eb218  tests/develop-acp-studio-browser.test.ts
 285d24c3f7350ee8c85366d8f1b51d10decfaa269af50b19adee5c9846fba097  tests/endo-studio-course-model.test.ts
 ```
 

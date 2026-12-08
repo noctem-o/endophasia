@@ -482,4 +482,52 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(refusalMarkerText).toContain("refusal (reported): the runtime declined to complete this turn");
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
+
+	it("retires echo eligibility after oversized native messageId so subsequent matching user row renders in Chromium (ACP-LIVE-REMEDIATION-004)", async () => {
+		const root = tempRoot("endo-acp-browser-rem004-store-");
+		initEndoEventStoreV0(root);
+		const acpDir = tempRoot("endo-acp-browser-rem004-ws-");
+		mkdirSync(acpDir, { recursive: true });
+
+		const acp = await openAcpFixture(root, acpDir, "live-user-chunks");
+		owned.push(async () => {
+			await acp.close();
+		});
+
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			model: acp.adapter.liveView().reportedModel,
+			recording: "available",
+			broker: acp.broker,
+		});
+		if (!acpReg.ok) throw new Error("failed to register acp test attachment");
+
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		await page.waitFor(exists(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`));
+		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+
+		// Send prompt that triggers an oversized-ID nonmatching native message followed by a distinct bounded-ID
+		// native message matching the local prompt text. All three user rows must render in Studio.
+		await fill(page, composer, "oversized-echo-boundary");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.querySelectorAll("[data-testid=turn-assistant]").length === 1`, 15_000);
+
+		const renderedUsers = await page.eval<string[]>(
+			`Array.from(document.querySelectorAll("[data-testid=turn-user] .turn-text")).map((el) => el.textContent ?? "")`,
+		);
+		expect(renderedUsers).toEqual(["oversized-echo-boundary", "oversized-other", "oversized-echo-boundary"]);
+
+		const assistantText = await page.eval<string>(
+			`document.querySelector("[data-testid=turn-assistant] .turn-text")?.textContent ?? ""`,
+		);
+		expect(assistantText).toContain("Oversized boundary reply");
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
 });

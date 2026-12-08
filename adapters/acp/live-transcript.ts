@@ -408,9 +408,11 @@ export class AcpLiveTranscriptV0 {
 		if (explicitId !== null) {
 			const idBytes = bytes(explicitId);
 			if (idBytes > this.#maxSingleUserMessageIdBytes) {
-				// Identity cannot safely be retained within budget: close any open group, signal degradation once per turn,
-				// and emit this chunk standalone without merging or echo suppression.
+				// Identity cannot safely be retained within budget: close any open group, unconditionally retire
+				// pending echo eligibility (even if this chunk is empty), signal degradation once per turn, and
+				// emit this chunk standalone without merging or echo suppression.
 				this.#finalizeOpenUser();
+				this.#pendingLocalUserPrompt = null;
 				this.#markUserMessageDegraded("user-message-id-too-large");
 				if (chunk.length === 0) return;
 				const fp = fingerprintFullUserText(chunk);

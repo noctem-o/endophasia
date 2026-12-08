@@ -249,6 +249,26 @@ const agent = acp
 				});
 				throw new acp.RequestError(-32000, "SECRET-USER-CHUNK-ERROR");
 			}
+			if (promptText === "oversized-echo-boundary") {
+				// ACP-LIVE-REMEDIATION-004: oversized native messageId (> 1024 bytes) followed by a distinct
+				// bounded-ID native message matching the local prompt. Echo eligibility must be retired by
+				// the oversized-ID degradation path so all three user rows survive end-to-end.
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "x".repeat(1025),
+					content: { type: "text", text: "oversized-other" },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-bounded-match",
+					content: { type: "text", text: "oversized-echo-boundary" },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Oversized boundary reply" },
+				});
+				return { stopReason: "end_turn" as const };
+			}
 			await update({
 				sessionUpdate: "agent_message_chunk",
 				content: { type: "text", text: `Successor reply ${turn}` },

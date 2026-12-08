@@ -7,7 +7,7 @@
 **Base (`origin/main`):** `ef79f3263bc8ed2203c515a6bf035b12bc18def9`  
 **Independently Audited Baseline (`ACP-LIVE-CLOSURE-001`):** `86ec1466b8ae14bc0a171bd4926b65ba2fcd8e0d`  
 **Baseline Verified Clean:** Yes (`HEAD === origin/feat/develop-acp-live-001 === 86ec1466b8ae14bc0a171bd4926b65ba2fcd8e0d`, zero intervening commits).  
-**Final Commit Revision:** Recorded in the commit history on `feat/develop-acp-live-001` immediately following this report (see PR #210 head SHA and hosted CI summary delivered with this tranche).  
+**Audited Remediation-002 Head (`ACP-LIVE-CLOSURE-002`):** `748bf50d1eb9af298515daf10fd0a0e7a3013e92` (non-circular provenance: verification records in Sections 7–8 are bound to explicit SHA-256 source digests; subsequent `ACP-LIVE-REMEDIATION-003` updates are documented in `docs/designs/develop-acp-live-001-remediation-003.md`).  
 **Audit Fixture Availability Disclosure:** Neither the external Sol `ACP-LIVE-CLOSURE-001` report artifact nor its standalone fixture files were present inside this repository checkout. Every reproduction case for `C01` (count-budget eviction and 1,024-byte native-ID byte-budget eviction) and `C04` (two interleaved same-name tools, 402 plan updates, two cursor pages, path clear, reverse settlement, contradictory terminal report, and multi-reader comparison at watermark 412) was faithfully reconstructed from the closure specification and verified against independent expected outcomes.  
 **Runtime Verified Locally:** Node `v26.13.1` (`engines.node: ">=22.19.0"`), Chromium `158.0.8127.107 Arch Linux` (`ENDO_REQUIRE_BROWSER=1`).
 
@@ -111,25 +111,25 @@ Executed locally on Node `v26.13.1`, Chromium `158.0.8127.107 Arch Linux`, using
 
 ## 8. Updated Artifact Digests (SHA-256)
 
-Computed directly via `sha256sum` on the verified working tree:
+Computed directly via `sha256sum` on the verified working tree (16 entries; regenerated in `ACP-LIVE-REMEDIATION-003` to match the current tree — see `docs/designs/develop-acp-live-001-remediation-003.md` for the full 17-entry manifest):
 
 ```text
 d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
-24f81a1ae054ebc9f08e8b9dbea034804e54c1b2e89fc00e353590226a32d31c  adapters/acp/live-transcript.ts
+b889eb005e6882ca62784b38c8462fe012dcffa646a47b69140714eef09b91f1  adapters/acp/live-transcript.ts
 9854cbf1782d2c1db632609c83f77b88c42c385a645e482ab3625abe1a5ece4f  adapters/acp/client.ts
 36752367fa13252fc30edc1f14cdbbe135a0f714596523218d471cf4cb173cd4  adapters/acp/native-permissions.ts
 8e0899a14d2b6c836e88894de9eb23e4b41554ac59de63f9f23050c4acff5862  adapters/acp/develop-adapter.ts
-160df9e65f6edc0da766f44c36ce4ef83a962135d6c49722d160c0f4331cce4e  adapters/acp/workbench.ts
+68cebd2e647fa07a035fbe0875a39f97a7e8f97cc4ed859a5bd57804b69dfdd5  adapters/acp/workbench.ts
 655189c36028a42bee6a04f405fabb47a3c38edef5ee414e29c4df7177b4825a  cli/acp.ts
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
-a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
-bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-46e02c34e1892a2d1efe603c191378153e0bf0a170a655f20174f1e00d4d4b50  studio-ui/src/develop/Live.tsx
-24179e0e31a8cc80ea40a08fc02c79f3967540d17252b84ad29ea5a61f36ddc8  studio-ui/src/model/course.ts
-d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
+ac1987a0ac5571d5aae12f50a427e10b62c4c1f552f83aacb5a94f8ab8ac99e2  studio-ui/src/model/workbench.ts
+76343cd64154cc01de100a8ff77977227dad009c204d84da29d182e7b1223544  studio-ui/src/model/workbench-wire.ts
+6b6ca84fd87e52fdd3057288f4b1860087b4992c8890bcb9699d605dbc6b6ebc  studio-ui/src/develop/Live.tsx
+422357b8ab61cb2403a38c1e729dfe81ffd668f957e7bc476949764e0e282a27  studio-ui/src/model/course.ts
+d73f4958451f9be5153b248776923c6663e7e00dcd42be7307c7d2aae3776832  tests/develop-acp-remediation.test.ts
 c1e183ca2041c7107b2e59e877dd8c43188a67000fca6652ada13e762364e0f1  tests/endo-studio-workbench-model.test.ts
-ddf7479000e8571f62dedf6eead303b46ff902e5c639845e3bb398240da194e9  tests/develop-acp-studio-browser.test.ts
-e48450b035a56de71464ff5a72d6878ca0e3b6101ebe6b00eb54175d4f183124  tests/endo-studio-course-model.test.ts
+e2e79514d3d618eecc988f120561dcb613100a85dcf0783e01a0c0a6652b6401  tests/develop-acp-studio-browser.test.ts
+285d24c3f7350ee8c85366d8f1b51d10decfaa269af50b19adee5c9846fba097  tests/endo-studio-course-model.test.ts
 ```
 
 ---
@@ -153,5 +153,5 @@ Complete hosted CI verification for PR #210 (`feat/develop-acp-live-001`) is exe
 | Finding | Implementation change | Regression evidence | Residual limitation |
 | :--- | :--- | :--- | :--- |
 | **C01 / D03** | Tracked per-turn incomplete history (`#settledEvicted \|\| #unadmittedOpen`) in `adapters/acp/tool-lifecycle.ts` and projected uncorrelated reports (`uncorrelated_tool_completed`, `uncorrelated_tool_failed`, `uncorrelated_tool_update`, `nativeRef: null`, `status: "unknown" \| "reported"`) via `adapters/acp/live-transcript.ts` alongside `tool_tracking_degraded` and descriptor `"unknown"`, without modifying shared wire schemas or budgets. | `tests/develop-acp-remediation.test.ts` (`C01` count-budget `256` trace, `C01` byte-budget `16 KiB` / `1,024`-byte ID trace, 10 seeded reference-model sequences `201..210`, all verified through `readWorkbenchTranscript` + `reduceWorkbench`) + `tests/develop-acp-live.test.ts` (30/30). | No unbounded tombstones: a fresh open `tool_call` reusing an evicted native ID in the same turn is treated as a new call; `OtherActivity` preserves `category` and `Path` (not `Command`). |
-| **C04** | Added bounded `itemEvidenceSeq` (`row.seq -> lastUpdatedSeq`) on `WorkbenchState` in `studio-ui/src/model/workbench.ts`; updated `bounded()` to rank retention by latest incorporated evidence descending while preserving chronological display order and enforcing `MAX_ITEMS = 400` and `MAX_TEXT = 2 MiB`. | `tests/develop-acp-remediation.test.ts` (`C04` exact two-tool, 402-plan, two-page trace across 4 reader schedules at watermark `412`; `C04` negative control; 10 seeded reference-model multi-reader sequences `201..210`) + `tests/endo-studio-workbench-model.test.ts` (26/26) + `tests/endo-studio-course-model.test.ts` (16/16). | Items already evicted from the 400-item producer ring before a late reader connects cannot be reconstructed; early vs. late readers may differ in chronological `seq` placement while agreeing on lifecycle `(occurrence, callId, turn)`, status, and fields. |
-| **P3** | Fixed the one-digit SHA-256 typo on `studio-ui/src/develop/Live.tsx` (`a464a6866` → `a464a4866`), verified and regenerated the full `sha256sum` manifest in `docs/designs/develop-acp-live-001-remediation.md`, corrected `ACP-L15` count (`307/307` → `314/314`, noting `308/308` at `86ec1466b8`) and added `ACP-REM-002` in `docs/designs/develop-acp-live-001-acceptance.md`, and documented retention/uncertainty semantics in `docs/designs/develop-acp-live-001.md`. | Direct `sha256sum` verification of all 12 manifest files and exact recorded verification commands/exit codes/counts in Section 7–8 above. | Independent closure status remains Sol's prerogative; hosted CI run metadata is recorded on the pushed PR revision. |
+| **C04** | Added bounded `itemEvidenceSeq` (`row.seq -> lastUpdatedSeq`) on `WorkbenchState` in `studio-ui/src/model/workbench.ts`; updated `bounded()` to rank retention by latest incorporated evidence descending while preserving chronological display order and enforcing `MAX_ITEMS = 400` and `MAX_TEXT = 2 MiB`. | `tests/develop-acp-remediation.test.ts` (`C04` exact two-tool, 402-plan, two-page trace across 4 reader schedules at watermark `412`; `C04` negative control; 10 seeded reference-model multi-reader sequences `201..210`) + `tests/endo-studio-workbench-model.test.ts` (26/26) + `tests/endo-studio-course-model.test.ts` (17/17). | Items already evicted from the 400-item producer ring before a late reader connects cannot be reconstructed; early vs. late readers may differ in chronological `seq` placement while agreeing on lifecycle `(occurrence, callId, turn)`, status, and fields. |
+| **P3** | Fixed the one-digit SHA-256 typo on `studio-ui/src/develop/Live.tsx` (`a464a6866` → `a464a4866`), verified and regenerated the full 11-entry `sha256sum` manifest in `docs/designs/develop-acp-live-001-remediation.md` and 16-entry manifest in Section 8 above (27 total), corrected `ACP-L15` count (`307/307` → `315/315` at `748bf50d1e`, noting `308/308` at `86ec1466b8`) and added `ACP-REM-002` in `docs/designs/develop-acp-live-001-acceptance.md`, and documented retention/uncertainty semantics in `docs/designs/develop-acp-live-001.md`. | Direct `sha256sum -c` verification of all 11 entries in `remediation.md` and all 16 entries in Section 8 above (27/27 matched at `748bf50d1e`, updated through `ACP-LIVE-REMEDIATION-003`). | Independent closure status remains Sol's prerogative; hosted CI run `47919476689` passed 15/15 on `748bf50d1e`. |

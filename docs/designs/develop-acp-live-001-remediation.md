@@ -56,20 +56,20 @@ All commands below were executed on this branch immediately prior to commit/push
 
 ## 4. Artifact Digests (SHA-256)
 
-> **Manifest Update (`ACP-LIVE-REMEDIATION-002`, P3 + ACP cancellation presentation):** Corrected the one-digit transcription error on `studio-ui/src/develop/Live.tsx` at `86ec1466b8` (`a464a6866` → `a464a4866`, verified `b57b3ba6a4182f265eca464a4866d164a68aa8ddbdca1ec8c505669775e77022`) and regenerated hashes for files updated in `ACP-LIVE-REMEDIATION-002` (including `Live.tsx` after surfacing ACP `stopReason: "cancelled"` in `TurnMeta`). See `docs/designs/develop-acp-live-001-remediation-002.md` for the follow-up implementation and verification report.
+> **Manifest Update (`ACP-LIVE-REMEDIATION-003`):** All 11 entries below reflect the current verified working-tree `sha256sum` digests (originally correcting the one-digit transcription error on `studio-ui/src/develop/Live.tsx` at `86ec1466b8`: `a464a6866` → `a464a4866`, and subsequently regenerated through `ACP-LIVE-REMEDIATION-002` and `ACP-LIVE-REMEDIATION-003`). See `docs/designs/develop-acp-live-001-remediation-003.md` for the latest 17-entry manifest and verification record.
 
 ```text
 d0b56dd2aeab252b516a91872dbfcc8e4369b43f41e906498c450316d314e85c  adapters/acp/tool-lifecycle.ts
-24f81a1ae054ebc9f08e8b9dbea034804e54c1b2e89fc00e353590226a32d31c  adapters/acp/live-transcript.ts
+b889eb005e6882ca62784b38c8462fe012dcffa646a47b69140714eef09b91f1  adapters/acp/live-transcript.ts
 9854cbf1782d2c1db632609c83f77b88c42c385a645e482ab3625abe1a5ece4f  adapters/acp/client.ts
 36752367fa13252fc30edc1f14cdbbe135a0f714596523218d471cf4cb173cd4  adapters/acp/native-permissions.ts
 8e0899a14d2b6c836e88894de9eb23e4b41554ac59de63f9f23050c4acff5862  adapters/acp/develop-adapter.ts
 655189c36028a42bee6a04f405fabb47a3c38edef5ee414e29c4df7177b4825a  cli/acp.ts
 82a5a795c35990fd25f9329101f03af7d85a76f09108a8fa5f7dd4e9412adf0d  studio-ui/src/model/private-activity-wire.ts
-a99d5eff2efb85d73e6e8da7d6f325fd62773967eb5402d948404918303c2b8c  studio-ui/src/model/workbench.ts
-bb1722987171c38b9c7a2ac80248c8d3e9e988b54ecc362fbfa2cb2658d39bde  studio-ui/src/model/workbench-wire.ts
-46e02c34e1892a2d1efe603c191378153e0bf0a170a655f20174f1e00d4d4b50  studio-ui/src/develop/Live.tsx
-d4f5cb75e72e976e59627c166ff5641624f1a4c491872c1a43be81fc503249b4  tests/develop-acp-remediation.test.ts
+ac1987a0ac5571d5aae12f50a427e10b62c4c1f552f83aacb5a94f8ab8ac99e2  studio-ui/src/model/workbench.ts
+76343cd64154cc01de100a8ff77977227dad009c204d84da29d182e7b1223544  studio-ui/src/model/workbench-wire.ts
+6b6ca84fd87e52fdd3057288f4b1860087b4992c8890bcb9699d605dbc6b6ebc  studio-ui/src/develop/Live.tsx
+d73f4958451f9be5153b248776923c6663e7e00dcd42be7307c7d2aae3776832  tests/develop-acp-remediation.test.ts
 ```
 
 ---

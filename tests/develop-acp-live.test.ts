@@ -1554,4 +1554,18 @@ describe("ACP live transcript and terminal session regressions", () => {
 			[true, false],
 		]);
 	});
+
+	it("captures immediate post-session/new usage_update during open() fingerprinting (DEVELOP-ANTIGRAVITY-001)", async () => {
+		const fx = createAdapterFixture({ mode: "startup-usage" });
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		await fx.adapter.open();
+		await pollUntil(
+			() => fx.adapter.liveView().contextUsage,
+			(u) => u !== null,
+			3000,
+		);
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("m1");
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+	});
 });

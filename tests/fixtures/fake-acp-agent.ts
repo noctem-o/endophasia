@@ -79,7 +79,7 @@ const agent = acp
 			authMethods: [{ id: "none", name: "No authentication" }],
 		};
 	})
-	.onRequest(acp.methods.agent.session.new, () => {
+	.onRequest(acp.methods.agent.session.new, (ctx) => {
 		if (mode === "exit-after-init") process.exit(3);
 		if (mode === "new-refuse") throw new acp.RequestError(-32002, "SECRET-NEW-REFUSAL");
 		if (mode === "auth-refuse") throw new acp.RequestError(-32000, "401 unauthorized: \x1b[2Jlogin required");
@@ -88,6 +88,19 @@ const agent = acp
 		if (mode === "close-stdout") setTimeout(() => process.stdout.end(), 50);
 		// Answers, then dies at once.
 		if (mode === "exit-after-session-new") setImmediate(() => process.exit(5));
+		// Immediate post-session/new metadata notifications (matching real ACP agents such as Antigravity `agy acp`).
+		if (mode === "startup-usage") {
+			setImmediate(() => {
+				void ctx.client.notify(acp.methods.client.session.update, {
+					sessionId,
+					update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+				} as never);
+				void ctx.client.notify(acp.methods.client.session.update, {
+					sessionId,
+					update: { sessionUpdate: "usage_update", used: 0, size: 1048576 },
+				} as never);
+			});
+		}
 		return { sessionId, ...(configOptions ? { configOptions } : {}) } as never;
 	})
 	.onRequest(acp.methods.agent.session.list, async (ctx) => {

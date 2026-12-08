@@ -141,8 +141,9 @@ read one ledger of what holds at `HEAD`.
   `@agentclientprotocol/sdk` bundled at build time) all run with Everyday as the default and `--mode strict` as an explicit
   choice. Native Codex approvals and native ACP `session/request_permission` requests are always decided one-time on the
   controlling terminal (`allow_once`, `reject_once`, `cancel`; `allow_always` withheld; shown read-only in Studio with zero
-  browser buttons). ACP v1 is validated over synthetic fixtures, real Chromium and packaged CLI smoke; real installed-agent
-  acceptance (`agy acp`, `claude-agent-acp`) is pending.
+  browser buttons). ACP v1 is validated over synthetic fixtures, real Chromium and packaged CLI smoke, with partial real
+  installed-agent acceptance established against Google Antigravity CLI (`agy acp 1.5.26`, [report](docs/designs/develop-antigravity-001.md);
+  native permission prompts, plans and `claude-agent-acp` remain unverified).
 - **One Studio window, independent live attachments (`--join`).** On Linux, `endo studio --join <dir>` composes independently
   launched Pi, Codex and ACP v1 terminals (`endo develop --join <dir>`) behind one loopback listener. The **supervisory rail**
   keeps *Viewed* and *Controlling* attachments separate; the **review surface** collects pending requests, held prompts and
@@ -244,7 +245,7 @@ global verification.
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Pi** | Yes (`develop`) | Everyday (default) & Strict | Prompt, Steer, Queue, Exact Stop (Pi 1.7.0 run guard), prepared attempts | Yes (`--join`) | Recorded sessions, trajectory diff, replay | Synthetic + installed Pi 1.0–1.7 studies & CI acceptance |
 | **Codex** | Yes (`--harness codex`) | Everyday (default) & Strict; native approvals one-time on terminal only | Prompt, Exact Stop (`turn/interrupt`); no Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + Codex CLI trials; concurrent installed acceptance pending |
-| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged CLI smoke; real installed-agent acceptance pending |
+| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged smoke; partial real installed-agent acceptance on Antigravity `agy 1.5.26` (`permissions`/`plan` & `claude-agent-acp` unverified) |
 | **DeepSeek Harness** | No | — | — | No | Cold import with explicit loss accounting | Pinned `dsh-v0.2.1-rc.2` captures |
 | **Oh My Pi** | No | — | — | No | Saved-session metadata, read in place | Local OMP 18.x format-3 verification |
 
@@ -408,7 +409,7 @@ and limits live in [docs/status.md](docs/status.md).
 | | Everyday-first standing session authority, Strict mode & independent `--protection` profile | Implemented | `develop [--mode everyday\|strict\|protected] [--protection …]` |
 | | Live Pi workbench (prompt, steer, queue, Pi 1.7.0 exact Stop guard, prepared-attempt dispatch) | Implemented | `develop` |
 | | Live Codex App Server (offline check, terminal session, Everyday/Strict workbench, exact `turn/interrupt`, terminal-only native approvals) | Implemented | `codex check\|session`, `develop --harness codex` |
-| | Live ACP v1 operational adapter & workbench (idle-only prompt, terminal-only native permissions, bounded tool/message lifecycles) | Implemented (synthetic/Chromium/packaged verified; real installed-agent acceptance pending) | `acp check\|session`, `develop --harness acp` |
+| | Live ACP v1 operational adapter & workbench (idle-only prompt, terminal-only native permissions, bounded tool/message lifecycles) | Implemented (synthetic/Chromium/packaged verified; partial real installed acceptance on `agy 1.5.26`) | `acp session`, `develop --harness acp` |
 | | Joined multi-attachment Studio & supervisory rail / review surface (Pi, Codex, ACP v1) | Implemented (Linux; installed-provider acceptance pending) | `studio --join`, `develop --join` |
 | | Concurrent attachments in one E4 `per-attachment-v1` store | Implemented (installed-provider acceptance pending) | `store init\|migrate\|status` |
 | | Governed protected execution of a prepared attempt | Implemented (offline v2 template) | `attempt protected-run` |
@@ -425,7 +426,7 @@ and limits live in [docs/status.md](docs/status.md).
 | | Bubblewrap protected experiments (`v0`–`v3`) and read-only Protected Experiment Inspector | Implemented (Linux); evaluation experimental | `experiment protected-run\|protected-report`, `studio --protected-runs` |
 | | Scratch copies, governed continuation, A/A workflow | Library and research scripts | Source-tree APIs |
 
-**Not shipped:** real installed-agent ACP acceptance (`agy acp`, `claude-agent-acp`), Studio F2 operator actions,
+**Not shipped:** full real installed-agent ACP acceptance (remaining `agy` native permission/plan probes and `claude-agent-acp`), Studio F2 operator actions,
 operator-facing assignment-linked dispatch, autonomous agent collaboration, ordinary serving-time activation capture, governed
 experiment execution from Evolve, an `endo web` command and a native desktop app. Push event delivery remains deferred.
 Studio's **Research** and **Hardware** tabs are explicit placeholders.
@@ -571,7 +572,7 @@ a dedicated Research workspace, hardware/robotics workflows and a native client.
 | Need | Start here |
 | :--- | :--- |
 | Get going | [Quick start and tour](docs/quickstart.md) · [Installation](docs/install.md) · [Studio guide](docs/studio.md) · [Changelog](CHANGELOG.md) |
-| Develop & live harnesses | [Live workbench](docs/develop-workbench.md) · [Everyday-first authority](docs/designs/develop-everyday-first-001.md) · [Studio supervisory experience](docs/studio-supervisory-experience.md) · [Joined multi-attachment Studio](docs/designs/develop-studio-multi-attachment.md) · [Adapter contract](docs/designs/develop-adapter-contract.md) · [Codex live](docs/designs/develop-codex-live.md) · [ACP v1 live](docs/designs/develop-acp-live-001.md) ([acceptance](docs/designs/develop-acp-live-001-acceptance.md)) · [Projects & tasks](docs/develop-tasks.md) · [Protected attempts](docs/designs/protected-attempt-execution.md) |
+| Develop & live harnesses | [Live workbench](docs/develop-workbench.md) · [Everyday-first authority](docs/designs/develop-everyday-first-001.md) · [Studio supervisory experience](docs/studio-supervisory-experience.md) · [Joined multi-attachment Studio](docs/designs/develop-studio-multi-attachment.md) · [Adapter contract](docs/designs/develop-adapter-contract.md) · [Codex live](docs/designs/develop-codex-live.md) · [ACP v1 live](docs/designs/develop-acp-live-001.md) ([acceptance](docs/designs/develop-acp-live-001-acceptance.md), [Antigravity 1.5.26 report](docs/designs/develop-antigravity-001.md)) · [Projects & tasks](docs/develop-tasks.md) · [Protected attempts](docs/designs/protected-attempt-execution.md) |
 | Coordinate | [Roadmap (Nov 2026)](docs/designs/coordinator-roadmap-2026-11.md) · [Status](docs/designs/coordinator-status.md) · [Mission Board](docs/designs/coordinator-board.md) · [Studio F1](docs/designs/coordinator-studio-f1-002.md) · [E1](docs/designs/coordinator-assignment-implementation.md) · [E2](docs/designs/coordinator-assignment-e2-implementation.md) · [M1](docs/designs/coordinator-model-pool-m1-implementation.md) · [S1](docs/designs/coordinator-automation-s1-implementation.md) · [S2](docs/designs/coordinator-automation-s2-implementation.md) · [Consolidation](docs/designs/coordinator-consolidation-001.md) |
 | Observe & compare | [Attachment](docs/attachment.md) · [Trajectories](docs/trajectory.md) · [Replay](docs/replay.md) · [Representation Explorer](docs/designs/observe-representation-explorer.md) · [Native GGUF capture](research/native-activation-capture/README.md) · [DSH importer](docs/dsh-native-importer.md) · [OMP observer](docs/develop-omp-observer.md) · [Private activity](docs/private-activity.md) · [Reasoning](docs/develop-reasoning.md) |
 | Experiment & evolve | [Experiments](docs/experiments.md) · [Protected experiments](docs/protected-experiments.md) · [Protected model access](docs/protected-model-access.md) · [Staged change sets](docs/designs/protected-staged-changeset.md) · [Evolve](docs/evolve.md) |

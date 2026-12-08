@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Documentation
+- **README, status and visual refresh (December 2026).** Reconciled [README.md](README.md), [docs/status.md](docs/status.md) and
+  [docs/images/README.md](docs/images/README.md) with `main` through `3e91cfceb2` (Everyday-first default authority across Pi, Codex
+  and ACP v1; Studio supervisory rail, review surface and targeted Stop; joined multi-attachment Studio `--join`; and ACP v1 live
+  operational support). Consolidated the five-harness capability matrix, added multi-attachment quick-start commands, tightened the
+  status and research summaries, and added Field/Storm Chromium captures of the joined multi-attachment Studio.
 - **ENDO-DOCUMENTATION-002: identity, documentation and artistic renewal.** A new README organised around four ways of working
   (Develop, Coordinate, Observe & compare, Experiment & evolve), with an authority map, maturity labels, an original conceptual
   title plate (`docs/images/source/plate.mjs`) and model-free screenshots of Studio F1, the Codex workbench and the Protected
@@ -11,11 +16,29 @@
   [docs/audits/documentation-reconciliation-2026-11.md](docs/audits/documentation-reconciliation-2026-11.md). `status.md`, `roadmap.md`,
   `studio.md` and `vision.md` were reconciled with E1, E2, M1, S1, S2, F1 and the November roadmap, and merged design records were
   given dated merge annotations. The `package.json` description was updated; the version, files, scripts and dependencies are unchanged.
-- **Correction note.** The DEVELOP-UX-002 entry below says no provider attests an execution boundary, so Everyday is never in effect.
-  That was true when written. Since `7384d1c02`, Everyday runs through an attested workspace provider in one narrow configuration
-  (stock Pi 1.5.2, local `Ornith-1.5-9B-Q8_0` through the governed relay, no tools; `cli/everyday-pi.ts`). Everywhere else, Strict applies.
+- **Historical note.** The DEVELOP-UX-002 entry below was later superseded first by narrow attested Everyday Pi (`7384d1c02`) and
+  then by Everyday-first standing session authority (`DEVELOP-EVERYDAY-FIRST-001`, `#206`), which is now the default across Pi, Codex
+  and ACP v1.
 
 ### Added
+- **DEVELOP-ACP-LIVE-001 (#210): live ACP v1 operational adapter, CLI and Studio workbench**
+  ([design](docs/designs/develop-acp-live-001.md), [acceptance](docs/designs/develop-acp-live-001-acceptance.md)).
+  - Added `endo acp check|session` and `endo develop --harness acp --agent-command <cmd>`, implementing `endo.develop-adapter.v0`
+    over pinned `@agentclientprotocol/sdk@1.7.0` bundled at build time (zero runtime npm dependencies).
+  - Supports Everyday-first standing session authority (idle-only `prompt`) and `--mode strict`, terminal-only one-time native
+    `session/request_permission` handling (`allow_once` / `reject_once` / `cancel`; `allow_always` withheld; bounded admission,
+    options, bytes and cancellable terminal queue), a bounded tool-lifecycle reducer with uncorrelated post-eviction reporting,
+    native `messageId`-aware user-message assembly with full-content digest echo deduplication, historical no-output stop reasons,
+    and joined multi-attachment Studio (`--join`) participation. Verified over synthetic fixtures, real Chromium and packaged CLI
+    smoke; real installed-agent acceptance (`agy acp`, `claude-agent-acp`) remains pending.
+- **DEVELOP-MULTI-ATTACHMENT-001 (#208, #209) & Studio supervisory experience (#205): one Studio window over independent live attachments**
+  ([multi-attachment design](docs/designs/develop-studio-multi-attachment.md), [supervisory UX](docs/studio-supervisory-experience.md)).
+  - `endo studio --join <dir>` and `endo develop --join <dir>` compose independently launched Pi, Codex and ACP v1 terminal brokers
+    behind one loopback Studio listener on Linux via owner-only IPC, while each broker retains its own process, pairing code,
+    path-scoped `HttpOnly` retention cookie, session authority and terminal-only native approvals.
+  - Studio adds the attachment rail (separating *Viewed* from *Controlling* targets), consolidated review surface (pending
+    requests, held prompts, read-only native approvals with zero browser decision buttons), hold-and-release prompt staging, and
+    run-pinned interventions and targeted Stop.
 - **DEVELOP-EVERYDAY-FIRST-001: Everyday as the default interaction mode, with the operator's act as its authority basis**
   ([design and limits](docs/designs/develop-everyday-first-001.md), [Studio contract](docs/designs/develop-control-plane-everyday.md)).
   - `runtime/contracts/session-authority.ts` replaces the bounded session-control grant with a standing **session authority**: it is

@@ -91,7 +91,8 @@ export function LiveRow({
 	const { status, unreachable } = wb.state;
 	const connection = status === null || unreachable ? "unknown" : status.connection;
 	const harness = harnessDisplayName(status?.harness);
-	const fallbackName = status?.harness === "codex" ? "codex session" : "pi session";
+	const fallbackName =
+		status?.harness === "codex" ? "codex session" : status?.harness === "acp" ? "acp session" : "pi session";
 	return (
 		<button
 			type="button"
@@ -337,18 +338,25 @@ const Turn = memo(function Turn({
 	overrides: ReadonlyMap<string, Disclosure>;
 	onSet(key: string, disclosure: Disclosure): void;
 }): ReactElement {
-	if (item.kind === "run")
+	if (item.kind === "run") {
+		const stopFlag =
+			item.state === "ended" && item.stopReason != null ? STOP_REASON_FLAGS[item.stopReason] : undefined;
 		return (
 			<li
 				className="turn-run"
 				data-testid="run-marker"
 				data-run-seq={item.seq}
 				data-run-state={item.state}
+				data-stop-reason={stopFlag !== undefined ? (item.stopReason ?? undefined) : undefined}
 				tabIndex={-1}
 			>
 				<span>{item.state === "started" ? "run started" : "run ended"}</span>
+				{stopFlag !== undefined ? (
+					<span className={stopFlag.anomaly ? "flag flag-anomaly" : "flag"}> · {stopFlag.text}</span>
+				) : null}
 			</li>
 		);
+	}
 	if (item.kind !== "message")
 		return (
 			<li
@@ -377,9 +385,21 @@ const Turn = memo(function Turn({
 	);
 });
 
+const STOP_REASON_FLAGS: Readonly<Record<string, { text: string; anomaly: boolean }>> = {
+	error: { text: "run error (reported)", anomaly: true },
+	aborted: { text: "aborted (reported): what is shown may be incomplete", anomaly: false },
+	cancelled: { text: "cancelled (reported): what is shown may be incomplete", anomaly: false },
+	max_tokens: { text: "token limit reached (reported: max_tokens): what is shown may be incomplete", anomaly: false },
+	max_turn_requests: {
+		text: "turn request limit reached (reported: max_turn_requests): what is shown may be incomplete",
+		anomaly: false,
+	},
+	refusal: { text: "refusal (reported): the runtime declined to complete this turn", anomaly: true },
+};
+
 function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
-	const aborted = item.stopReason === "aborted";
-	if (!item.truncated && item.stopReason !== "error" && !aborted) return null;
+	const stopFlag = item.stopReason === null ? undefined : STOP_REASON_FLAGS[item.stopReason];
+	if (!item.truncated && stopFlag === undefined) return null;
 	return (
 		<p className="turn-meta">
 			{item.truncated ? (
@@ -389,8 +409,9 @@ function TurnMeta({ item }: { item: TranscriptMessage }): ReactElement | null {
 						: "cut at the display limit"}
 				</span>
 			) : null}
-			{item.stopReason === "error" ? <span className="flag flag-anomaly"> run error (reported)</span> : null}
-			{aborted ? <span className="flag"> aborted (reported): what is shown may be incomplete</span> : null}
+			{stopFlag !== undefined ? (
+				<span className={stopFlag.anomaly ? "flag flag-anomaly" : "flag"}> {stopFlag.text}</span>
+			) : null}
 		</p>
 	);
 }
@@ -424,6 +445,8 @@ function OpenTurn({
 	overrides: ReadonlyMap<string, Disclosure>;
 	onSet(key: string, disclosure: Disclosure): void;
 }): ReactElement {
+	const dropped = open.partsDropped ?? 0;
+	const truncated = (open.truncated ?? false) || dropped > 0 || open.parts.some((p) => p.truncated);
 	return (
 		<li className="turn turn-assistant turn-open" data-testid="turn-open">
 			<span className="turn-role">assistant</span>
@@ -437,6 +460,13 @@ function OpenTurn({
 					partial
 				/>
 				<p className="turn-meta turn-open-meta">
+					{truncated ? (
+						<span className="dim" data-testid="turn-open-truncated">
+							{dropped > 0
+								? `cut at the display limit (${dropped} more ${dropped === 1 ? "part" : "parts"} not kept) · `
+								: "cut at the display limit · "}
+						</span>
+					) : null}
 					<span className="dim">
 						Being written, as of the read at {readAt} (browser clock). Partial: the completed message replaces it.
 					</span>
@@ -936,6 +966,8 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 	if (status === null || status.connection !== "connected") return null;
 	const isCodex = status.harness === "codex";
 	const codex = status.codex;
+	const isAcp = status.harness === "acp";
+	const acp = status.acp;
 	// The authority's own route is the only place the mode in effect and the standing authority are readable; an older broker that does
 	// not serve it leaves the panel with what `status` honestly says, and says so.
 	const view = authority;
@@ -1006,6 +1038,15 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 						{" · "}
 					</span>
 				) : null}
+				{isAcp && acp !== undefined ? (
+					<span className="dim small" data-testid="acp-policy-strip">
+						ACP{acp.protocolVersion !== null ? ` v${acp.protocolVersion}` : ""}
+						{(acp.agentTitle ?? acp.agentName) ? ` · ${acp.agentTitle ?? acp.agentName}` : ""}
+						{acp.model ? ` · ${acp.model}` : ""}
+						{acp.currentModeId ? ` · mode ${acp.currentModeId}` : ""}
+						{" · "}
+					</span>
+				) : null}
 				{held ? (
 					<strong data-testid="authority-control">
 						Session authority on · {operations.join(", ")} · {budget}
@@ -1021,6 +1062,11 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 				)}{" "}
 				{isCodex ? (
 					<span className="dim small">· Native Codex approvals are always one-time and terminal-only.</span>
+				) : null}
+				{isAcp ? (
+					<span className="dim small">
+						· Idle-only prompts; native ACP permissions are always one-time and terminal-only.
+					</span>
 				) : null}
 				{/* Said on the line only when it is a warning: an enforced boundary is the expected case, and its mechanism is in the
 				    disclosure beside the limitations. An unenforced one is what the operator must know before trusting a covered send. */}
@@ -1107,14 +1153,17 @@ function Composer({ wb, recipient }: { wb: Workbench; recipient?: string }): Rea
 	const label = MODES.find((m) => m.id === mode)!.label;
 	// Words only: whether a request is authorised by the grant is the broker's decision when it arrives.
 	const isCodex = wb.state.status?.harness === "codex";
+	const isAcp = wb.state.status?.harness === "acp";
 	const covered = controlCovers(wb.state.authority, mode);
 	const hint = covered
 		? COVERED_HINT[mode]
-		: isCodex && mode === "steer"
-			? `${operationWordsFor("steer", "codex").delivery} Requested here; approved in the attached terminal. Ctrl+Enter requests it.`
-			: isCodex && mode === "queue"
-				? operationWordsFor("queue", "codex").delivery
-				: MODE_HINT[mode];
+		: isAcp && (mode === "steer" || mode === "queue")
+			? operationWordsFor(mode, "acp").delivery
+			: isCodex && mode === "steer"
+				? `${operationWordsFor("steer", "codex").delivery} Requested here; approved in the attached terminal. Ctrl+Enter requests it.`
+				: isCodex && mode === "queue"
+					? operationWordsFor("queue", "codex").delivery
+					: MODE_HINT[mode];
 	const send = async () => {
 		if (!ok) return;
 		setSending(true);
@@ -1715,8 +1764,10 @@ export function LiveContext({
 }): ReactElement {
 	const { status } = wb.state;
 	const isCodex = status?.harness === "codex";
+	const isAcp = status?.harness === "acp";
 	const runtimeName = harnessDisplayName(status?.harness);
 	const codex = status?.codex;
+	const acp = status?.acp;
 	const paired = wb.state.grant !== null;
 	const connected = status?.connection === "connected" && !wb.state.unreachable;
 	const view = projectView(project, paired);
@@ -1827,6 +1878,53 @@ export function LiveContext({
 							) : null}
 						</>
 					) : null}
+					{isAcp && acp !== undefined ? (
+						<>
+							<div className="fact">
+								<dt>protocol</dt>
+								<dd className="mono" data-testid="context-acp-protocol">
+									{acp.protocolVersion !== null ? `ACP v${acp.protocolVersion}` : "unavailable"}
+								</dd>
+							</div>
+							<div className="fact">
+								<dt>reported agent</dt>
+								<dd className="mono" data-testid="context-acp-agent">
+									{acp.agentTitle ?? acp.agentName ?? "unavailable"}
+									{acp.agentVersion ? ` ${acp.agentVersion}` : ""}
+								</dd>
+							</div>
+							<div className="fact">
+								<dt>reported model</dt>
+								<dd className="mono" data-testid="context-model">
+									{acp.model ?? "unavailable"}
+								</dd>
+							</div>
+							{acp.currentModeId !== null ? (
+								<div className="fact">
+									<dt>mode</dt>
+									<dd className="mono">{acp.currentModeId}</dd>
+								</div>
+							) : null}
+							{acp.sessionId !== null ? (
+								<div className="fact">
+									<dt>native session</dt>
+									<dd className="mono">{acp.sessionId}</dd>
+								</div>
+							) : null}
+							{acp.lastStopReason !== null ? (
+								<div className="fact">
+									<dt>last stop reason</dt>
+									<dd className="mono">{acp.lastStopReason}</dd>
+								</div>
+							) : null}
+							{acp.cancelState !== "none" ? (
+								<div className="fact">
+									<dt>cancel status</dt>
+									<dd className="mono">{acp.cancelState}</dd>
+								</div>
+							) : null}
+						</>
+					) : null}
 					<div className="fact">
 						<dt>attachment</dt>
 						<dd className="mono">{status?.attachment ?? "unknown"}</dd>
@@ -1883,6 +1981,57 @@ export function LiveContext({
 					) : null}
 				</section>
 			) : null}
+			{isAcp && acp !== undefined && paired ? (
+				<section className="block" data-testid="context-acp-usage">
+					<h3>Context &amp; activity (runtime-reported)</h3>
+					{acp.contextUsage !== null ? (
+						<dl className="facts" data-testid="acp-context-usage">
+							<div className="fact">
+								<dt>context window</dt>
+								<dd className="mono">
+									{acp.contextUsage.used.toLocaleString()} / {acp.contextUsage.size.toLocaleString()}
+								</dd>
+							</div>
+							{acp.contextUsage.cost !== null ? (
+								<div className="fact">
+									<dt>session cost</dt>
+									<dd className="mono">
+										{acp.contextUsage.cost.amount} {acp.contextUsage.cost.currency}
+									</dd>
+								</div>
+							) : null}
+						</dl>
+					) : (
+						<p className="dim small" data-testid="acp-usage-unavailable">
+							Runtime-reported context window usage is unavailable for this session.
+						</p>
+					)}
+					{acp.plan !== null ? (
+						<p className="dim small" data-testid="acp-plan-summary">
+							Plan: {acp.plan.completed}/{acp.plan.total} completed ({acp.plan.inProgress} in progress,{" "}
+							{acp.plan.pending} pending)
+						</p>
+					) : null}
+					{acp.recentNativePermissions.length > 0 ? (
+						<details className="more" data-testid="acp-recent-permissions">
+							<summary>Recent native permissions ({acp.recentNativePermissions.length})</summary>
+							<p className="dim small">
+								Terminal-resolved native ACP permission decisions (distinct from observed tool execution).
+							</p>
+							<ul className="plain">
+								{acp.recentNativePermissions.map((r) => (
+									<li key={`${r.requestId}:${r.resolvedAtMs}`} className="small">
+										<span className="mono">{r.toolCallId ?? r.requestId}</span> ·{" "}
+										<strong>{r.resolution}</strong>
+										{r.chosenOptionKind ? <span className="dim"> ({r.chosenOptionKind})</span> : null}
+										{r.code ? <span className="dim"> [{r.code}]</span> : null}
+									</li>
+								))}
+							</ul>
+						</details>
+					) : null}
+				</section>
+			) : null}
 			<details className="more block" data-testid="controls">
 				<summary>Controls: what the broker offers</summary>
 				<ul className="plain">
@@ -1917,8 +2066,12 @@ export function LiveContext({
 			{connected ? null : (
 				<p className="dim small" data-testid="context-disconnected">
 					No admitted connection now
-					{codex?.connectionReason ? ` (${codex.connectionReason.replace(/\.+$/, "")})` : ""}: the worktree shown
-					is what was last read.
+					{codex?.connectionReason
+						? ` (${codex.connectionReason.replace(/\.+$/, "")})`
+						: acp?.connectionReason
+							? ` (${acp.connectionReason.replace(/\.+$/, "")})`
+							: ""}
+					: the worktree shown is what was last read.
 				</p>
 			)}
 		</Panel>

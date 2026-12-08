@@ -6,7 +6,7 @@ export const ENDO_LIVE_ATTACHMENT_COOKIE_V0 = "endo_live_wa";
 export const ENDO_LIVE_ATTACHMENT_OPERATIONS_V0 = ["prompt", "attempt", "steer", "queue", "stop"] as const;
 
 export type EndoLiveAttachmentSelectorV0 = `a1-${string}-${string}`;
-export type EndoLiveAttachmentHarnessV0 = "pi" | "codex";
+export type EndoLiveAttachmentHarnessV0 = "pi" | "codex" | "acp";
 export type EndoLiveAttachmentRecordingV0 = "available" | "unavailable" | "unknown";
 export type EndoLiveAttachmentOperationV0 = (typeof ENDO_LIVE_ATTACHMENT_OPERATIONS_V0)[number];
 

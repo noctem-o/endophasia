@@ -338,6 +338,10 @@ export function runDevelopAdapterConformanceSuiteV0(driver: DevelopAdapterConfor
 		it("refuses previously admissible operations with capability-stale when evidence becomes stale", async () => {
 			const ctx = await driver.createReady();
 			try {
+				const before = ctx.adapter.describe();
+				const stopWasAdmitted =
+					before.operations.stop.capability.standing === "admitted" ||
+					before.operations.stop.capability.standing === "admitted-partial";
 				ctx.invalidateEvidence("runtime configuration digest changed");
 				const d = ctx.adapter.describe();
 				expect(d.evidenceFreshness.status).toBe("stale");
@@ -354,7 +358,16 @@ export function runDevelopAdapterConformanceSuiteV0(driver: DevelopAdapterConfor
 					mode: driver.mode,
 					nowMs: ctx.nowMs(),
 				});
-				expect(stopDecision).toMatchObject({ admitted: false, code: "capability-stale" });
+				if (stopWasAdmitted) {
+					expect(stopDecision).toMatchObject({ admitted: false, code: "capability-stale" });
+				} else {
+					expect(stopDecision.admitted).toBe(false);
+					if (!stopDecision.admitted) {
+						expect(["operation-unavailable", "operation-unsupported", "capability-stale"]).toContain(
+							stopDecision.code,
+						);
+					}
+				}
 			} finally {
 				await ctx.cleanup();
 			}

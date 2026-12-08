@@ -188,7 +188,7 @@ export function ledger(input: LedgerInput): Ledger {
 			yours,
 		};
 
-	const harnessName = status?.harness === "codex" ? "Codex" : "Pi";
+	const harnessName = status?.harness === "codex" ? "Codex" : status?.harness === "acp" ? "ACP" : "Pi";
 	const name = status?.session == null ? null : short(status.session);
 	// The time is when THIS PAGE read the status (the browser's clock), never when the runtime said anything.
 	const at = input.statusAt === null ? "" : ` (read at ${input.statusAt}, browser clock)`;

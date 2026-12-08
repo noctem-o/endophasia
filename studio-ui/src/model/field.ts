@@ -47,7 +47,7 @@ export interface FieldInput {
 	/** The page is re-reading the broker by itself now (Follow is on, or a request or a check is open). */
 	following: boolean;
 	/** Which live harness is attached, when known. Words only; never text from the conversation. */
-	harness?: "pi" | "codex";
+	harness?: "pi" | "codex" | "acp";
 	/** A native harness approval (for example a Codex ServerRequest) is waiting on the attached terminal. */
 	nativeApprovalPending?: boolean;
 	/** What waits for the operator's approval in the attached terminal, if anything. */
@@ -109,7 +109,7 @@ function describe(input: FieldInput): FieldSignal {
 		responsive: input.surface === "arrival" && !input.paused,
 	};
 	const live = input.workbench === "available";
-	const runtimeName = input.harness === "codex" ? "Codex" : "Pi";
+	const runtimeName = input.harness === "codex" ? "Codex" : input.harness === "acp" ? "ACP" : "Pi";
 	// The operator's pause stops what would move and says so: "Flowing" over a still field would be a claim the picture does not make.
 	const moving = (wanted: "drift" | "current", tempo: number, lead: string, rest: string, state: string) =>
 		input.paused

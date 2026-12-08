@@ -102,7 +102,7 @@ export class EndoLiveAttachmentRegistryV0 {
 		if (
 			!isWellFormedKindV0(attachmentId) ||
 			!/^[a-f0-9]{16}$/.test(launchId) ||
-			(harness !== "pi" && harness !== "codex") ||
+			(harness !== "pi" && harness !== "codex" && harness !== "acp") ||
 			!MODEL.test(displayLabel) ||
 			(model != null && !MODEL.test(model)) ||
 			(recording !== undefined &&
@@ -205,7 +205,7 @@ export class EndoLiveAttachmentRegistryV0 {
 					if (typeof offered === "boolean") capabilities[operation] = offered;
 				}
 				const connected = status.connection === "connected";
-				const effectiveModel = record(status.codex)?.model;
+				const effectiveModel = record(status.codex)?.model ?? record(status.acp)?.model;
 				const awaiting = record(status.command)?.state === "awaiting-approval";
 				return {
 					...entry.row,

@@ -158,6 +158,7 @@ export const endoDevelopKeyV0 = (session: EndoDevelopSessionV0): string | null =
 const GOVERNED_PATHS: Readonly<Record<string, string>> = {
 	"pi-workbench-broker": "pi-live",
 	"codex-live-controller": "codex-live",
+	"acp-live-controller": "acp-live",
 };
 
 const SOURCE = /^[a-z][a-z0-9-]{0,63}$/;

@@ -23,7 +23,7 @@ const STATE_WORD: Readonly<Record<Attachment["state"], string>> = {
 };
 
 const HARNESS_WORD = (harness: Attachment["harness"]): string =>
-	harness === "codex" ? "Codex" : harness === "pi" ? "Pi" : "Store";
+	harness === "codex" ? "Codex" : harness === "acp" ? "ACP" : harness === "pi" ? "Pi" : "Store";
 
 /** The second line of an item: what it runs under, or what it holds. Never both, and never a guess. */
 function facts(a: Attachment): string {

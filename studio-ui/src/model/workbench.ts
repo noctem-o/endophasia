@@ -38,6 +38,12 @@ export interface WorkbenchState {
 	/** The operator grant: held in memory only, dropped when the broker says the page is no longer paired. */
 	grant: string | null;
 	items: TranscriptItem[];
+	/**
+	 * Latest incorporated evidence sequence per retained folded row (`row.seq -> lastUpdatedSeq`), strictly bounded to
+	 * retained rows (`<= MAX_ITEMS`). Separates chronological display position (`row.seq`) from evidence recency so
+	 * local trimming retains newly refreshed folded rows over unrelated older items while still evicting stale rows.
+	 */
+	itemEvidenceSeq: Readonly<Record<number, number>>;
 	/** What the source said its activity reports can show. Presentation only: no offer, grant or request reads it. */
 	activityDescriptor: ActivityDescriptor | null;
 	watermark: number;
@@ -87,6 +93,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	launchId: null,
 	grant: null,
 	items: [],
+	itemEvidenceSeq: {},
 	activityDescriptor: null,
 	watermark: 0,
 	evicted: 0,
@@ -220,7 +227,8 @@ export const anyOpen = (s: WorkbenchState): boolean =>
 	commandOpen(s.command) ||
 	s.interventions.some((i) => interventionOpen(i) || checkRunning(i)) ||
 	(interruptReceiptToRead(s) !== null && (s.status?.run === "active" || s.interrupt.view?.state === "pending")) ||
-	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0;
+	(s.status?.codex?.pendingNativeApprovals.length ?? 0) > 0 ||
+	(s.status?.acp?.pendingNativePermissions.length ?? 0) > 0;
 export function interruptReceiptToRead(s: WorkbenchState): string | null {
 	const v = s.interrupt.view;
 	return v !== null &&
@@ -235,6 +243,7 @@ export const stopInFlight = (s: WorkbenchState): WorkbenchIntervention | null =>
 
 const emptyTranscript = {
 	items: [],
+	itemEvidenceSeq: {},
 	activityDescriptor: null,
 	watermark: 0,
 	evicted: 0,
@@ -393,18 +402,30 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				return state;
 			if (t.watermark < state.watermark) return state;
 			const items = [...state.items];
+			const itemEvidenceSeq: Record<number, number> = { ...state.itemEvidenceSeq };
 			for (const item of t.items) {
 				if (item.seq <= state.watermark) continue;
-				// A later report folds into its occurrence's first row only when that row is the same kind of activity, from the same source and
-				// turn, under the same native reference, and still open. Anything else stays its own row.
+				// A later report folds into its occurrence's first row when that row is the same kind of activity, from the same
+				// source and turn, under the same identity, and follows a valid non-regressive lifecycle transition.
+				// For `acp-live`, projected `callId` is disjoint and independent of mutable presentation (`name`, `category`,
+				// `fields`), so partial metadata updates while requested, running, or settled (same terminal status or degraded
+				// to `unknown`) fold cleanly without reopening settled tools or changing Pi/Codex semantics.
+				const isAcpToolUpdate = item.kind === "tool" && item.source === "acp-live" && item.callId !== null;
 				const at =
 					item.kind !== "message" && item.kind !== "run" && item.occurrence < item.seq
-						? items.findIndex(
-								(x) =>
-									x.kind === item.kind &&
+						? items.findIndex((x) => {
+								if (x.kind !== item.kind || x.source !== item.source || x.turn !== item.turn) return false;
+								if (isAcpToolUpdate && x.kind === "tool") {
+									// Correlate by stable disjoint `(occurrence, callId, turn)` even if the original first seq
+									// was evicted from the broker's 400-item ring buffer before Studio read this turn.
+									if (x.occurrence !== item.occurrence || x.callId !== item.callId) return false;
+									if (x.status === "requested") return true;
+									if (x.status === "running") return item.status !== "requested";
+									// Settled: allow same-status metadata update or degradation to `unknown`; never reopen or flip completed <-> failed.
+									return x.status === item.status || item.status === "unknown";
+								}
+								return (
 									x.seq === item.occurrence &&
-									x.source === item.source &&
-									x.turn === item.turn &&
 									x.category === item.category &&
 									(x.kind === "tool" && item.kind === "tool"
 										? x.name === item.name && x.callId === item.callId
@@ -412,34 +433,50 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 											item.kind !== "tool" &&
 											x.nativeRef === item.nativeRef &&
 											(x.kind !== "activity" || item.kind !== "activity" || x.name === item.name)) &&
-									(x.status === "requested" || (OPEN.has(x.status) && !OPEN.has(item.status))),
-							)
+									(x.status === "requested" || (OPEN.has(x.status) && !OPEN.has(item.status)))
+								);
+							})
 						: -1;
 				const existing = items[at];
-				if (existing !== undefined && existing.kind === item.kind && item.kind !== "message" && item.kind !== "run")
-					items[at] = {
-						...existing,
-						status: item.status,
-						fields: [
-							...(existing as typeof item).fields.filter(
-								(f) => !item.fields.some((next) => next.label === f.label),
-							),
-							...item.fields,
-						],
-					} as typeof item;
-				else items.push(item);
+				if (
+					existing !== undefined &&
+					existing.kind === item.kind &&
+					item.kind !== "message" &&
+					item.kind !== "run"
+				) {
+					items[at] = isAcpToolUpdate
+						? ({
+								...existing,
+								name: item.name,
+								category: item.category,
+								status: item.status,
+								fields: item.fields,
+							} as typeof item)
+						: ({
+								...existing,
+								status: item.status,
+								fields: [
+									...(existing as typeof item).fields.filter(
+										(f) => !item.fields.some((next) => next.label === f.label),
+									),
+									...item.fields,
+								],
+							} as typeof item);
+					itemEvidenceSeq[existing.seq] = Math.max(itemEvidenceSeq[existing.seq] ?? existing.seq, item.seq);
+				} else items.push(item);
 			}
 			// The cursor is what was RECEIVED: when more pages follow, it is the last item of this one, not the broker's highest number,
 			// so a later page that fails is read again and nothing is skipped.
 			const cursor = t.more ? (t.items.at(-1)?.seq ?? state.watermark) : t.watermark;
-			const kept = bounded(items);
+			const kept = bounded(items, itemEvidenceSeq);
 			return {
 				...state,
-				items: kept,
+				items: kept.items,
+				itemEvidenceSeq: kept.itemEvidenceSeq,
 				activityDescriptor: t.descriptor,
 				watermark: Math.max(state.watermark, cursor),
 				evicted: t.evicted,
-				trimmed: state.trimmed + (items.length - kept.length),
+				trimmed: state.trimmed + (items.length - kept.items.length),
 				// Every page carries the snapshot as of its own read: the last one read is the newest.
 				open: t.open,
 				reasoning: t.reasoning,
@@ -489,20 +526,49 @@ const textOf = (item: TranscriptItem): number =>
 	item.kind === "message"
 		? item.parts.reduce((sum, part) => sum + part.text.length, 0)
 		: item.kind === "run"
-			? 0
+			? (item.stopReason?.length ?? 0)
 			: JSON.stringify(item).length;
-/** At most MAX_ITEMS items and MAX_TEXT of text, the newest kept (always the newest one). */
-function bounded(items: TranscriptItem[]): TranscriptItem[] {
-	let from = Math.max(0, items.length - MAX_ITEMS);
-	let total = 0;
-	for (let i = items.length - 1; i >= from; i -= 1) {
-		total += textOf(items[i]!);
-		if (total > MAX_TEXT && i < items.length - 1) {
-			from = i + 1;
-			break;
-		}
+const evidenceSeqOf = (item: TranscriptItem, itemEvidenceSeq: Readonly<Record<number, number>>): number =>
+	itemEvidenceSeq[item.seq] ?? item.seq;
+
+/**
+ * At most MAX_ITEMS items and MAX_TEXT of text, ranked by latest incorporated evidence sequence (always keeping the
+ * single newest-evidence item) while preserving chronological first-seen display order.
+ */
+function bounded(
+	items: TranscriptItem[],
+	itemEvidenceSeq: Readonly<Record<number, number>>,
+): { items: TranscriptItem[]; itemEvidenceSeq: Readonly<Record<number, number>> } {
+	const sizes = items.map(textOf);
+	let totalText = 0;
+	for (const size of sizes) totalText += size;
+	if (items.length <= MAX_ITEMS && totalText <= MAX_TEXT) {
+		return { items, itemEvidenceSeq };
 	}
-	return from === 0 ? items : items.slice(from);
+	const order = Array.from({ length: items.length }, (_, i) => i).sort((a, b) => {
+		const recDiff = evidenceSeqOf(items[b]!, itemEvidenceSeq) - evidenceSeqOf(items[a]!, itemEvidenceSeq);
+		return recDiff !== 0 ? recDiff : b - a;
+	});
+	const keep = new Set<number>();
+	let keptText = 0;
+	const limit = Math.min(order.length, MAX_ITEMS);
+	for (let rank = 0; rank < limit; rank += 1) {
+		const idx = order[rank]!;
+		const size = sizes[idx]!;
+		if (rank > 0 && keptText + size > MAX_TEXT) break;
+		keptText += size;
+		keep.add(idx);
+	}
+	const kept: TranscriptItem[] = [];
+	const nextEvidenceSeq: Record<number, number> = {};
+	for (let i = 0; i < items.length; i += 1) {
+		if (!keep.has(i)) continue;
+		const item = items[i]!;
+		kept.push(item);
+		const last = itemEvidenceSeq[item.seq];
+		if (last !== undefined && last > item.seq) nextEvidenceSeq[item.seq] = last;
+	}
+	return { items: kept, itemEvidenceSeq: nextEvidenceSeq };
 }
 
 /** One line for the run strip, from what the broker reported and nothing more. */
@@ -634,13 +700,30 @@ export const OPERATION_WORDS: Readonly<Record<InterventionOperation, { name: str
 	},
 };
 
-export const harnessDisplayName = (harness: "pi" | "codex" | undefined): string =>
-	harness === "codex" ? "Codex" : "Pi";
+export const harnessDisplayName = (harness: "pi" | "codex" | "acp" | undefined): string =>
+	harness === "codex" ? "Codex" : harness === "acp" ? "ACP" : "Pi";
 
 export function operationWordsFor(
 	op: InterventionOperation,
-	harness: "pi" | "codex" | undefined = "pi",
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
 ): { name: string; delivery: string } {
+	if (harness === "acp") {
+		if (op === "stop")
+			return {
+				name: "Stop",
+				delivery:
+					"Unavailable in Studio for ACP v1: session/cancel has no turn target or acknowledgement. Use `cancel` in the attached terminal instead.",
+			};
+		if (op === "steer")
+			return {
+				name: "Steer",
+				delivery: "Unsupported for ACP v1: ACP v1 exposes no active-run steering method.",
+			};
+		return {
+			name: "Queue",
+			delivery: "Unsupported for ACP v1: ACP v1 exposes no follow-up queue method.",
+		};
+	}
 	if (harness !== "codex") return OPERATION_WORDS[op];
 	if (op === "stop")
 		return {
@@ -661,7 +744,10 @@ export function operationWordsFor(
 }
 
 /** One line for an intervention's state, saying no more than is known. */
-export function interventionWords(i: WorkbenchIntervention, harness: "pi" | "codex" | undefined = "pi"): string {
+export function interventionWords(
+	i: WorkbenchIntervention,
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
+): string {
 	const name = harnessDisplayName(harness);
 	const state: InterventionState = i.state;
 	switch (state) {
@@ -691,8 +777,20 @@ export function interventionWords(i: WorkbenchIntervention, harness: "pi" | "cod
 }
 export function runEndWordsFor(
 	end: "completed" | "aborted" | "failed" | "unclassified",
-	harness: "pi" | "codex" | undefined = "pi",
+	harness: "pi" | "codex" | "acp" | undefined = "pi",
 ): string {
+	if (harness === "acp") {
+		switch (end) {
+			case "completed":
+				return "has ended: completed, as the ACP agent reported";
+			case "aborted":
+				return "has ended: cancelled, as the ACP agent reported";
+			case "failed":
+				return "has ended: failed, as the ACP agent reported";
+			case "unclassified":
+				return "has ended with no classified outcome: the ACP agent reported no terminal stop reason";
+		}
+	}
 	if (harness !== "codex") return RUN_END_WORDS[end];
 	switch (end) {
 		case "completed":

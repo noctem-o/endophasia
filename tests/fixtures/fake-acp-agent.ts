@@ -2,7 +2,7 @@
 // network or credentials. `FAKE_ACP_MODE` picks the behaviour; `FAKE_ACP_OUT` (optional) is a file the agent appends
 // JSON lines to, so a test can see what the agent itself observed (a permission outcome, a pid).
 import { spawn } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 
@@ -23,8 +23,9 @@ if (mode === "grandchild" || mode === "ignore-sigterm") {
 note({ leakProbe: process.env.ENDO_ACP_LEAK_PROBE ?? null });
 
 let cancelled: (() => void) | undefined;
+let liveTurnCounter = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const sessionId = "fake-session-1";
+const sessionId = process.env.FAKE_ACP_SESSION_ID ?? "fake-session-1";
 // Which optional session methods the agent advertises (FAKE_ACP_CAPS=list,resume,close) and what it reports at open.
 const caps = new Set((process.env.FAKE_ACP_CAPS ?? "").split(",").filter(Boolean));
 const sessionCapabilities: Record<string, unknown> = {};
@@ -81,6 +82,8 @@ const agent = acp
 	.onRequest(acp.methods.agent.session.new, () => {
 		if (mode === "exit-after-init") process.exit(3);
 		if (mode === "new-refuse") throw new acp.RequestError(-32002, "SECRET-NEW-REFUSAL");
+		if (mode === "auth-refuse") throw new acp.RequestError(-32000, "401 unauthorized: \x1b[2Jlogin required");
+		if (mode === "init-missing-session-id") return {} as never;
 		// The agent's stdout closes while the process lives on.
 		if (mode === "close-stdout") setTimeout(() => process.stdout.end(), 50);
 		// Answers, then dies at once.
@@ -155,6 +158,378 @@ const agent = acp
 	.onRequest(acp.methods.agent.session.prompt, async (ctx) => {
 		const update = (u: Record<string, unknown>) =>
 			ctx.client.notify(acp.methods.client.session.update, { sessionId, update: u } as never);
+		const promptText = Array.isArray(ctx.params?.prompt)
+			? ctx.params.prompt
+					.map((b: unknown) =>
+						typeof b === "object" && b !== null && (b as Record<string, unknown>).type === "text"
+							? String((b as Record<string, unknown>).text ?? "")
+							: "",
+					)
+					.join("")
+			: "";
+		if (mode === "live-user-chunks") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			note({ liveUserChunksTurn: turn, pid: process.pid, sessionId, promptText });
+			if (promptText === "NO_OUTPUT_REFUSAL") {
+				return { stopReason: "refusal" as const };
+			}
+			if (promptText === "NO_OUTPUT_CANCELLED") {
+				return { stopReason: "cancelled" as const };
+			}
+			if (promptText === "NO_OUTPUT_MAX_TOKENS") {
+				return { stopReason: "max_tokens" as const };
+			}
+			if (promptText === "hello") {
+				// Manifestations A + B + C in one real JSON-RPC turn:
+				// 1. Same explicit messageId "nat-m1" starts with matching prefix "hello", interrupted by plan & tool,
+				//    then finishes with " world" -> complete native message "hello world" (never " world").
+				// 2. Distinct explicit messageId "nat-m2" sends "second" -> distinct native message (never merged).
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m1",
+					content: { type: "text", text: "hello" },
+				});
+				await update({
+					sessionUpdate: "plan",
+					entries: [{ content: "Check context", priority: "medium", status: "in_progress" }],
+				});
+				await update({
+					sessionUpdate: "tool_call",
+					toolCallId: `uc_tool_${turn}`,
+					name: "fs_read",
+					kind: "read",
+					status: "pending",
+					locations: [{ path: "/repo/doc.md" }],
+				});
+				await update({
+					sessionUpdate: "tool_call_update",
+					toolCallId: `uc_tool_${turn}`,
+					status: "completed",
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m1",
+					content: { type: "text", text: " world" },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m2",
+					content: { type: "text", text: "second" },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Turn 1 reply" },
+				});
+				return { stopReason: "end_turn" as const };
+			}
+			if (promptText === "exact echo prompt") {
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m3",
+					content: { type: "text", text: "exact " },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m3",
+					content: { type: "text", text: "echo prompt" },
+				});
+				return { stopReason: "cancelled" as const };
+			}
+			if (promptText === "fail prompt") {
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m4",
+					content: { type: "text", text: "fail " },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m4",
+					content: { type: "text", text: "divergent" },
+				});
+				throw new acp.RequestError(-32000, "SECRET-USER-CHUNK-ERROR");
+			}
+			if (promptText === "oversized-echo-boundary") {
+				// ACP-LIVE-REMEDIATION-004: oversized native messageId (> 1024 bytes) followed by a distinct
+				// bounded-ID native message matching the local prompt. Echo eligibility must be retired by
+				// the oversized-ID degradation path so all three user rows survive end-to-end.
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "x".repeat(1025),
+					content: { type: "text", text: "oversized-other" },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-bounded-match",
+					content: { type: "text", text: "oversized-echo-boundary" },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Oversized boundary reply" },
+				});
+				return { stopReason: "end_turn" as const };
+			}
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Successor reply ${turn}` },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-multi") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			note({ liveTurn: turn, pid: process.pid, sessionId, promptText });
+			if (promptText.includes("FAIL_AFTER_PARTIAL")) {
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `Partial turn ${turn} before error` },
+				});
+				throw new acp.RequestError(-32000, "SECRET-PROMPT-ERROR");
+			}
+			if (promptText.includes("CANCEL_AFTER_PARTIAL")) {
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `Partial turn ${turn} before cancel` },
+				});
+				return { stopReason: "cancelled" as const };
+			}
+			await update({
+				sessionUpdate: "agent_thought_chunk",
+				content: { type: "text", text: `Runtime thought for turn ${turn}` },
+			});
+			await update({
+				sessionUpdate: "tool_call",
+				toolCallId: `call_turn_${turn}`,
+				title: "read_workspace",
+				kind: "read",
+				status: "pending",
+				locations: [{ path: "/workspace/README.md" }],
+			});
+			await update({
+				sessionUpdate: "tool_call_update",
+				toolCallId: `call_turn_${turn}`,
+				status: "completed",
+			});
+			await update({
+				sessionUpdate: "plan",
+				entries: [
+					{ content: `Step ${turn}A`, priority: "high", status: "completed" },
+					{ content: `Step ${turn}B`, priority: "medium", status: "in_progress" },
+				],
+			});
+			await update({
+				sessionUpdate: "current_mode_update",
+				currentModeId: "code",
+			});
+			await update({
+				sessionUpdate: "usage_update",
+				used: 1200 * turn,
+				size: 128000,
+				cost: { amount: Number((0.02 * turn).toFixed(2)), currency: "USD" },
+			});
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `ACP turn ${turn} reply: ` },
+			});
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: promptText },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			note({ liveTurn: turn, pid: process.pid, sessionId, promptText });
+			await update({
+				sessionUpdate: "agent_thought_chunk",
+				content: { type: "text", text: "Need permission before running command" },
+			});
+			await update({
+				sessionUpdate: "tool_call",
+				toolCallId: `perm_call_${turn}`,
+				title: "run_shell_check",
+				kind: "execute",
+				status: "pending",
+			});
+			const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: { toolCallId: `perm_call_${turn}`, title: "run_shell_check", kind: "execute" },
+				options: [
+					{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+					{ kind: "allow_always", name: "Allow always", optionId: "opt_allow_always" },
+					{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+					{ kind: "reject_always", name: "Deny always", optionId: "opt_reject_always" },
+				],
+			});
+			note({ permissionOutcome: response.outcome });
+			await update({
+				sessionUpdate: "tool_call_update",
+				toolCallId: `perm_call_${turn}`,
+				status:
+					response.outcome.outcome === "selected" && response.outcome.optionId === "opt_allow_once"
+						? "completed"
+						: "failed",
+			});
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Permission outcome: ${JSON.stringify(response.outcome)}` },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-open-truncate") {
+			liveTurnCounter += 1;
+			// 35 alternating parts (17 thought/text pairs = 34, plus a 35th thought split across 3 chunks):
+			// keeps 32 parts and drops 3 parts (33, 34, 35) while open AND when settled.
+			for (let i = 0; i < 17; i += 1) {
+				await update({
+					sessionUpdate: "agent_thought_chunk",
+					content: { type: "text", text: `open-thought-${i}` },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: `open-text-${i}` },
+				});
+			}
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-a" } });
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-b" } });
+			await update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "dropped-35-c" } });
+			const triggerFile = process.env.FAKE_ACP_TRIGGER_FILE;
+			if (triggerFile) {
+				while (!existsSync(triggerFile)) {
+					await sleep(25);
+				}
+			}
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-flood") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			const count = turn === 1 ? Number(process.env.FAKE_ACP_FLOOD_COUNT ?? "12") : 1;
+			const requests = Array.from({ length: count }, (_, i) =>
+				ctx.client
+					.request(acp.methods.client.session.requestPermission, {
+						sessionId,
+						toolCall: {
+							toolCallId: `flood_call_${turn}_${i}`,
+							title: `SECRET_PERM_LABEL_${turn}_${i}`,
+							kind: "execute",
+						},
+						options: [
+							{ kind: "allow_once", name: `Allow once ${i}`, optionId: `opt_allow_${i}` },
+							{ kind: "reject_once", name: `Reject once ${i}`, optionId: `opt_reject_${i}` },
+						],
+					})
+					.then((response) => ({ index: i, outcome: response.outcome })),
+			);
+			const results = await Promise.all(requests);
+			note({ turn, floodOutcomes: results });
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Flood turn ${turn} settled (${results.length} requests)` },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-excessive-options") {
+			liveTurnCounter += 1;
+			const options = Array.from({ length: 20 }, (_, i) => ({
+				kind: (i % 2 === 0 ? "allow_once" : "reject_once") as "allow_once" | "reject_once",
+				name: `SECRET_OPT_${i}`,
+				optionId: `opt_${i}`,
+			}));
+			const response = (await ctx.client.request(acp.methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: { toolCallId: "excessive_opt_call", title: "SECRET_EXCESSIVE_TOOL", kind: "execute" },
+				options,
+			})) as { outcome: unknown };
+			note({ excessiveOptionsOutcome: response.outcome });
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-only-always") {
+			const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: { toolCallId: "perm_always_only", title: "always_only_tool", kind: "execute" },
+				options: [{ kind: "allow_always", name: "Allow always", optionId: "opt_allow_always" }],
+			});
+			note({ permissionOutcome: response.outcome });
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-empty") {
+			const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: { toolCallId: "perm_empty", title: "empty_opts" },
+				options: [],
+			});
+			note({ permissionOutcome: response.outcome });
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-hold") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			note({ liveHoldStarted: turn, pid: process.pid, promptText });
+			await update({
+				sessionUpdate: "agent_thought_chunk",
+				content: { type: "text", text: `Holding turn ${turn}` },
+			});
+			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
+			let wasCancelled = false;
+			await new Promise<void>((resolve) => {
+				cancelled = () => {
+					wasCancelled = true;
+					resolve();
+				};
+				if (trigger !== undefined) {
+					const iv = setInterval(() => {
+						if (existsSync(trigger)) {
+							clearInterval(iv);
+							resolve();
+						}
+					}, 15);
+				}
+			});
+			if (wasCancelled && process.env.FAKE_ACP_IGNORE_CANCEL !== "1") {
+				return { stopReason: "cancelled" as const };
+			}
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Released turn ${turn}: ${promptText}` },
+			});
+			if (promptText.includes("STOP_MAX_TOKENS")) return { stopReason: "max_tokens" as const };
+			if (promptText.includes("STOP_REFUSAL")) return { stopReason: "refusal" as const };
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "excessive-line") {
+			const len = Number(process.env.FAKE_ACP_LINE_BYTES ?? 5 * 1024 * 1024);
+			process.stdout.write(`${"x".repeat(len)}\n`);
+			await sleep(50);
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "foreign-session-update") {
+			await ctx.client.notify(acp.methods.client.session.update, {
+				sessionId: "foreign-other-session",
+				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "FOREIGN-LEAK-CANARY" } },
+			} as never);
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: "OWN-SESSION-REPLY" },
+			});
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "unsupported-content") {
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "image", data: "AAAA", mimeType: "image/png" },
+			});
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "resource_link", name: "spec", uri: "file:///tmp/spec.md" },
+			});
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: " done" },
+			});
+			return { stopReason: "end_turn" as const };
+		}
 		await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "SECRET-AGENT-TEXT" } });
 		await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "more" } });
 		await update({

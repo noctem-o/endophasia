@@ -180,10 +180,66 @@ export interface CodexStatusInfo {
 	pendingNativeApprovals: CodexPendingNativeApproval[];
 	recentNativeApprovals: CodexRecentNativeApproval[];
 }
+export interface AcpPendingNativePermissionOption {
+	optionId: string;
+	name: string;
+	kind: string;
+	oneShot: boolean;
+}
+export interface AcpPendingNativePermission {
+	requestId: string;
+	toolCallId: string | null;
+	toolTitle: string | null;
+	toolKind: string | null;
+	summary: string;
+	offersPersistentPolicy: boolean;
+	options: AcpPendingNativePermissionOption[];
+}
+export interface AcpRecentNativePermission {
+	requestId: string;
+	toolCallId: string | null;
+	resolution: "accepted" | "declined" | "cancelled";
+	chosenOptionKind: string | null;
+	code: string | null;
+	resolvedAtMs: number;
+}
+export interface AcpStatusInfo {
+	protocolVersion: number | null;
+	agentName: string | null;
+	agentTitle: string | null;
+	agentVersion: string | null;
+	fingerprintConfidence: "strong" | "reduced" | "unidentified";
+	model: string | null;
+	currentModeId: string | null;
+	sessionId: string | null;
+	connectionReason: string | null;
+	cancelState:
+		| "none"
+		| "requested"
+		| "notification-sent"
+		| "agent-reported-cancelled"
+		| "completed-despite-cancel"
+		| "transport-lost"
+		| "process-ended";
+	lastStopReason: string | null;
+	contextUsage: {
+		used: number;
+		size: number;
+		cost: { amount: number; currency: string } | null;
+	} | null;
+	plan: {
+		total: number;
+		pending: number;
+		inProgress: number;
+		completed: number;
+	} | null;
+	pendingNativePermissions: AcpPendingNativePermission[];
+	recentNativePermissions: AcpRecentNativePermission[];
+}
 export interface WorkbenchStatus {
 	schemaVersion: "endo.workbench-status.v0";
 	launchId: string;
-	harness: "pi" | "codex";
+	harness: "pi" | "codex" | "acp";
 	connection: "connected" | "disconnected";
 	run: "active" | "idle" | "unknown";
 	session: string | null;
@@ -199,6 +255,7 @@ export interface WorkbenchStatus {
 	interventions: WorkbenchIntervention[];
 	transcript: { watermark: number; firstSeq: number };
 	codex?: CodexStatusInfo;
+	acp?: AcpStatusInfo;
 }
 /**
  * What a workspace host (`endo workspace open`, protocol/workspace-host.ts) answers on the status route: no harness, so no connection, run,
@@ -242,13 +299,15 @@ export type TranscriptItem =
 			from: number | null;
 	  }
 	| PrivateActivity
-	| { seq: number; kind: "run"; state: "started" | "ended" };
+	| { seq: number; kind: "run"; state: "started" | "ended"; stopReason?: string | null };
 export type TranscriptMessage = Extract<TranscriptItem, { kind: "message" }>;
 /** The assistant message being written, as the broker held it when the page read it. Replaced by the completed message. */
 export interface OpenMessage {
 	id: number;
 	afterSeq: number;
 	parts: MessagePart[];
+	truncated?: boolean;
+	partsDropped?: number;
 }
 /** What the source relays of model-provided reasoning: harness-neutral, said by the source, not inferred by the page. */
 export interface ReasoningRelay {
@@ -468,6 +527,77 @@ const codexInfo: Check = (c) =>
 		recentNativeApprovals: (x) => Array.isArray(x) && x.length <= 20 && list(codexRecentApproval)(x),
 	});
 
+const acpPermissionOption: Check = (o) =>
+	shape(o, {
+		optionId: text(128),
+		name: text(128),
+		kind: text(64),
+		oneShot: bool,
+	});
+const acpPendingPermission: Check = (p) =>
+	shape(p, {
+		requestId: text(128),
+		toolCallId: eitherNull(text(128)),
+		toolTitle: eitherNull(text(256)),
+		toolKind: eitherNull(text(64)),
+		summary: text(4096),
+		offersPersistentPolicy: bool,
+		options: (x) => Array.isArray(x) && x.length <= 12 && list(acpPermissionOption)(x),
+	});
+const acpRecentPermission: Check = (r) =>
+	shape(r, {
+		requestId: text(128),
+		toolCallId: eitherNull(text(128)),
+		resolution: one("accepted", "declined", "cancelled"),
+		chosenOptionKind: eitherNull(text(64)),
+		code: eitherNull(text(64)),
+		resolvedAtMs: count,
+	});
+const acpInfo: Check = (a) =>
+	shape(a, {
+		protocolVersion: eitherNull(count),
+		agentName: eitherNull(text(128)),
+		agentTitle: eitherNull(text(128)),
+		agentVersion: eitherNull(text(64)),
+		fingerprintConfidence: one("strong", "reduced", "unidentified"),
+		model: eitherNull(text(128)),
+		currentModeId: eitherNull(text(128)),
+		sessionId: eitherNull(text(256)),
+		connectionReason: eitherNull(text(300)),
+		cancelState: one(
+			"none",
+			"requested",
+			"notification-sent",
+			"agent-reported-cancelled",
+			"completed-despite-cancel",
+			"transport-lost",
+			"process-ended",
+		),
+		lastStopReason: eitherNull(text(64)),
+		contextUsage: eitherNull((u) =>
+			shape(u, {
+				used: count,
+				size: count,
+				cost: eitherNull((c) =>
+					shape(c, {
+						amount: (n) => typeof n === "number" && Number.isFinite(n) && n >= 0,
+						currency: text(16),
+					}),
+				),
+			}),
+		),
+		plan: eitherNull((p) =>
+			shape(p, {
+				total: count,
+				pending: count,
+				inProgress: count,
+				completed: count,
+			}),
+		),
+		pendingNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpPendingPermission)(x),
+		recentNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpRecentPermission)(x),
+	});
+
 const statusBase = {
 	schemaVersion: one("endo.workbench-status.v0"),
 	launchId: (x: unknown) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
@@ -491,7 +621,8 @@ export function readWorkbenchStatus(v: unknown, scoped = false): WorkbenchStatus
 			? { ...base, target: eitherNull((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) }
 			: base;
 	return shape(v, { ...fields, harness: one("pi") }) ||
-		shape(v, { ...fields, harness: one("codex"), codex: codexInfo })
+		shape(v, { ...fields, harness: one("codex"), codex: codexInfo }) ||
+		shape(v, { ...fields, harness: one("acp"), acp: acpInfo })
 		? (v as unknown as WorkbenchStatus)
 		: null;
 }
@@ -516,6 +647,10 @@ const reasoningConsistent = (r: ReasoningPart): boolean =>
 		? r.text.length > 0 || r.truncated
 		: r.text === "" && !r.truncated && r.bytes === 0 && r.provenance === undefined;
 const parts: Check = (x) => Array.isArray(x) && x.length <= MAX_PARTS && list(part)(x);
+const runBase = { seq: (n: unknown) => count(n) && n >= 1, kind: one("run") };
+const runItem: Check = (v) =>
+	shape(v, { ...runBase, state: one("started", "ended") }) ||
+	shape(v, { ...runBase, state: one("ended"), stopReason: eitherNull(text(32)) });
 const item: Check = (v) =>
 	shape(v, {
 		seq: (n) => count(n) && n >= 1,
@@ -528,7 +663,13 @@ const item: Check = (v) =>
 		from: eitherNull((n) => count(n) && n >= 1),
 	}) ||
 	isPrivateActivity(v) ||
-	shape(v, { seq: (n) => count(n) && n >= 1, kind: one("run"), state: one("started", "ended") });
+	runItem(v);
+
+const openBase = { id: (n: unknown) => count(n) && n >= 1, afterSeq: count, parts };
+const openMessage: Check = (o) =>
+	shape(o, openBase) ||
+	(shape(o, { ...openBase, truncated: bool, partsDropped: count }) &&
+		((o.partsDropped as number) === 0 || (o.truncated as boolean)));
 
 export function readWorkbenchTranscript(v: unknown): WorkbenchTranscript | null {
 	if (
@@ -541,7 +682,7 @@ export function readWorkbenchTranscript(v: unknown): WorkbenchTranscript | null 
 			firstSeq: count,
 			evicted: count,
 			more: bool,
-			open: eitherNull((o) => shape(o, { id: (n) => count(n) && n >= 1, afterSeq: count, parts })),
+			open: eitherNull(openMessage),
 			reasoning: (r) =>
 				shape(r, { relay: one("relayed", "withheld", "unsupported"), reason: eitherNull(text(400)) }),
 		})
@@ -644,7 +785,7 @@ export const ATTEMPT_REFUSAL_WORDS: Readonly<Record<AttemptRefusal, string>> = {
 export interface WorkbenchAuthority {
 	schemaVersion: "endo.workbench-authority.v0";
 	launchId: string;
-	harness: "pi" | "codex";
+	harness: "pi" | "codex" | "acp";
 	mode: { requested: InteractionMode; effective: InteractionMode; reason: string | null };
 	protection: {
 		profile: ProtectionProfile;
@@ -702,7 +843,7 @@ const authorityRecord: Check = (v) =>
 	shape(v, {
 		schemaVersion: one("endo.workbench-authority.v0"),
 		launchId: (x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
-		harness: one("pi", "codex"),
+		harness: one("pi", "codex", "acp"),
 		mode: (m) =>
 			shape(m, { requested: INTERACTION_MODE, effective: INTERACTION_MODE, reason: eitherNull(text(400)) }),
 		protection: (p) =>

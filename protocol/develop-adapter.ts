@@ -221,6 +221,7 @@ export type EndoAdapterRuntimeFingerprintRefV0 =
 export type EndoAdapterNativeSessionRefV0 =
 	| { kind: "pi-session"; sessionId: string }
 	| { kind: "codex-thread"; threadId: string; sessionTreeId: string | null }
+	| { kind: "acp-session"; sessionId: string }
 	| { kind: "opaque"; value: string };
 
 export interface EndoAdapterSessionIdentityV0 {
@@ -328,6 +329,7 @@ export const ENDO_GOVERNED_CONTROL_PATHS_V0: Readonly<
 	Object.assign(Object.create(null) as Record<string, { readonly source: string; readonly family: string }>, {
 		"pi-workbench-broker": Object.freeze({ source: "pi-live", family: "pi" }),
 		"codex-live-controller": Object.freeze({ source: "codex-live", family: "codex" }),
+		"acp-live-controller": Object.freeze({ source: "acp-live", family: "acp" }),
 	}),
 );
 
@@ -875,6 +877,9 @@ export function endoDevelopAdapterDescriptorProblemV0(
 				(r.sessionTreeId !== null && !isSafeText(r.sessionTreeId, 256))
 			)
 				return "session.nativeRef: invalid codex-thread";
+		} else if (r.kind === "acp-session") {
+			if (!exactKeys(r, ["kind", "sessionId"]) || !isSafeText(r.sessionId, 256))
+				return "session.nativeRef: invalid acp-session";
 		} else if (r.kind === "opaque") {
 			if (!exactKeys(r, ["kind", "value"]) || !isSafeText(r.value, 256)) return "session.nativeRef: invalid opaque";
 		} else {

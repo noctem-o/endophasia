@@ -25,15 +25,20 @@ export function endoVersionV0(from: string = dirname(fileURLToPath(import.meta.u
 }
 
 export const ENDO_USAGE_LINE_V0 =
-	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|codex|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
+	"usage: endo <doctor|status|store|events|ingest|ledger|artifacts|harness|develop|codex|acp|dsh|trajectory|digest-key|studio|workspace|proxy|replay|experiment|steer|project|task|attempt|assign|dep|candidate|worktree|review|coordinator|schedule|scheduler|resource|advisory> ...";
 
 export const ENDO_DEVELOP_USAGE_V0 =
-	"usage: endo develop [<root> | --root dir] [--harness pi|codex] [--cwd dir] [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory]\n" +
+	"usage: endo develop [<root> | --root dir] [--harness pi|codex|acp] [--cwd dir] [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory]\n" +
 	"       Pi: [--pi path] [--provider p --model m] [--tools a,b|none]\n" +
-	"       Codex: [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]";
+	"       Codex: [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]\n" +
+	"       ACP: --agent-command <cmd> [--agent-arg <arg>]... [--env-pass <VAR>]... [--attachment id] [-- <agent-args...>]";
 
 export const ENDO_CODEX_SESSION_USAGE_V0 =
 	"usage: endo codex session [<root> | --root dir] --cwd <dir> [--attachment id] [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]\n" +
+	"       --workbench [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory] (defaults --cwd to the current directory)";
+
+export const ENDO_ACP_SESSION_USAGE_V0 =
+	"usage: endo acp session [<root> | --root dir] --agent-command <cmd> [--agent-arg <arg>]... [--env-pass <VAR>]... --cwd <dir> [--attachment id] [-- <agent-args...>]\n" +
 	"       --workbench [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory] (defaults --cwd to the current directory)";
 
 export function endoIsHelpV0(argv: readonly string[]): boolean {
@@ -188,13 +193,15 @@ Commands that write to a store:
   steer <propose|authorize|apply|status|close> <root> ...
 
 Commands that run a prompted agent session or an experiment:
-  develop [<root> | --root dir] [--harness pi|codex] [--cwd dir] [--project id] [--pi path] ...
+  develop [<root> | --root dir] [--harness pi|codex|acp] [--cwd dir] [--project id] [--pi path] ...
                                      the live workbench, in one word: "harness attach ... --control --workbench", without --prompt.
                                      Needs no registered project and no task. Pair the page with a code this terminal marks as carrying
                                      authority ("control") and it sends prompts, steers, queues and interruptions without asking here for the
                                      rest of the session; until then, and for everything else, each request is approved on this terminal.
                                      With --harness codex (or "codex session --workbench"), the same, on a live Codex App Server session: native
                                      Codex approvals stay one-time and are never covered by that authority.
+                                     With --harness acp --agent-command <cmd> (or "acp session --workbench"), launches an explicit ACP v1 agent
+                                     process directly (idle-only prompts; native ACP permission requests stay one-time on this terminal).
                                      [--mode everyday|strict|protected] the interaction mode (default everyday; "strict" approves every send here;
                                      "protected" is everyday with the restricted protection profile)
                                      [--protection none|workspace|restricted] what must bound the agent. A profile that is not observed as

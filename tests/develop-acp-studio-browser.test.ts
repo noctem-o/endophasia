@@ -427,4 +427,59 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(metas[2]).toBeNull();
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
+
+	it("preserves native user-message identity and historical no-output refusal stop reason in Chromium (R04 & R03)", async () => {
+		const root = tempRoot("endo-acp-browser-r04-store-");
+		initEndoEventStoreV0(root);
+		const acpDir = tempRoot("endo-acp-browser-r04-ws-");
+		mkdirSync(acpDir, { recursive: true });
+
+		const acp = await openAcpFixture(root, acpDir, "live-user-chunks");
+		owned.push(async () => {
+			await acp.close();
+		});
+
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			model: acp.adapter.liveView().reportedModel,
+			recording: "available",
+			broker: acp.broker,
+		});
+		if (!acpReg.ok) throw new Error("failed to register acp test attachment");
+
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		await page.waitFor(exists(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`));
+		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+
+		// Turn 1 (R03): No-output refusal -> must render warning on run-ended marker with ZERO empty assistant message!
+		await fill(page, composer, "NO_OUTPUT_REFUSAL");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(exists('[data-testid=run-marker][data-stop-reason="refusal"]'), 15_000);
+		expect(await page.eval<number>(`document.querySelectorAll("[data-testid=turn-assistant]").length`)).toBe(0);
+
+		// Turn 2 (R04): Local "hello" + native "nat-m1" ("hello" + plan/tool + " world") + distinct "nat-m2" ("second")!
+		await fill(page, composer, "hello");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.querySelectorAll("[data-testid=turn-assistant]").length === 1`, 15_000);
+
+		const renderedUsers = await page.eval<string[]>(
+			`Array.from(document.querySelectorAll("[data-testid=turn-user] .turn-text")).map((el) => el.textContent ?? "")`,
+		);
+		expect(renderedUsers).toEqual(["NO_OUTPUT_REFUSAL", "hello", "hello world", "second"]);
+
+		// Turn 1's historical no-output refusal warning STILL persists on its run marker after Turn 2 ended normally!
+		const refusalMarkerText = await page.eval<string>(
+			`${exists('[data-testid=run-marker][data-stop-reason="refusal"]')}.innerText`,
+		);
+		expect(refusalMarkerText).toContain("refusal (reported): the runtime declined to complete this turn");
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
 });

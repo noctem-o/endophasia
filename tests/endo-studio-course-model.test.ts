@@ -232,6 +232,19 @@ describe("the live course", () => {
 			expect(limitedRun[0]!.reportedCancelled).toBe(false);
 			expect(runWords(limitedRun[0]!)).toBe(`ended · 0 tool calls · a message reported ${reason}`);
 		}
+
+		// No-output turns preserve native stopReason at the run-ended boundary without needing an assistant message:
+		const noOutputRefusal = runsOf(
+			[run(1, "started"), { seq: 2, kind: "run", state: "ended", stopReason: "refusal" }],
+			[],
+		);
+		expect(noOutputRefusal[0]!.stopReason).toBe("refusal");
+		expect(runWords(noOutputRefusal[0]!)).toBe("ended · 0 tool calls · run ended: refusal (reported)");
+		const noOutputEndTurn = runsOf(
+			[run(1, "started"), { seq: 2, kind: "run", state: "ended", stopReason: "end_turn" }],
+			[],
+		);
+		expect(runWords(noOutputEndTurn[0]!)).toBe("ended · 0 tool calls");
 	});
 });
 

@@ -33,7 +33,13 @@ import {
 } from "../adapters/acp/client.ts";
 import { AcpLiveControllerV0 } from "../adapters/acp/controller.ts";
 import { AcpDevelopAdapterV0, type AcpNativePermissionHandlerV0 } from "../adapters/acp/develop-adapter.ts";
-import { AcpLiveTranscriptV0, LIVE_TRANSCRIPT_SCHEMA_V3 } from "../adapters/acp/live-transcript.ts";
+import {
+	ACP_USER_MESSAGE_MAX_OPEN_V0,
+	ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0,
+	AcpLiveTranscriptV0,
+	LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0,
+	LIVE_TRANSCRIPT_SCHEMA_V3,
+} from "../adapters/acp/live-transcript.ts";
 import {
 	ACP_MAX_PENDING_PERMISSION_BYTES_V0,
 	buildAcpNativePermissionDecisionV0,
@@ -51,6 +57,7 @@ import { PiRpcClientV0 } from "../adapters/pi/rpc.ts";
 import { CancellableTerminalPromptQueueV0, formatAcpOpenErrorV0, sanitizeAcpTerminalDiagnosticV0 } from "../cli/acp.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { runsOf, runWords } from "../studio-ui/src/model/course.ts";
 import { initialWorkbench, MAX_ITEMS, reduceWorkbench, type WorkbenchState } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchTranscript, type WorkbenchStatus } from "../studio-ui/src/model/workbench-wire.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -2138,4 +2145,543 @@ describe("D06 — Generic startup diagnostic sanitisation", () => {
 		expect(cleanGeneric.length).toBeLessThanOrEqual(600);
 		expect(hasUnsafeControls(cleanGeneric)).toBe(false);
 	}, 30_000);
+});
+
+// ===============================================================================================================
+// R04 — Native user-message identity, bounded assembly, and echo deduplication (ACP-LIVE-REMEDIATION-003)
+// ===============================================================================================================
+
+describe("R04 — Native user-message identity, bounded assembly, and echo deduplication", () => {
+	const userTexts = (state: WorkbenchState): Array<{ text: string; truncated: boolean }> =>
+		state.items
+			.filter(
+				(i): i is Extract<WorkbenchState["items"][number], { kind: "message" }> =>
+					i.kind === "message" && i.role === "user",
+			)
+			.map((m) => ({
+				text: m.parts.map((p) => p.text).join(""),
+				truncated: m.truncated,
+			}));
+
+	it("deduplicates eligible exact echoes across single, multi-chunk, partitioned, >32 KiB long, and consecutive turns without suppressing distinct messages", () => {
+		// 1. Exact single-chunk echo (with explicit ID).
+		const txSingle = new AcpLiveTranscriptV0();
+		txSingle.pushUserPrompt("hello");
+		txSingle.pushRunStarted();
+		txSingle.pushUserMessageChunk({ type: "text", text: "hello" }, "m-single");
+		txSingle.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txSingle))).toEqual([{ text: "hello", truncated: false }]);
+
+		// 2. Exact echo across 5 different chunk partitions of the same string -> all deduplicate identically!
+		const phrase = "alpha beta gamma delta";
+		const partitions = [
+			[phrase],
+			["alpha ", "beta ", "gamma ", "delta"],
+			["a", "lpha beta g", "amma d", "elta"],
+			["alpha beta gamma delta", ""],
+			phrase.split(""),
+		];
+		for (const parts of partitions) {
+			const tx = new AcpLiveTranscriptV0();
+			tx.pushUserPrompt(phrase);
+			tx.pushRunStarted();
+			for (const p of parts) tx.pushUserMessageChunk({ type: "text", text: p }, "m-part");
+			tx.pushRunEnded("end_turn");
+			expect(userTexts(readAndReduceAll(tx))).toEqual([{ text: phrase, truncated: false }]);
+		}
+
+		// 3. Exact long echo exceeding the 32 KiB display limit (36 KiB prompt split across 4 chunks):
+		const longPrompt = `${"L".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0)}TAIL_EXACT_MATCH_4096_${"Z".repeat(4000)}`;
+		const txLong = new AcpLiveTranscriptV0();
+		txLong.pushUserPrompt(longPrompt);
+		txLong.pushRunStarted();
+		txLong.pushUserMessageChunk({ type: "text", text: longPrompt.slice(0, 10_000) }, "m-long");
+		txLong.pushUserMessageChunk({ type: "text", text: longPrompt.slice(10_000, 32_768) }, "m-long");
+		txLong.pushUserMessageChunk({ type: "text", text: longPrompt.slice(32_768, 35_000) }, "m-long");
+		txLong.pushUserMessageChunk({ type: "text", text: longPrompt.slice(35_000) }, "m-long");
+		txLong.pushRunEnded("end_turn");
+		const longUsers = userTexts(readAndReduceAll(txLong));
+		expect(longUsers).toHaveLength(1);
+		expect(longUsers[0]!.truncated).toBe(true);
+		expect(Buffer.byteLength(longUsers[0]!.text, "utf8")).toBe(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
+
+		// 4. Consecutive turns with identical local prompts: each turn deduplicates its own echo (2 total, 1 per turn).
+		const txTwoTurns = new AcpLiveTranscriptV0();
+		for (const turnId of ["m-turn-1", "m-turn-2"]) {
+			txTwoTurns.pushUserPrompt("same prompt");
+			txTwoTurns.pushRunStarted();
+			txTwoTurns.pushUserMessageChunk({ type: "text", text: "same " }, turnId);
+			txTwoTurns.pushUserMessageChunk({ type: "text", text: "prompt" }, turnId);
+			txTwoTurns.pushRunEnded("end_turn");
+		}
+		expect(userTexts(readAndReduceAll(txTwoTurns))).toEqual([
+			{ text: "same prompt", truncated: false },
+			{ text: "same prompt", truncated: false },
+		]);
+
+		// 5. Repeated native messages with identical text but DISTINCT explicit IDs:
+		//    First ("msg-a") deduplicates as eligible local echo; second ("msg-b") MUST be preserved!
+		const txRepeated = new AcpLiveTranscriptV0();
+		txRepeated.pushUserPrompt("hello");
+		txRepeated.pushRunStarted();
+		txRepeated.pushUserMessageChunk({ type: "text", text: "hello" }, "msg-a");
+		txRepeated.pushUserMessageChunk({ type: "text", text: "hello" }, "msg-b");
+		txRepeated.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txRepeated))).toEqual([
+			{ text: "hello", truncated: false },
+			{ text: "hello", truncated: false },
+		]);
+	});
+
+	it("never suppresses prematurely on matching prefixes or identical 32 KiB truncated display prefixes (Manifestations A & D)", () => {
+		// Manifestation A: local "hello", native chunks "hello" + " world" with same explicit messageId!
+		const txA = new AcpLiveTranscriptV0();
+		let incA = makePairedAcpState();
+		txA.pushUserPrompt("hello");
+		txA.pushRunStarted();
+		incA = stepIncrementalRead(txA, incA);
+		txA.pushUserMessageChunk({ type: "text", text: "hello" }, "m-a");
+		incA = stepIncrementalRead(txA, incA);
+		// Mid-stream before completion, only the local committed prompt is visible (NO fragment, NO premature suppression).
+		expect(userTexts(incA)).toEqual([{ text: "hello", truncated: false }]);
+		txA.pushUserMessageChunk({ type: "text", text: " world" }, "m-a");
+		txA.pushRunEnded("end_turn");
+		incA = stepIncrementalRead(txA, incA);
+		const expectedA = [
+			{ text: "hello", truncated: false },
+			{ text: "hello world", truncated: false },
+		];
+		expect(userTexts(incA)).toEqual(expectedA);
+		expect(userTexts(readAndReduceAll(txA))).toEqual(expectedA);
+
+		// Matching prefix distributed across multiple chunks ("he" + "llo" + " there"):
+		const txMultiPref = new AcpLiveTranscriptV0();
+		txMultiPref.pushUserPrompt("hello");
+		txMultiPref.pushRunStarted();
+		txMultiPref.pushUserMessageChunk({ type: "text", text: "he" }, "m-mp");
+		txMultiPref.pushUserMessageChunk({ type: "text", text: "llo" }, "m-mp");
+		txMultiPref.pushUserMessageChunk({ type: "text", text: " there" }, "m-mp");
+		txMultiPref.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txMultiPref))).toEqual([
+			{ text: "hello", truncated: false },
+			{ text: "hello there", truncated: false },
+		]);
+
+		// Divergence before display limit:
+		const txShortDiv = new AcpLiveTranscriptV0();
+		txShortDiv.pushUserPrompt(`${"a".repeat(100)}X`);
+		txShortDiv.pushRunStarted();
+		txShortDiv.pushUserMessageChunk({ type: "text", text: "a".repeat(100) }, "m-sd");
+		txShortDiv.pushUserMessageChunk({ type: "text", text: "Y" }, "m-sd");
+		txShortDiv.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txShortDiv))).toEqual([
+			{ text: `${"a".repeat(100)}X`, truncated: false },
+			{ text: `${"a".repeat(100)}Y`, truncated: false },
+		]);
+
+		// Manifestation D: two different complete messages sharing an identical 32 KiB display prefix AND identical length!
+		const prefix33k = "P".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 + 1024);
+		const txD = new AcpLiveTranscriptV0();
+		txD.pushUserPrompt(`${prefix33k}A`);
+		txD.pushRunStarted();
+		txD.pushUserMessageChunk({ type: "text", text: prefix33k.slice(0, 20_000) }, "m-d");
+		txD.pushUserMessageChunk({ type: "text", text: `${prefix33k.slice(20_000)}B` }, "m-d");
+		txD.pushRunEnded("end_turn");
+		const usersD = userTexts(readAndReduceAll(txD));
+		expect(usersD).toHaveLength(2);
+		expect(usersD[0]!.truncated).toBe(true);
+		expect(usersD[1]!.truncated).toBe(true);
+		expect(usersD[0]!.text).toBe("P".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0));
+		expect(usersD[1]!.text).toBe("P".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0));
+
+		// Different lengths with identical 32 KiB display prefix:
+		const txLen = new AcpLiveTranscriptV0();
+		txLen.pushUserPrompt("Q".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 + 50));
+		txLen.pushRunStarted();
+		txLen.pushUserMessageChunk({ type: "text", text: "Q".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 + 100) }, "m-l");
+		txLen.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txLen))).toHaveLength(2);
+
+		// Non-text block `{ type: "image" }` is NEVER suppressed even if local prompt literally equals its placeholder text:
+		const txNonText = new AcpLiveTranscriptV0();
+		txNonText.pushUserPrompt("[unsupported content: image]");
+		txNonText.pushRunStarted();
+		txNonText.pushUserMessageChunk({ type: "image", mimeType: "image/png", data: "AAAA" }, "m-img");
+		txNonText.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txNonText))).toEqual([
+			{ text: "[unsupported content: image]", truncated: false },
+			{ text: "[unsupported content: image]", truncated: false },
+		]);
+	});
+
+	it("preserves explicit native message grouping across intervening activity, separates distinct/opaque IDs, and degrades oversized IDs honestly (Manifestations B & C)", () => {
+		// Manifestation B: distinct explicit message IDs MUST produce distinct messages (never "firstsecond")!
+		const txB = new AcpLiveTranscriptV0();
+		txB.pushRunStarted();
+		txB.pushUserMessageChunk({ type: "text", text: "first" }, "msg-a");
+		txB.pushUserMessageChunk({ type: "text", text: "second" }, "msg-b");
+		txB.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txB))).toEqual([
+			{ text: "first", truncated: false },
+			{ text: "second", truncated: false },
+		]);
+
+		// Manifestation C: same explicit messageId across intervening assistant text, runtime thought, tool, and plan!
+		const txC = new AcpLiveTranscriptV0();
+		let incC = makePairedAcpState();
+		txC.pushRunStarted();
+		txC.pushUserMessageChunk({ type: "text", text: "part1-" }, "msg-split");
+		incC = stepIncrementalRead(txC, incC);
+		txC.pushAgentThoughtChunk({ type: "text", text: "thinking" });
+		txC.pushToolUpdate("tool_call", { toolCallId: "tc-1", kind: "read", title: "r", status: "pending" });
+		txC.pushToolUpdate("tool_call_update", { toolCallId: "tc-1", status: "completed" });
+		incC = stepIncrementalRead(txC, incC);
+		txC.pushUserMessageChunk({ type: "text", text: "part2-" }, "msg-split");
+		txC.pushPlanUpdate({ entries: [{ content: "step", priority: "low", status: "completed" }] });
+		txC.pushAgentMessageChunk({ type: "text", text: "assistant reply" });
+		incC = stepIncrementalRead(txC, incC);
+		txC.pushUserMessageChunk({ type: "text", text: "part3" }, "msg-split");
+		txC.pushRunEnded("end_turn");
+		incC = stepIncrementalRead(txC, incC);
+
+		for (const st of [incC, readAndReduceAll(txC)]) {
+			expect(userTexts(st)).toEqual([{ text: "part1-part2-part3", truncated: false }]);
+			const assistant = st.items.filter((i) => i.kind === "message" && i.role === "assistant");
+			expect(assistant).toHaveLength(1);
+			// Finalized user message precedes finalized assistant message in transcript order:
+			const userIdx = st.items.findIndex((i) => i.kind === "message" && i.role === "user");
+			const asstIdx = st.items.findIndex((i) => i.kind === "message" && i.role === "assistant");
+			expect(userIdx).toBeGreaterThan(-1);
+			expect(userIdx).toBeLessThan(asstIdx);
+		}
+
+		// Interleaved / reused explicit ID ("m1" -> "m2" -> "m1"): change of ID starts a new message per ACP v1 schema.
+		const txInterleave = new AcpLiveTranscriptV0();
+		txInterleave.pushRunStarted();
+		txInterleave.pushUserMessageChunk({ type: "text", text: "a" }, "m1");
+		txInterleave.pushUserMessageChunk({ type: "text", text: "b" }, "m2");
+		txInterleave.pushUserMessageChunk({ type: "text", text: "c" }, "m1");
+		txInterleave.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txInterleave))).toEqual([
+			{ text: "a", truncated: false },
+			{ text: "b", truncated: false },
+			{ text: "c", truncated: false },
+		]);
+
+		// Distinct opaque IDs (never normalized or trimmed into aliases!):
+		const txOpaque = new AcpLiveTranscriptV0();
+		txOpaque.pushRunStarted();
+		txOpaque.pushUserMessageChunk({ type: "text", text: "one" }, "msg/1");
+		txOpaque.pushUserMessageChunk({ type: "text", text: "two" }, "msg 1");
+		txOpaque.pushUserMessageChunk({ type: "text", text: "three" }, " msg/1 ");
+		txOpaque.pushUserMessageChunk({ type: "text", text: "four" }, "msg:漢:🚀");
+		txOpaque.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txOpaque))).toEqual([
+			{ text: "one", truncated: false },
+			{ text: "two", truncated: false },
+			{ text: "three", truncated: false },
+			{ text: "four", truncated: false },
+		]);
+
+		// Oversized native IDs (> 1024 bytes): never retained, never merged, never suppressed, explicit degradation notice!
+		const txBigId = new AcpLiveTranscriptV0();
+		txBigId.pushUserPrompt("oversized-echo");
+		txBigId.pushRunStarted();
+		const bigId1 = `${"x".repeat(ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0)}1`;
+		const bigId2 = `${"x".repeat(ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0)}2`;
+		txBigId.pushUserMessageChunk({ type: "text", text: "oversized-echo" }, bigId1);
+		txBigId.pushUserMessageChunk({ type: "text", text: "second-big" }, bigId2);
+		expect(txBigId.userMessageStats()).toEqual({
+			openCount: 0,
+			retainedMessageIdBytes: 0,
+			degraded: true,
+			degradedReason: "user-message-id-too-large",
+		});
+		txBigId.pushRunEnded("end_turn");
+		const bigState = readAndReduceAll(txBigId);
+		expect(userTexts(bigState)).toEqual([
+			{ text: "oversized-echo", truncated: false },
+			{ text: "oversized-echo", truncated: false },
+			{ text: "second-big", truncated: false },
+		]);
+		expect(
+			bigState.items.filter((i) => i.kind === "activity" && i.name === "user_message_identity_degraded"),
+		).toHaveLength(1);
+	});
+
+	it("applies conservative fallback for missing messageId and transitions cleanly between identified and unidentified chunks", () => {
+		// 1. Native-only consecutive unidentified chunks -> 1 assembled message.
+		const txAnon = new AcpLiveTranscriptV0();
+		txAnon.pushRunStarted();
+		txAnon.pushUserMessageChunk({ type: "text", text: "part1 " });
+		txAnon.pushUserMessageChunk({ type: "text", text: "part2" }, null);
+		txAnon.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txAnon))).toEqual([{ text: "part1 part2", truncated: false }]);
+
+		// 2. Exact local echo without messageId -> deduplicated upon completion.
+		const txAnonEcho = new AcpLiveTranscriptV0();
+		txAnonEcho.pushUserPrompt("hello world");
+		txAnonEcho.pushRunStarted();
+		txAnonEcho.pushUserMessageChunk({ type: "text", text: "hello " });
+		txAnonEcho.pushUserMessageChunk({ type: "text", text: "world" });
+		txAnonEcho.pushAgentMessageChunk({ type: "text", text: "reply" });
+		txAnonEcho.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txAnonEcho))).toEqual([{ text: "hello world", truncated: false }]);
+
+		// 3. Divergent native message without messageId -> NO premature prefix suppression!
+		const txAnonDiv = new AcpLiveTranscriptV0();
+		txAnonDiv.pushUserPrompt("hello");
+		txAnonDiv.pushRunStarted();
+		txAnonDiv.pushUserMessageChunk({ type: "text", text: "hello" });
+		txAnonDiv.pushUserMessageChunk({ type: "text", text: " world" });
+		txAnonDiv.pushAgentMessageChunk({ type: "text", text: "reply" });
+		txAnonDiv.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txAnonDiv))).toEqual([
+			{ text: "hello", truncated: false },
+			{ text: "hello world", truncated: false },
+		]);
+
+		// 4. Transitions between identified and unidentified chunks + intervening non-user activity on unidentified chunks:
+		const txMixed = new AcpLiveTranscriptV0();
+		txMixed.pushRunStarted();
+		txMixed.pushUserMessageChunk({ type: "text", text: "id1" }, "m1");
+		txMixed.pushUserMessageChunk({ type: "text", text: "anon1" }); // closes "m1", starts unidentified
+		txMixed.pushToolUpdate("tool_call", { toolCallId: "t1", kind: "read", title: "r", status: "completed" }); // closes unidentified!
+		txMixed.pushUserMessageChunk({ type: "text", text: "anon2" }); // separate unidentified group after tool
+		txMixed.pushUserMessageChunk({ type: "text", text: "id2" }, "m2"); // closes anon2, starts "m2"
+		txMixed.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txMixed))).toEqual([
+			{ text: "id1", truncated: false },
+			{ text: "anon1", truncated: false },
+			{ text: "anon2", truncated: false },
+			{ text: "id2", truncated: false },
+		]);
+	});
+
+	it("handles Unicode, CJK, 4-byte emoji, split surrogate pairs, 32 KiB display cutoffs, and repeated large messages under bounded memory", () => {
+		// 1. Split surrogate pair ("🚀" = "\uD83D\uDE80") matching local prompt -> partition-invariant echo deduplication!
+		const txSurrEcho = new AcpLiveTranscriptV0();
+		txSurrEcho.pushUserPrompt("hello 🚀 日本語 world");
+		txSurrEcho.pushRunStarted();
+		txSurrEcho.pushUserMessageChunk({ type: "text", text: "hello \uD83D" }, "m-surr");
+		txSurrEcho.pushUserMessageChunk({ type: "text", text: "\uDE80 日本" }, "m-surr");
+		txSurrEcho.pushUserMessageChunk({ type: "text", text: "語 world" }, "m-surr");
+		txSurrEcho.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txSurrEcho))).toEqual([{ text: "hello 🚀 日本語 world", truncated: false }]);
+
+		// 2. Split surrogate pair in a divergent message -> recombines cleanly with ZERO U+FFFD corruption!
+		const txSurrDiv = new AcpLiveTranscriptV0();
+		txSurrDiv.pushRunStarted();
+		txSurrDiv.pushUserMessageChunk({ type: "text", text: "launch \uD83D" }, "m-surr-2");
+		txSurrDiv.pushUserMessageChunk({ type: "text", text: "\uDE80!" }, "m-surr-2");
+		txSurrDiv.pushRunEnded("end_turn");
+		const surrOut = userTexts(readAndReduceAll(txSurrDiv));
+		expect(surrOut).toEqual([{ text: "launch 🚀!", truncated: false }]);
+		expect(surrOut[0]!.text).not.toContain("\uFFFD");
+
+		// 3. Distinct lone surrogate "\uD83D" vs replacement char "\uFFFD" MUST NOT normalize to equal digest!
+		const txLone = new AcpLiveTranscriptV0();
+		txLone.pushUserPrompt("a\uFFFD");
+		txLone.pushRunStarted();
+		txLone.pushUserMessageChunk({ type: "text", text: "a\uD83D" }, "m-lone");
+		txLone.pushRunEnded("end_turn");
+		expect(userTexts(readAndReduceAll(txLone))).toHaveLength(2);
+
+		// 4. Split 4-byte emoji straddling the exact 32 KiB display cutoff (32766 ASCII + split "🚀" + "tail"):
+		const base32766 = "a".repeat(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0 - 2);
+		const txCut = new AcpLiveTranscriptV0();
+		txCut.pushUserPrompt(`${base32766}🚀tailA`);
+		txCut.pushRunStarted();
+		txCut.pushUserMessageChunk({ type: "text", text: `${base32766}\uD83D` }, "m-cut");
+		txCut.pushUserMessageChunk({ type: "text", text: "\uDE80tailB" }, "m-cut");
+		txCut.pushRunEnded("end_turn");
+		const cutUsers = userTexts(readAndReduceAll(txCut));
+		expect(cutUsers).toHaveLength(2);
+		for (const u of cutUsers) {
+			expect(u.truncated).toBe(true);
+			expect(Buffer.byteLength(u.text, "utf8")).toBeLessThanOrEqual(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
+			expect(u.text).toBe(base32766);
+			expect(u.text).not.toContain("\uFFFD");
+		}
+
+		// 5. Empty text chunks do not fabricate empty messages, while repeated large messages stay bounded!
+		const txLarge = new AcpLiveTranscriptV0();
+		txLarge.pushRunStarted();
+		txLarge.pushUserMessageChunk({ type: "text", text: "" }, "m-empty");
+		for (let i = 0; i < 10; i += 1) {
+			txLarge.pushUserMessageChunk({ type: "text", text: `${String(i).repeat(50_000)}` }, `m-big-${i}`);
+			expect(txLarge.userMessageStats().openCount).toBeLessThanOrEqual(ACP_USER_MESSAGE_MAX_OPEN_V0);
+			expect(txLarge.userMessageStats().retainedMessageIdBytes).toBeLessThanOrEqual(
+				ACP_USER_MESSAGE_MAX_SINGLE_ID_BYTES_V0,
+			);
+		}
+		txLarge.pushRunEnded("end_turn");
+		const largeUsers = userTexts(readAndReduceAll(txLarge));
+		expect(largeUsers).toHaveLength(10);
+		for (const u of largeUsers) {
+			expect(u.truncated).toBe(true);
+			expect(Buffer.byteLength(u.text, "utf8")).toBe(LIVE_TRANSCRIPT_MAX_MESSAGE_BYTES_V0);
+		}
+		expect(txLarge.size.bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+	});
+
+	it("exercises full production JSON-RPC -> adapter -> broker -> wire -> Studio path for R04 and enforces durable privacy on retirement", async () => {
+		const root = makeTempDir("endo-r04-store-");
+		const cwd = makeTempDir("endo-r04-ws-");
+		initEndoEventStoreV0(root);
+
+		const adapter = new AcpDevelopAdapterV0({
+			root,
+			attachmentId: "acp.r04",
+			projectScope: cwd,
+			command: process.execPath,
+			args: [FAKE_ACP_AGENT],
+			env: fakeAcpEnv({ FAKE_ACP_MODE: "live-user-chunks" }),
+		});
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter,
+			control: { mode: "everyday", workspaceRoot: cwd },
+			approver: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await adapter.close();
+		});
+
+		await adapter.open();
+		const code = broker.issuePairingCode({ control: true }).code;
+		const paired = await broker.handle({ method: "POST", route: ["pair"], query: "", grant: null, body: { code } });
+		expect(paired.status).toBe(200);
+		const grant = (paired.body as { grant: string }).grant;
+
+		let nonce = 0;
+		const sendTurn = async (message: string) => {
+			nonce += 1;
+			const epochBefore = adapter.promptIdleEpoch ?? -1;
+			const pt = await broker.handle({ method: "GET", route: ["prompt", "target"], query: "", grant, body: null });
+			const { idleGeneration, target } = pt.body as { idleGeneration: string; target: string };
+			const res = await broker.handle({
+				method: "POST",
+				route: ["prompt", "propose"],
+				query: "",
+				grant,
+				target,
+				promptTarget: idleGeneration,
+				body: { message, nonce: `r04_nonce_00000${nonce}` },
+			});
+			expect(res.status).toBe(202);
+			const proposalId = (res.body as { proposalId: string }).proposalId;
+			await pollUntil(
+				() => !adapter.runActive && (adapter.promptIdleEpoch ?? -1) > epochBefore,
+				(done) => done,
+				10_000,
+			);
+			return proposalId;
+		};
+
+		let inc = makePairedAcpState(broker.launchId);
+
+		// Turn 1: Manifestations A + B + C (local "hello" + "nat-m1" "hello world" across plan/tool + "nat-m2" "second").
+		await sendTurn("hello");
+		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
+
+		// Turn 2: Exact multi-chunk echo deduplicated + cancelled without output.
+		await sendTurn("exact echo prompt");
+		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
+
+		// Turn 3: Divergent native chunks finalized cleanly on JSON-RPC failure (`stopReason: "error"`).
+		await sendTurn("fail prompt");
+		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
+
+		// Turn 4: Successor-turn recovery (`end_turn`).
+		await sendTurn("successor turn");
+		inc = stepIncrementalRead(broker.transcript, inc, broker.launchId);
+
+		const expectedUsers = [
+			{ text: "hello", truncated: false },
+			{ text: "hello world", truncated: false },
+			{ text: "second", truncated: false },
+			{ text: "exact echo prompt", truncated: false },
+			{ text: "fail prompt", truncated: false },
+			{ text: "fail divergent", truncated: false },
+			{ text: "successor turn", truncated: false },
+		];
+		expect(userTexts(inc)).toEqual(expectedUsers);
+		expect(userTexts(readAndReduceAll(broker.transcript, broker.launchId))).toEqual(expectedUsers);
+
+		// Verify run-ended stop reasons across all 4 turns (including no-output Turn 2 cancelled and Turn 3 error):
+		const runs = runsOf(inc.items, []);
+		expect(runs.map((r) => r.stopReason)).toEqual(["end_turn", "cancelled", "error", "end_turn"]);
+
+		// Retirement clears private transcript and user assembly state immediately:
+		await broker.dispose();
+		await adapter.close();
+		expect(broker.transcript.cleared).toBe(true);
+		expect(broker.transcript.view(0).items).toEqual([]);
+		expect(broker.transcript.userMessageStats().openCount).toBe(0);
+
+		// Privacy boundary: neither raw user text nor native messageIds may appear in the durable event store!
+		const durableText = JSON.stringify(readEndoEventStoreV0(root));
+		for (const forbidden of [
+			"hello world",
+			"nat-m1",
+			"nat-m2",
+			"nat-m3",
+			"nat-m4",
+			"fail divergent",
+			"SECRET-USER-CHUNK-ERROR",
+		]) {
+			expect(durableText).not.toContain(forbidden);
+		}
+	});
+});
+
+// ===============================================================================================================
+// R03 — Historical no-output native stop reasons (ACP-LIVE-REMEDIATION-003)
+// ===============================================================================================================
+
+describe("R03 — Historical no-output native stop reasons at the run boundary", () => {
+	it("preserves no-output refusal, cancelled, max_tokens, max_turn_requests, error, aborted, and ordinary end_turn without manufacturing empty assistant messages", () => {
+		const tx = new AcpLiveTranscriptV0();
+		const reasons = [
+			"refusal",
+			"cancelled",
+			"max_tokens",
+			"max_turn_requests",
+			"error",
+			"aborted",
+			"end_turn",
+		] as const;
+		for (const reason of reasons) {
+			tx.pushUserPrompt(`prompt-${reason}`);
+			tx.pushRunStarted();
+			tx.pushRunEnded(reason);
+		}
+
+		const state = readAndReduceAll(tx);
+		// ZERO empty assistant messages fabricated!
+		expect(state.items.filter((i) => i.kind === "message" && i.role === "assistant")).toHaveLength(0);
+
+		const runs = runsOf(state.items, []);
+		expect(runs).toHaveLength(reasons.length);
+		expect(runs.map((r) => r.stopReason)).toEqual([...reasons]);
+		expect(runs.map((r) => runWords(r))).toEqual([
+			"ended · 0 tool calls · run ended: refusal (reported)",
+			"ended · 0 tool calls · run ended cancelled (reported)",
+			"ended · 0 tool calls · run ended: max_tokens (reported)",
+			"ended · 0 tool calls · run ended: max_turn_requests (reported)",
+			"ended · 0 tool calls · run ended with error (reported)",
+			"ended · 0 tool calls · run ended aborted (reported)",
+			"ended · 0 tool calls",
+		]);
+
+		// Closed wire gate rejects `stopReason` on `state: "started"` run markers!
+		const badPage = {
+			schemaVersion: LIVE_TRANSCRIPT_SCHEMA_V3,
+			launchId: LAUNCH,
+			...tx.view(0),
+			items: [{ seq: 1, kind: "run", state: "started", stopReason: "refusal" }],
+		};
+		expect(readWorkbenchTranscript(badPage)).toBeNull();
+	});
 });

@@ -167,6 +167,94 @@ const agent = acp
 					)
 					.join("")
 			: "";
+		if (mode === "live-user-chunks") {
+			liveTurnCounter += 1;
+			const turn = liveTurnCounter;
+			note({ liveUserChunksTurn: turn, pid: process.pid, sessionId, promptText });
+			if (promptText === "NO_OUTPUT_REFUSAL") {
+				return { stopReason: "refusal" as const };
+			}
+			if (promptText === "NO_OUTPUT_CANCELLED") {
+				return { stopReason: "cancelled" as const };
+			}
+			if (promptText === "NO_OUTPUT_MAX_TOKENS") {
+				return { stopReason: "max_tokens" as const };
+			}
+			if (promptText === "hello") {
+				// Manifestations A + B + C in one real JSON-RPC turn:
+				// 1. Same explicit messageId "nat-m1" starts with matching prefix "hello", interrupted by plan & tool,
+				//    then finishes with " world" -> complete native message "hello world" (never " world").
+				// 2. Distinct explicit messageId "nat-m2" sends "second" -> distinct native message (never merged).
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m1",
+					content: { type: "text", text: "hello" },
+				});
+				await update({
+					sessionUpdate: "plan",
+					entries: [{ content: "Check context", priority: "medium", status: "in_progress" }],
+				});
+				await update({
+					sessionUpdate: "tool_call",
+					toolCallId: `uc_tool_${turn}`,
+					name: "fs_read",
+					kind: "read",
+					status: "pending",
+					locations: [{ path: "/repo/doc.md" }],
+				});
+				await update({
+					sessionUpdate: "tool_call_update",
+					toolCallId: `uc_tool_${turn}`,
+					status: "completed",
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m1",
+					content: { type: "text", text: " world" },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m2",
+					content: { type: "text", text: "second" },
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Turn 1 reply" },
+				});
+				return { stopReason: "end_turn" as const };
+			}
+			if (promptText === "exact echo prompt") {
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m3",
+					content: { type: "text", text: "exact " },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m3",
+					content: { type: "text", text: "echo prompt" },
+				});
+				return { stopReason: "cancelled" as const };
+			}
+			if (promptText === "fail prompt") {
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m4",
+					content: { type: "text", text: "fail " },
+				});
+				await update({
+					sessionUpdate: "user_message_chunk",
+					messageId: "nat-m4",
+					content: { type: "text", text: "divergent" },
+				});
+				throw new acp.RequestError(-32000, "SECRET-USER-CHUNK-ERROR");
+			}
+			await update({
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Successor reply ${turn}` },
+			});
+			return { stopReason: "end_turn" as const };
+		}
 		if (mode === "live-multi") {
 			liveTurnCounter += 1;
 			const turn = liveTurnCounter;

@@ -83,6 +83,8 @@ export interface CourseRun {
 	reportedAbort: boolean;
 	reportedCancelled: boolean;
 	reportedStopWarning: string | null;
+	/** Optional stop reason reported at the run-ended boundary (preserves no-output turn outcomes). */
+	stopReason: string | null;
 	interventions: { operation: WorkbenchIntervention["operation"]; state: WorkbenchIntervention["state"] }[];
 }
 
@@ -121,6 +123,7 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 			reportedAbort: false,
 			reportedCancelled: false,
 			reportedStopWarning: null,
+			stopReason: null,
 			interventions: [],
 		};
 		runs.push(run);
@@ -136,6 +139,7 @@ export function runsOf(items: readonly TranscriptItem[], interventions: readonly
 				const run: CourseRun = open ?? begin(null);
 				run.endSeq = item.seq;
 				run.state = "ended";
+				run.stopReason = item.stopReason ?? null;
 				open = null;
 			}
 			continue;
@@ -314,6 +318,19 @@ export function liveCourse(s: WorkbenchState): LiveCourse {
 
 /** One sentence for a held run, saying no more than its items did. */
 export function runWords(r: CourseRun): string {
+	const runBoundaryClause =
+		r.stopReason === "error" && !r.reportedError
+			? ["run ended with error (reported)"]
+			: r.stopReason === "aborted" && !r.reportedAbort
+				? ["run ended aborted (reported)"]
+				: r.stopReason === "cancelled" && !r.reportedCancelled
+					? ["run ended cancelled (reported)"]
+					: (r.stopReason === "max_tokens" ||
+								r.stopReason === "max_turn_requests" ||
+								r.stopReason === "refusal") &&
+							r.reportedStopWarning !== r.stopReason
+						? [`run ended: ${r.stopReason} (reported)`]
+						: [];
 	const parts = [
 		r.state === "open" ? "open, no end seen" : "ended",
 		`${r.tools} tool call${r.tools === 1 ? "" : "s"}`,
@@ -323,6 +340,7 @@ export function runWords(r: CourseRun): string {
 		...(r.reportedAbort ? ["a message reported an abort"] : []),
 		...(r.reportedCancelled ? ["a message reported a cancellation"] : []),
 		...(r.reportedStopWarning !== null ? [`a message reported ${r.reportedStopWarning}`] : []),
+		...runBoundaryClause,
 		...r.interventions.map((i) => `${i.operation} ${i.state.replace("-", " ")}`),
 	];
 	return parts.join(" · ");

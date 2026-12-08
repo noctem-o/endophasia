@@ -526,7 +526,7 @@ const textOf = (item: TranscriptItem): number =>
 	item.kind === "message"
 		? item.parts.reduce((sum, part) => sum + part.text.length, 0)
 		: item.kind === "run"
-			? 0
+			? (item.stopReason?.length ?? 0)
 			: JSON.stringify(item).length;
 const evidenceSeqOf = (item: TranscriptItem, itemEvidenceSeq: Readonly<Record<number, number>>): number =>
 	itemEvidenceSeq[item.seq] ?? item.seq;

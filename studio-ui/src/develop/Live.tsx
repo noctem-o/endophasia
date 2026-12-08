@@ -338,18 +338,25 @@ const Turn = memo(function Turn({
 	overrides: ReadonlyMap<string, Disclosure>;
 	onSet(key: string, disclosure: Disclosure): void;
 }): ReactElement {
-	if (item.kind === "run")
+	if (item.kind === "run") {
+		const stopFlag =
+			item.state === "ended" && item.stopReason != null ? STOP_REASON_FLAGS[item.stopReason] : undefined;
 		return (
 			<li
 				className="turn-run"
 				data-testid="run-marker"
 				data-run-seq={item.seq}
 				data-run-state={item.state}
+				data-stop-reason={stopFlag !== undefined ? (item.stopReason ?? undefined) : undefined}
 				tabIndex={-1}
 			>
 				<span>{item.state === "started" ? "run started" : "run ended"}</span>
+				{stopFlag !== undefined ? (
+					<span className={stopFlag.anomaly ? "flag flag-anomaly" : "flag"}> · {stopFlag.text}</span>
+				) : null}
 			</li>
 		);
+	}
 	if (item.kind !== "message")
 		return (
 			<li

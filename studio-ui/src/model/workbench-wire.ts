@@ -299,7 +299,7 @@ export type TranscriptItem =
 			from: number | null;
 	  }
 	| PrivateActivity
-	| { seq: number; kind: "run"; state: "started" | "ended" };
+	| { seq: number; kind: "run"; state: "started" | "ended"; stopReason?: string | null };
 export type TranscriptMessage = Extract<TranscriptItem, { kind: "message" }>;
 /** The assistant message being written, as the broker held it when the page read it. Replaced by the completed message. */
 export interface OpenMessage {
@@ -647,6 +647,10 @@ const reasoningConsistent = (r: ReasoningPart): boolean =>
 		? r.text.length > 0 || r.truncated
 		: r.text === "" && !r.truncated && r.bytes === 0 && r.provenance === undefined;
 const parts: Check = (x) => Array.isArray(x) && x.length <= MAX_PARTS && list(part)(x);
+const runBase = { seq: (n: unknown) => count(n) && n >= 1, kind: one("run") };
+const runItem: Check = (v) =>
+	shape(v, { ...runBase, state: one("started", "ended") }) ||
+	shape(v, { ...runBase, state: one("ended"), stopReason: eitherNull(text(32)) });
 const item: Check = (v) =>
 	shape(v, {
 		seq: (n) => count(n) && n >= 1,
@@ -659,7 +663,7 @@ const item: Check = (v) =>
 		from: eitherNull((n) => count(n) && n >= 1),
 	}) ||
 	isPrivateActivity(v) ||
-	shape(v, { seq: (n) => count(n) && n >= 1, kind: one("run"), state: one("started", "ended") });
+	runItem(v);
 
 const openBase = { id: (n: unknown) => count(n) && n >= 1, afterSeq: count, parts };
 const openMessage: Check = (o) =>

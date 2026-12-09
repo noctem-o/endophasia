@@ -231,6 +231,8 @@ export interface AcpDevelopAdapterOptionsV0 {
 	readonly staleEvidenceReason?: () => string | null;
 	/** Clock override for deterministic tests. */
 	readonly now?: () => number;
+	/** Optional runtime fingerprinting override for deterministic opening-window tests. */
+	readonly fingerprintRuntime?: typeof fingerprintAcpRuntimeV0;
 }
 
 const UNSAFE_TERMINAL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
@@ -359,6 +361,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#reportedModel: string | null = null;
 	#currentModeId: string | null = null;
 	#configOptions: AcpLiveConfigOptionSummaryV0[] = [];
+	#receivedConfigUpdate = false;
+	#receivedModeUpdate = false;
 	#contextUsage: AcpLiveContextUsageV0 | null = null;
 	#plan: AcpLivePlanSummaryV0 | null = null;
 
@@ -626,25 +630,28 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				version: sanitizeOptional(info.version, 64),
 			};
 
-			const initialConfig = client.initialConfigOptions;
-			if (initialConfig !== null && this.#configOptions.length === 0) {
-				const parsed = parseConfigOptionsForLiveView(initialConfig);
-				this.#configOptions = parsed.options;
-				if (this.#reportedModel === null) this.#reportedModel = parsed.reportedModel;
-			}
-			const initialModes = client.initialModes;
-			if (isRecord(initialModes) && this.#currentModeId === null) {
-				this.#currentModeId = sanitizeOptional(initialModes.currentModeId, 128);
-			}
-
 			// Collect runtime fingerprint bound to the exact resolved executable + runtime-reported version.
-			const fingerprint = await fingerprintAcpRuntimeV0({
+			const fingerprint = await (this.#o.fingerprintRuntime ?? fingerprintAcpRuntimeV0)({
 				command: resolved.resolvedPath,
 				attachment: this.#o.attachmentId,
 				cwd: this.#o.projectScope,
 				...(this.#agentInfo.version === null ? {} : { reportedVersion: this.#agentInfo.version }),
 				now: () => new Date(this.#now()),
 			});
+
+			// Apply the older handshake snapshot only when no authoritative native replacement was received
+			// during the opening window. An explicitly observed empty `config_option_update` (`[]`) establishes
+			// `#receivedConfigUpdate = true` and must never be overwritten by the superseded handshake snapshot.
+			const initialConfig = client.initialConfigOptions;
+			if (initialConfig !== null && !this.#receivedConfigUpdate) {
+				const parsed = parseConfigOptionsForLiveView(initialConfig);
+				this.#configOptions = parsed.options;
+				this.#reportedModel = parsed.reportedModel;
+			}
+			const initialModes = client.initialModes;
+			if (isRecord(initialModes) && !this.#receivedModeUpdate) {
+				this.#currentModeId = sanitizeOptional(initialModes.currentModeId, 128);
+			}
 
 			const capabilitiesDigest = sha256HexV0(
 				canonicalEndoJsonV0(JSON.parse(JSON.stringify(client.initialize.agentCapabilities ?? null)) as JsonValueV0),
@@ -711,6 +718,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				capabilityState: built.capabilityState,
 			};
 		} catch (error) {
+			this.#opening = false;
+			this.#connected = false;
 			if (this.#client !== null) {
 				try {
 					await this.#client.close();
@@ -723,8 +732,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			} catch {}
 			this.#store = null;
 			this.#writer = null;
-			this.#opening = false;
-			this.#connected = false;
+			this.#receivedConfigUpdate = false;
+			this.#receivedModeUpdate = false;
 			this.#contextUsage = null;
 			this.#configOptions = [];
 			this.#reportedModel = null;
@@ -1373,14 +1382,21 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		switch (variant) {
 			case "current_mode_update": {
 				const modeId = sanitizeOptional(u.currentModeId, 128);
-				if (modeId !== null) this.#currentModeId = modeId;
+				if (modeId !== null) {
+					this.#receivedModeUpdate = true;
+					this.#currentModeId = modeId;
+				}
 				return true;
 			}
 			case "config_option_update": {
 				if (Array.isArray(u.configOptions)) {
+					this.#receivedConfigUpdate = true;
 					const parsed = parseConfigOptionsForLiveView(u.configOptions);
 					this.#configOptions = parsed.options;
-					if (parsed.reportedModel !== null) this.#reportedModel = parsed.reportedModel;
+					// `reportedModel` is derived exclusively from the current configuration's model selector.
+					// An authoritative full replacement that clears or omits that selector clears `#reportedModel`
+					// to `null` (meaning no configurable model selector is reported, not that no model is running).
+					this.#reportedModel = parsed.reportedModel;
 				}
 				return true;
 			}

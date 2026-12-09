@@ -176,21 +176,22 @@ No Antigravity-specific adapter or protocol-validation weakening was required. O
 
 ## 11. Regression Evidence
 
-* **New deterministic regression (`tests/fixtures/fake-acp-agent.ts` `startup-usage` mode + `tests/develop-acp-live.test.ts`):** Verifies immediate post-`session/new` `usage_update { used: 0, size: 1048576 }` populates `adapter.liveView().contextUsage` during `open()` fingerprinting without requiring real inference.
-* **Measured local verification on `feat/develop-antigravity-001`:**
+* **Deterministic opening-window regressions (`tests/fixtures/fake-acp-agent.ts` + `tests/develop-acp-live.test.ts`):** Verifies immediate post-`session/new` `usage_update { used: 0, size: 1048576 }` populates `adapter.liveView().contextUsage` immediately when `open()` resolves (deterministic fingerprinting barrier, zero post-open polling), plus full startup configuration-precedence and model-provenance coverage (`DEVELOP-ANTIGRAVITY-REMEDIATION-001`, see `docs/designs/develop-antigravity-001-remediation.md`).
+* **Measured local verification on `feat/develop-antigravity-001` (refreshed after `DEVELOP-ANTIGRAVITY-REMEDIATION-001`):**
   * `npm run typecheck` — exit `0` (`tsconfig.json` + `studio-ui/tsconfig.json`).
   * `npm run lint` — exit `0` (`biome check .`, 0 errors).
   * `npm run test:inventory` — exit `0` (`370` test files).
   * `npm run build && npm run build:studio-ui` — exit `0` (bundled CLI + 12 Studio UI dist files).
-  * 16 primary ACP / Studio / multi-attachment suites — **16/16 files, 341/341 passed** (`develop-acp-live.test.ts` 32/32, `develop-acp-remediation.test.ts` 25/25).
+  * 16 primary ACP / Studio / multi-attachment suites — **16/16 files, 349/349 passed** (`develop-acp-live.test.ts` 40/40, `develop-acp-remediation.test.ts` 25/25).
+  * 4 supplementary workbench suites — **4/4 files, 86/86 passed**.
   * 2 real Chromium suites (`ENDO_REQUIRE_BROWSER=1`) — **2/2 files, 12/12 passed** (`develop-acp-studio-browser.test.ts` 6/6, `develop-multi-attachment-studio-browser.test.ts` 6/6).
-  * Installed package smoke (`ENDO_REQUIRE_BROWSER=1 npm run test:package`) — exit `0`, **118 `ok` checks**, `--no-strip-types`, real Chromium.
-* **Modified source digests (SHA-256, verified via `sha256sum -c`):**
+  * Installed package smoke (`ENDO_REQUIRE_BROWSER=1 npm run test:package`, verified at `c2c15d3333`) — exit `0`, **118 `ok` checks**, `--no-strip-types`, real Chromium.
+* **Modified source digests (SHA-256, refreshed after `DEVELOP-ANTIGRAVITY-REMEDIATION-001`, verified via `sha256sum -c`):**
 
 ```text
-76b58fd5369fd4a814b147eb314b3aaebee1ed2774a8bea7173a884dc43f70fa  adapters/acp/develop-adapter.ts
-85f8e60f8d9ab64a916962e482682a51c94f2e0cb2b06de2ce73699ed81f181c  tests/fixtures/fake-acp-agent.ts
-c342ab7a8034d33eca7dc4e8e2da8e7455a4a785443787dd3d8ae00946f11df5  tests/develop-acp-live.test.ts
+c939d46d60883bd53bf666a50ed99fc7a524166a1a4a1075084f4b4affb83a5e  adapters/acp/develop-adapter.ts
+111782daf1d246ef3ca5f1df9eaf5c2deb48285eb59067eea98da08f4c0d6ae2  tests/fixtures/fake-acp-agent.ts
+34de2bf53091c7314efa9d89ef11fd0234dc0efaa98a20ed46fccd69ed6ff557  tests/develop-acp-live.test.ts
 ```
 
 ---
@@ -198,8 +199,8 @@ c342ab7a8034d33eca7dc4e8e2da8e7455a4a785443787dd3d8ae00946f11df5  tests/develop-
 ## 12. Exploratory Research Observations
 
 1. **Selective cognitive visibility (`agent_thought_chunk`):** Even at `thought_level: "high"`, `agy acp 1.5.26` emitted `agent_thought_chunk` summaries only on the substantive Turn 5 task (`291` chars before cancel) and emitted zero thought updates on short trivial turns (Turns 1–4, 6). Absence of thought updates therefore cannot be interpreted as absence of model thinking.
-2. **Context-window rollback after cancellation:** `usage_update.used` rose monotonically across completed Turns 1–4 (`13,551 → 13,676 → 14,013 → 14,302`), rose to `14,597` during cancelled Turn 5, and **dropped** to `14,506` on Turn 6 — suggesting `agy` did not commit Turn 5's aborted reasoning fragment into Turn 6's active context.
-3. **Baseline context overhead:** Even a fresh empty session in an empty `/tmp` workspace started Turn 1 at `13,551 / 1,048,576` tokens (`~1.3%` of window) due to `agy`'s system prompt, tool declarations, and 56 default slash commands/skills (`available_commands_update`).
+2. **Context-window decrease after cancellation (observed):** `usage_update.used` rose monotonically across completed Turns 1–4 (`13,551 → 13,676 → 14,013 → 14,302`), rose to `14,597` during cancelled Turn 5, and **dropped** to `14,506` on Turn 6. Context rollback of Turn 5's aborted fragment is a *possible explanation* for this observed reduction, not an independently established internal mechanism.
+3. **First-turn context usage (observed):** A fresh session in an empty `/tmp` workspace reported `13,551 / 1,048,576` tokens (`~1.3%` of window) on Turn 1. Precise attribution of this observed token count to system prompts, tool declarations, skills/commands (`56` entries in `available_commands_update`), or other harness overhead remains **unmeasured**.
 4. **Protocol cleanliness (`session_info_update` & tool consistency):** `agy acp` emitted a schema-valid `session_info_update` right after Turn 1 (title/metadata update), emitted consistent `tool_call` (`running`) → `tool_call_update` (`completed`) pairs with clean `Path` locations for `read_file` and `write_file`, and never duplicated user prompts via `user_message_chunk` echoes.
 5. **Native permission threshold under `default` mode:** Creating a file inside the session's `cwd` (`write_file`) did not trigger `session/request_permission` under `mode: "default"`; shell execution (`run_command`) or out-of-workspace operations are likely where `agy acp` requests explicit client permission.
 6. **Coordinator usefulness vs. gaps:** `usage_update` gives a future read-only Coordinator clean context-window pressure (`used / size`) and clean tool lifecycle counts, while per-turn token/cost splits (`cost: null`), hidden thinking, and unverified tool execution outcomes remain unavailable via ACP v1.

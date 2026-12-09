@@ -189,8 +189,9 @@ No Antigravity-specific adapter or protocol-validation weakening was required. O
 * **Modified source digests (SHA-256, refreshed after `DEVELOP-ANTIGRAVITY-REMEDIATION-001`, verified via `sha256sum -c`):**
 
 ```text
+b0cf364b7bab517c7736f8d0bc989d533418c7fcd040c82870d41280ee1c2cd1  adapters/acp/client.ts
 c939d46d60883bd53bf666a50ed99fc7a524166a1a4a1075084f4b4affb83a5e  adapters/acp/develop-adapter.ts
-111782daf1d246ef3ca5f1df9eaf5c2deb48285eb59067eea98da08f4c0d6ae2  tests/fixtures/fake-acp-agent.ts
+b8818de7ebd651ea8ed351450e72e36d28819dc3840cc09298035f4e25ee7831  tests/fixtures/fake-acp-agent.ts
 34de2bf53091c7314efa9d89ef11fd0234dc0efaa98a20ed46fccd69ed6ff557  tests/develop-acp-live.test.ts
 ```
 

@@ -100,24 +100,32 @@ const agent = acp
 		if (mode === "exit-after-session-new") setImmediate(() => process.exit(5));
 		// Immediate post-session/new metadata notifications (matching real ACP agents such as Antigravity `agy acp`).
 		if (mode === "startup-usage") {
-			setImmediate(() => {
-				void ctx.client.notify(acp.methods.client.session.update, {
-					sessionId,
-					update: { sessionUpdate: "available_commands_update", availableCommands: [] },
-				} as never);
-				void ctx.client.notify(acp.methods.client.session.update, {
-					sessionId,
-					update: { sessionUpdate: "usage_update", used: 0, size: 1048576 },
-				} as never);
+			setImmediate(async () => {
+				try {
+					await ctx.client.notify(acp.methods.client.session.update, {
+						sessionId,
+						update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+					} as never);
+					await ctx.client.notify(acp.methods.client.session.update, {
+						sessionId,
+						update: { sessionUpdate: "usage_update", used: 0, size: 1048576 },
+					} as never);
+				} catch {
+					// Transport may already have closed.
+				}
 			});
 		}
 		if (startupUpdates !== undefined && startupUpdates.length > 0) {
-			setImmediate(() => {
-				for (const update of startupUpdates) {
-					void ctx.client.notify(acp.methods.client.session.update, {
-						sessionId,
-						update,
-					} as never);
+			setImmediate(async () => {
+				try {
+					for (const update of startupUpdates) {
+						await ctx.client.notify(acp.methods.client.session.update, {
+							sessionId,
+							update,
+						} as never);
+					}
+				} catch {
+					// Transport may already have closed.
 				}
 			});
 		}

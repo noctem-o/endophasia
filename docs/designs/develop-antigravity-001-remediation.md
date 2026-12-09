@@ -36,6 +36,7 @@ Two coupled defects violated startup configuration precedence and model provenan
   * `"usage_update"`: preserved unchanged.
 * Updated `open()` error handling (`catch`): sets `this.#opening = false; this.#connected = false;` immediately before `await this.#client.close()` (blocking any straggler callback during error teardown), and resets `#receivedConfigUpdate`, `#receivedModeUpdate`, `#contextUsage`, `#configOptions`, `#reportedModel`, and `#currentModeId`.
 * Added an optional `fingerprintRuntime?: typeof fingerprintAcpRuntimeV0` option on `AcpDevelopAdapterOptionsV0` (defaulting to `fingerprintAcpRuntimeV0`, zero production behavior change) to allow deterministic opening-window tests without sleeps, polling, or executable-size assumptions.
+* **Post-`session/new` wire-order preservation (`adapters/acp/client.ts`):** Hosted CI exposed a real OS pipe-coalescing race in `withRawSessionUpdates` when a `session/new` response and immediate post-open `session/update` notifications arrive in the same `read()` buffer: `TransformStream.transform` delivered the `session/update` synchronously before `#openSession()` finished recording `#sessionId`, falsely dropping the first startup update as `session-id-mismatch`. Added a narrow `#sessionOpenGate` in `AcpClientV0` so updates following the `session/new` (or `session/resume`) response await `#openSession()` settlement in FIFO stream order (verified 5/5 on single-chunk coalesced writes), while unsolicited updates preceding the open response still fail closed immediately with `session-id-mismatch`.
 
 ---
 
@@ -142,8 +143,9 @@ All four original local artifacts from the authorized `DEVELOP-ANTIGRAVITY-001` 
 ### Verified Source Manifest (SHA-256, verified via `sha256sum -c`)
 
 ```text
+b0cf364b7bab517c7736f8d0bc989d533418c7fcd040c82870d41280ee1c2cd1  adapters/acp/client.ts
 c939d46d60883bd53bf666a50ed99fc7a524166a1a4a1075084f4b4affb83a5e  adapters/acp/develop-adapter.ts
-111782daf1d246ef3ca5f1df9eaf5c2deb48285eb59067eea98da08f4c0d6ae2  tests/fixtures/fake-acp-agent.ts
+b8818de7ebd651ea8ed351450e72e36d28819dc3840cc09298035f4e25ee7831  tests/fixtures/fake-acp-agent.ts
 34de2bf53091c7314efa9d89ef11fd0234dc0efaa98a20ed46fccd69ed6ff557  tests/develop-acp-live.test.ts
 ```
 

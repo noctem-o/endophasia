@@ -36,7 +36,10 @@ Two coupled defects violated startup configuration precedence and model provenan
   * `"usage_update"`: preserved unchanged.
 * Updated `open()` error handling (`catch`): sets `this.#opening = false; this.#connected = false;` immediately before `await this.#client.close()` (blocking any straggler callback during error teardown), and resets `#receivedConfigUpdate`, `#receivedModeUpdate`, `#contextUsage`, `#configOptions`, `#reportedModel`, and `#currentModeId`.
 * Added an optional `fingerprintRuntime?: typeof fingerprintAcpRuntimeV0` option on `AcpDevelopAdapterOptionsV0` (defaulting to `fingerprintAcpRuntimeV0`, zero production behavior change) to allow deterministic opening-window tests without sleeps, polling, or executable-size assumptions.
-* **Post-`session/new` wire-order preservation (`adapters/acp/client.ts`):** Hosted CI exposed a real OS pipe-coalescing race in `withRawSessionUpdates` when a `session/new` response and immediate post-open `session/update` notifications arrive in the same `read()` buffer: `TransformStream.transform` delivered the `session/update` synchronously before `#openSession()` finished recording `#sessionId`, falsely dropping the first startup update as `session-id-mismatch`. Added a narrow `#sessionOpenGate` in `AcpClientV0` so updates following the `session/new` (or `session/resume`) response await `#openSession()` settlement in FIFO stream order (verified 5/5 on single-chunk coalesced writes), while unsolicited updates preceding the open response still fail closed immediately with `session-id-mismatch`.
+* **Post-`session/new` wire-order preservation and request-ID correlation (`adapters/acp/client.ts`, `A02`):**
+  * Hosted CI exposed an OS pipe-coalescing race in `withRawSessionUpdates` when a `session/new` response and immediate post-open `session/update` notifications arrive in the same `read()` buffer: `TransformStream.transform` delivered the `session/update` synchronously before `#openSession()` finished recording `#sessionId`, falsely dropping the first startup update as `session-id-mismatch`.
+  * Follow-up closure verification (`DEVELOP-ANTIGRAVITY-CLOSURE-001`, finding **`P2 A02`**) further showed that arming the open gate from generic response shape alone (`"id" in message && !("method" in message)`) allowed an unmatched response ID, duplicate `initialize` response, or stray JSON-RPC error response followed by an unsolicited update to suspend `TransformStream` and stall the genuine `session/new` reply behind it until `requestTimeoutMs` expired.
+  * **Correlated correction:** `withRawSessionUpdates` now wraps outbound `stream.writable` to record the exact JSON-RPC `id` of the pending `session/new` or `session/resume` request (`pendingOpenRequestId`) and arms `sawOpenResponse = true` **only** when an inbound JSON-RPC response matches that exact `pendingOpenRequestId` and carries `"result" in message || "error" in message` while `#sessionOpenGate` is active. Unmatched, duplicate, stray-error, and malformed bare envelopes never arm the gate, so unsolicited updates before the genuine matching reply still fail closed immediately (`session-id-mismatch`) without stalling `session/new`, while valid post-reply coalesced updates preserve exact FIFO wire order.
 
 ---
 
@@ -105,7 +108,10 @@ AssertionError: expected [ { id: 'model', …(3) } ] to deeply equal []
 
 All four original local artifacts from the authorized `DEVELOP-ANTIGRAVITY-001` Phase B–E run remain preserved intact on the operator's workstation under an access-restricted local directory (`0700`); private result and screenshot files are mode `0600` and are **not** committed to git (no credentials, session identifiers, private prompts, or account data are committed).
 
-* **Original Endophasia Revision During Phase B–E Run:** `4fdbcbdad9195198d08bf21dbf94feca096fcf47` (Phase B baseline) and `c2c15d33335981f767a93f15e4c97f5bcbb82fa8` (post-startup-usage-fix re-verification and Phases C–E).
+* **Historical Execution Revision Provenance (reconciled in `DEVELOP-ANTIGRAVITY-CLOSURE-001`):**
+  * `phase-b-probe.ts` (`2026-12-08T14:12:32Z`) references the base-era working tree (`4fdbcbdad9195198d08bf21dbf94feca096fcf47`); it is a harness script, not a saved Phase B output log.
+  * `phase-cde-report.json` (`2026-12-08T14:18:23.439Z–14:19:43.271Z`, 8 minutes before `c2c15d3333` was committed at `14:28:18Z`, with no Git SHA or source digest embedded) ran against an **unpinned working tree derived from `4fdbcbdad9` prior to the startup `usage_update` fix** — evidenced directly by `open.initialLiveView.contextUsage: null` in `phase-cde-report.json` even though `usage_update` was recorded durably at open. The retained Phase C–E report therefore does **not** prove immediate startup `usage_update` projection at open; immediate startup `usage_update`, `A01`, and `A02` are verified by deterministic synthetic regressions and hosted CI on the replacement head.
+  * Neither historical acceptance driver was re-executed on `c2c15d3333` or the replacement head.
 * **Installed Executable Identity:** `/home/noctem/.local/bin/agy`, version `1.5.26`, stripped 64-bit ELF PIE (`320,197,608` bytes), SHA-256 `e3750a6a1ff2fe9270e1ba85fecb3299e425aea6c372b8cc3ae4781803c83d82`, Endophasia fingerprint digest `5e1455e0f3fac3f7a2de3f31371e2b96157d79850fcc090b7a835594cc287189` (`reduced`).
 * **Local Artifact Directory:** `/home/noctem/.gemini/antigravity/brain/1703101f-8e82-4f56-93b1-0e5c005d3053/scratch/` (mode `0700`, owned by local workstation user `noctem`; not inside the git checkout and not readable from an isolated sandbox without explicit operator handoff).
 
@@ -136,17 +142,17 @@ All four original local artifacts from the authorized `DEVELOP-ANTIGRAVITY-001` 
 | `npm run lint` | `0` | Passed (`biome check .`, 0 errors) |
 | `npm run test:inventory` | `0` | Passed (`370` test files accounted for) |
 | `npm run build && npm run build:studio-ui` | `0` | Passed (bundled CLI + 12 Studio UI dist files) |
-| `npx vitest --run tests/acp-adapter.test.ts tests/acp-boundary.test.ts tests/acp-schema.test.ts tests/acp-semantics.test.ts tests/acp-loss-accounting.test.ts tests/develop-adapter-contract.test.ts tests/develop-acp-live.test.ts tests/develop-acp-remediation.test.ts tests/endo-multi-attachment-acp-process.test.ts tests/endo-multi-attachment-process.test.ts tests/endo-workbench-tools.test.ts tests/endo-studio-workbench-model.test.ts tests/endo-studio-reasoning-model.test.ts tests/endo-studio-course-model.test.ts tests/codex-workbench-broker.test.ts tests/endo-studio-source.test.ts` | `0` | **16/16 test files passed, 349/349 tests passed** (`develop-acp-live.test.ts` 40/40, `develop-acp-remediation.test.ts` 25/25) |
+| `npx vitest --run tests/acp-adapter.test.ts tests/acp-boundary.test.ts tests/acp-schema.test.ts tests/acp-semantics.test.ts tests/acp-loss-accounting.test.ts tests/develop-adapter-contract.test.ts tests/develop-acp-live.test.ts tests/develop-acp-remediation.test.ts tests/endo-multi-attachment-acp-process.test.ts tests/endo-multi-attachment-process.test.ts tests/endo-workbench-tools.test.ts tests/endo-studio-workbench-model.test.ts tests/endo-studio-reasoning-model.test.ts tests/endo-studio-course-model.test.ts tests/codex-workbench-broker.test.ts tests/endo-studio-source.test.ts` | `0` | **16/16 test files passed, 356/356 tests passed** (`develop-acp-live.test.ts` 47/47, `develop-acp-remediation.test.ts` 25/25) |
 | `npx vitest --run tests/workbench-terminal-command.test.ts tests/endo-workbench-broker.test.ts tests/endo-workbench-http.test.ts tests/endo-workbench-reasoning.test.ts` | `0` | **4/4 supplementary suites passed, 86/86 tests passed** |
 | `ENDO_REQUIRE_BROWSER=1 npx vitest --run tests/develop-acp-studio-browser.test.ts tests/develop-multi-attachment-studio-browser.test.ts` | `0` | **2/2 Chromium suites passed, 12/12 real Chromium tests passed** (6 ACP + 6 multi-attachment) |
 
 ### Verified Source Manifest (SHA-256, verified via `sha256sum -c`)
 
 ```text
-b0cf364b7bab517c7736f8d0bc989d533418c7fcd040c82870d41280ee1c2cd1  adapters/acp/client.ts
+b44a689f313a5921e4dc4540f8c15b2d5bc8558642b9c16fd999c91acfe5dd73  adapters/acp/client.ts
 c939d46d60883bd53bf666a50ed99fc7a524166a1a4a1075084f4b4affb83a5e  adapters/acp/develop-adapter.ts
 b8818de7ebd651ea8ed351450e72e36d28819dc3840cc09298035f4e25ee7831  tests/fixtures/fake-acp-agent.ts
-34de2bf53091c7314efa9d89ef11fd0234dc0efaa98a20ed46fccd69ed6ff557  tests/develop-acp-live.test.ts
+3bb9a333b40d7c7e7f4aec47641b2cd36097e5d4392e5b347a7390e95a84ab43  tests/develop-acp-live.test.ts
 ```
 
 ---

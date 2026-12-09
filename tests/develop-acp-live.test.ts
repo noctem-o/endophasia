@@ -1904,3 +1904,230 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(successorView.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "successor-model"]]);
 	});
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// DEVELOP-ANTIGRAVITY-CLOSURE-001 (A02): Request-correlated session-open gate and coalesced wire ordering
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("DEVELOP-ANTIGRAVITY-CLOSURE-001 (A02) — Request-correlated session-open ordering gate", () => {
+	function writeRawOrderingAgent(): string {
+		const dir = makeTempDir("endo-acp-a02-agent-");
+		const agentPath = join(dir, "raw-ordering-agent.mjs");
+		writeFileSync(
+			agentPath,
+			`import readline from "node:readline";
+const mode = process.env.RAW_A02_MODE ?? "coalesced-fifo";
+const rl = readline.createInterface({ input: process.stdin });
+const modelOpt = (v) => ({
+	id: "model",
+	name: "Model",
+	category: "model",
+	type: "select",
+	currentValue: v,
+	options: [{ value: v, name: v }],
+});
+const upd = (sid, update) => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update } });
+let initId = null;
+rl.on("line", (line) => {
+	if (!line.trim()) return;
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") {
+		initId = msg.id;
+		process.stdout.write(
+			JSON.stringify({
+				jsonrpc: "2.0",
+				id: msg.id,
+				result: { protocolVersion: 1, agentInfo: { name: "raw-a02", version: "1.0.0" }, agentCapabilities: {}, authMethods: [] },
+			}) + "\\n",
+		);
+		return;
+	}
+	if (msg.method === "session/new") {
+		const sid = "a02-session";
+		const ok = { jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [modelOpt("initial-model")] } };
+		if (mode === "coalesced-fifo") {
+			process.stdout.write(
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [modelOpt("first")] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [modelOpt("second")] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "preopen-and-foreign") {
+			process.stdout.write(
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 999, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd("foreign-session", { sessionUpdate: "usage_update", used: 777, size: 1048576 })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "stray-response-id") {
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 999999, result: {} }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 888, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "dup-init-response") {
+			process.stdout.write(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: initId,
+					result: { protocolVersion: 1, agentInfo: { name: "dup-init", version: "1.0.0" }, agentCapabilities: {}, authMethods: [] },
+				}) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [] })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "stray-error-response") {
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 888888, error: { code: -32000, message: "stray" } }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 555, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "malformed-bare-unmatched-id") {
+			// Malformed bare envelope with unmatched id (neither result nor error) — must not arm the gate.
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 777777 }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 444, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "malformed-bare-matching-id") {
+			// Malformed bare envelope carrying the open request's own id — SDK rejects it (-32600); must fail closed without hanging.
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: msg.id }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 444, size: 1048576 })) + "\\n",
+			);
+		}
+	}
+});
+`,
+		);
+		return agentPath;
+	}
+
+	async function runRawOrderingCase(
+		mode: string,
+		expectedDurableCount: number,
+		matchEvent: (ev: EndoEventV0) => boolean,
+	) {
+		const agentPath = writeRawOrderingAgent();
+		const root = makeTempDir("endo-acp-a02-store-");
+		const projectScope = makeTempDir("endo-acp-a02-ws-");
+		initEndoEventStoreV0(root);
+		const attachmentId = "acp.a02";
+		let seen = 0;
+		let releaseFp!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			releaseFp = resolve;
+		});
+		if (expectedDurableCount === 0) releaseFp();
+
+		const adapter = new AcpDevelopAdapterV0({
+			root,
+			attachmentId,
+			projectScope,
+			command: process.execPath,
+			args: [agentPath],
+			env: fakeAcpEnv({ RAW_A02_MODE: mode }),
+			requestTimeoutMs: 2_500,
+			fingerprintRuntime: async (args) => {
+				await Promise.race([
+					ready,
+					new Promise<never>((_, reject) =>
+						setTimeout(() => reject(new Error(`A02 barrier timed out (${seen}/${expectedDurableCount})`)), 4_000),
+					),
+				]);
+				return fingerprintAcpRuntimeV0(args);
+			},
+		});
+		const writer = attachEndoEventStoreWriterV0(root, attachmentId);
+		const observedEvents: EndoEventV0[] = [];
+		const origIngest = writer.store.ingest.bind(writer.store);
+		writer.store.ingest = (input) => {
+			const res = origIngest(input);
+			const list: readonly EndoEventV0[] = Array.isArray(input) ? input : [input];
+			for (const ev of list) {
+				observedEvents.push(ev);
+				if (matchEvent(ev)) {
+					seen += 1;
+					if (seen >= expectedDurableCount) queueMicrotask(releaseFp);
+				}
+			}
+			return res;
+		};
+		cleanups.push(async () => {
+			await adapter.close();
+			writer.close();
+		});
+		await adapter.open(writer);
+		return { adapter, observedEvents };
+	}
+
+	it("preserves exact FIFO wire order for single-chunk coalesced session/new + multiple updates", async () => {
+		const { adapter, observedEvents } = await runRawOrderingCase(
+			"coalesced-fifo",
+			4,
+			(ev) =>
+				(ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update") ||
+				(ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update"),
+		);
+		const lv = adapter.liveView();
+		expect(lv.configOptions).toEqual([]);
+		expect(lv.reportedModel).toBeNull();
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+		expect(observedEvents.filter((e) => e.kind === "runtime.malformed-event")).toHaveLength(0);
+		expect(
+			observedEvents.filter(
+				(e) => e.kind === "session.config-observed" && eventPayloadString(e, "origin") === "config_option_update",
+			),
+		).toHaveLength(3);
+	});
+
+	it("still rejects unsolicited pre-open and foreign-session updates in a coalesced burst while delivering valid post-open updates", async () => {
+		const { adapter, observedEvents } = await runRawOrderingCase(
+			"preopen-and-foreign",
+			1,
+			(ev) => ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update",
+		);
+		const lv = adapter.liveView();
+		expect(lv.reportedModel).toBe("initial-model");
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+		const mismatches = observedEvents.filter(
+			(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",
+		);
+		expect(mismatches).toHaveLength(2);
+	});
+
+	it.each([
+		["stray-response-id"],
+		["dup-init-response"],
+		["stray-error-response"],
+		["malformed-bare-unmatched-id"],
+	] as const)(
+		"does not arm the open gate or stall session/new on %s before the genuine matching reply (A02)",
+		async (mode) => {
+			const { adapter, observedEvents } = await runRawOrderingCase(
+				mode,
+				1,
+				(ev) => ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update",
+			);
+			const lv = adapter.liveView();
+			// The unsolicited pre-reply update must fail closed (`session-id-mismatch`) instead of stalling or mutating state.
+			expect(lv.reportedModel).toBe("initial-model");
+			expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+			expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+			const mismatches = observedEvents.filter(
+				(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",
+			);
+			expect(mismatches).toHaveLength(1);
+		},
+	);
+
+	it("fails closed without hanging when a malformed bare envelope carries the open request id (A02)", async () => {
+		const startedAt = Date.now();
+		await expect(runRawOrderingCase("malformed-bare-matching-id", 0, () => false)).rejects.toThrow(/-32600|refused/i);
+		expect(Date.now() - startedAt).toBeLessThan(2_000);
+	});
+});

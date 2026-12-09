@@ -313,8 +313,8 @@ function withRawSessionUpdates(
 		message.jsonrpc === "2.0" &&
 		message.method === acp.methods.client.session.update &&
 		!("id" in message);
-	const isResponse = (message: unknown): boolean =>
-		isRecord(message) && message.jsonrpc === "2.0" && "id" in message && !("method" in message);
+	const isOpenMethod = (method: unknown): boolean =>
+		method === acp.methods.agent.session.new || method === acp.methods.agent.session.resume;
 	const take = (message: unknown): void => {
 		try {
 			onUpdate((message as { params?: unknown }).params);
@@ -322,13 +322,62 @@ function withRawSessionUpdates(
 			// An update that could not be recorded must not take the connection down.
 		}
 	};
-	// If the OS pipe coalesces the `session/new` (or `session/resume`) response and an immediate post-open
-	// `session/update` into one read, preserve wire order by letting `#openSession()` finish recording `#sessionId`
-	// before delivering updates that followed that response. Unsolicited updates preceding the response still run
-	// immediately and fail closed with `session-id-mismatch`.
+	// Correlate the session-open ordering gate to the exact outbound `session/new` or `session/resume` request `id`.
+	// If the OS pipe coalesces that matching reply and immediate post-open `session/update` notifications into one read,
+	// preserve wire order by letting `#openSession()` finish recording `#sessionId` before delivering updates that
+	// followed the matching reply. Unmatched, duplicate, or malformed responses never arm the gate, so unsolicited
+	// updates preceding the genuine reply still fail closed immediately without blocking delivery of the real reply.
+	let pendingOpenRequestId: string | number | null = null;
 	let sawOpenResponse = false;
+	const trackOutbound = (message: unknown): void => {
+		const inspect = (entry: unknown): void => {
+			if (
+				isRecord(entry) &&
+				entry.jsonrpc === "2.0" &&
+				isOpenMethod(entry.method) &&
+				(typeof entry.id === "string" || typeof entry.id === "number")
+			) {
+				pendingOpenRequestId = entry.id;
+				sawOpenResponse = false;
+			}
+		};
+		if (Array.isArray(message)) {
+			for (const entry of message) inspect(entry);
+		} else {
+			inspect(message);
+		}
+	};
+	const matchOpenResponse = (message: unknown): boolean => {
+		if (
+			pendingOpenRequestId !== null &&
+			waitForSessionOpen() !== null &&
+			isRecord(message) &&
+			message.jsonrpc === "2.0" &&
+			!("method" in message) &&
+			("result" in message || "error" in message) &&
+			message.id === pendingOpenRequestId
+		) {
+			pendingOpenRequestId = null;
+			sawOpenResponse = true;
+			return true;
+		}
+		return false;
+	};
+	const innerWriter = stream.writable.getWriter();
+	const writable = new WritableStream<acp.AnyMessage>({
+		write(message) {
+			trackOutbound(message);
+			return innerWriter.write(message);
+		},
+		close() {
+			return innerWriter.close();
+		},
+		abort(reason) {
+			return innerWriter.abort(reason);
+		},
+	});
 	return {
-		writable: stream.writable,
+		writable,
 		readable: stream.readable.pipeThrough(
 			new TransformStream<acp.AnyMessage, acp.AnyMessage>({
 				async transform(message, controller) {
@@ -340,7 +389,7 @@ function withRawSessionUpdates(
 								if (sawOpenResponse && waitForSessionOpen() !== null) deferredUpdates.push(entry);
 								else take(entry);
 							} else {
-								if (isResponse(entry) && waitForSessionOpen() !== null) sawOpenResponse = true;
+								matchOpenResponse(entry);
 								rest.push(entry);
 							}
 						}
@@ -357,7 +406,7 @@ function withRawSessionUpdates(
 						}
 						take(message);
 					} else {
-						if (isResponse(message) && waitForSessionOpen() !== null) sawOpenResponse = true;
+						matchOpenResponse(message);
 						controller.enqueue(message);
 					}
 				},

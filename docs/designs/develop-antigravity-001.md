@@ -127,8 +127,8 @@ Executed in an isolated `0700` `/tmp` workspace against unmodified `origin/main`
 
 Real headless Chromium drove the built Studio UI over the live `agy acp 1.5.26` session:
 
-* **Rail & identity:** Rendered `acp.antigravity`, `ACP · gemini-4-neon`, Everyday authority bar (`ACP v1 · Antigravity ACP Server · gemini-4-neon · mode default`), and Context panel (`harness: ACP`, `protocol: ACP v1`, `reported agent: Antigravity ACP Server 1.5.26`, `reported model: gemini-4-neon`, `mode: default`, `native session: <uuid>`, `last stop reason: end_turn`, `context window: 14,554 / 1,048,576`).
-* **Transcript fidelity:** All 6 user prompts rendered exactly once (`users.length === 6`, zero echo duplication), 2 folded tool rows (`read_file` and `write_file`, both `completed reported by acp-live` with reported `Path`), Turn 5 `Reasoning summary` (`28 words`, folded by default) with explicit `cancelled (reported): what is shown may be incomplete`, and Turn 6 clean `RECOVERED` recovery.
+* **Rail & identity:** Rendered `acp.antigravity`, `ACP · gemini-4-neon`, Everyday authority bar (`ACP v1 · Antigravity ACP Server · gemini-4-neon · mode default`), and Context panel (`harness: ACP`, `protocol: ACP v1`, `reported agent: Antigravity ACP Server 1.5.26`, `reported model: gemini-4-neon`, `mode: default`, `native session: <uuid>`). At the preserved Phase D screenshot capture (`14:19:39`, while Turn 6 was `run open`), the Context panel showed `last stop reason: cancelled` and `context window: 14,597 / 1,048,576`; upon Turn 6 settlement (`phase-cde-report.json`), `lastStopReason` settled to `end_turn` and `contextUsage` settled to `14,506 / 1,048,576`.
+* **Transcript fidelity:** All 6 user prompts rendered exactly once (`users.length === 6`, zero echo duplication), 2 folded tool rows (`read_file` and `write_file`, both `completed reported by acp-live` with reported `Path`), Turn 5 `Reasoning summary` (`36 words`, `291` chars, folded by default) with explicit `cancelled (reported): what is shown may be incomplete`, and Turn 6 clean `RECOVERED` recovery recorded in `phase-cde-report.json`.
 * **Controls:** Studio Stop stayed disabled (`stopDisabled: true`); Everyday standing authority covered idle-only `prompt` without covering native permissions.
 * **Memory-only privacy boundary:** `broker.transcript.cleared === true` and `view(0).items.length === 0` immediately on retire; durable E4 stream (`55` events, `34,416` bytes, `verification: "global"`, `completeness: "complete"`) contained **0 leaked privacy canaries** (`["alpha\nbeta", "RECOVERED", "prime numbers", "hello.txt", "note.txt", "verified"]`).
 * **Browser errors:** Zero JS console/exception problems across all 6 turns (only two expected `HTTP 410 Gone` poll responses right at the moment `acp.antigravity` was retired during Phase E).
@@ -177,22 +177,22 @@ No Antigravity-specific adapter or protocol-validation weakening was required. O
 ## 11. Regression Evidence
 
 * **Deterministic opening-window regressions (`tests/fixtures/fake-acp-agent.ts` + `tests/develop-acp-live.test.ts`):** Verifies immediate post-`session/new` `usage_update { used: 0, size: 1048576 }` populates `adapter.liveView().contextUsage` immediately when `open()` resolves (deterministic fingerprinting barrier, zero post-open polling), plus full startup configuration-precedence and model-provenance coverage (`DEVELOP-ANTIGRAVITY-REMEDIATION-001`, see `docs/designs/develop-antigravity-001-remediation.md`).
-* **Measured local verification on `feat/develop-antigravity-001` (refreshed after `DEVELOP-ANTIGRAVITY-REMEDIATION-001`):**
+* **Measured local verification on `feat/develop-antigravity-001` (refreshed after `A01` + `A02` remediations):**
   * `npm run typecheck` — exit `0` (`tsconfig.json` + `studio-ui/tsconfig.json`).
   * `npm run lint` — exit `0` (`biome check .`, 0 errors).
   * `npm run test:inventory` — exit `0` (`370` test files).
   * `npm run build && npm run build:studio-ui` — exit `0` (bundled CLI + 12 Studio UI dist files).
-  * 16 primary ACP / Studio / multi-attachment suites — **16/16 files, 349/349 passed** (`develop-acp-live.test.ts` 40/40, `develop-acp-remediation.test.ts` 25/25).
+  * 16 primary ACP / Studio / multi-attachment suites — **16/16 files, 356/356 passed** (`develop-acp-live.test.ts` 47/47, `develop-acp-remediation.test.ts` 25/25).
   * 4 supplementary workbench suites — **4/4 files, 86/86 passed**.
   * 2 real Chromium suites (`ENDO_REQUIRE_BROWSER=1`) — **2/2 files, 12/12 passed** (`develop-acp-studio-browser.test.ts` 6/6, `develop-multi-attachment-studio-browser.test.ts` 6/6).
   * Installed package smoke (`ENDO_REQUIRE_BROWSER=1 npm run test:package`, verified at `c2c15d3333`) — exit `0`, **118 `ok` checks**, `--no-strip-types`, real Chromium.
-* **Modified source digests (SHA-256, refreshed after `DEVELOP-ANTIGRAVITY-REMEDIATION-001`, verified via `sha256sum -c`):**
+* **Modified source digests (SHA-256, refreshed after `A01` + `A02` remediations, verified via `sha256sum -c`):**
 
 ```text
-b0cf364b7bab517c7736f8d0bc989d533418c7fcd040c82870d41280ee1c2cd1  adapters/acp/client.ts
+b44a689f313a5921e4dc4540f8c15b2d5bc8558642b9c16fd999c91acfe5dd73  adapters/acp/client.ts
 c939d46d60883bd53bf666a50ed99fc7a524166a1a4a1075084f4b4affb83a5e  adapters/acp/develop-adapter.ts
 b8818de7ebd651ea8ed351450e72e36d28819dc3840cc09298035f4e25ee7831  tests/fixtures/fake-acp-agent.ts
-34de2bf53091c7314efa9d89ef11fd0234dc0efaa98a20ed46fccd69ed6ff557  tests/develop-acp-live.test.ts
+3bb9a333b40d7c7e7f4aec47641b2cd36097e5d4392e5b347a7390e95a84ab43  tests/develop-acp-live.test.ts
 ```
 
 ---

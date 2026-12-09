@@ -33,6 +33,7 @@ import {
 	AcpDevelopAdapterV0,
 	type AcpNativePermissionHandlerV0,
 } from "../adapters/acp/develop-adapter.ts";
+import { fingerprintAcpRuntimeV0 } from "../adapters/acp/identity.ts";
 import {
 	AcpLiveTranscriptV0,
 	LIVE_TRANSCRIPT_MAX_ITEMS_V0,
@@ -42,9 +43,10 @@ import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permi
 import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
 import { buildAcpChildEnvV0, formatAcpStartupBannerV0 } from "../cli/acp.ts";
 import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
+import type { EndoEventV0 } from "../protocol/event.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
-import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { runsOf } from "../studio-ui/src/model/course.ts";
 import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
 import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbench.ts";
@@ -115,6 +117,7 @@ function createAdapterFixture(
 		maxLineBytes?: number;
 		now?: () => number;
 		staleEvidenceReason?: () => string | null;
+		fingerprintRuntime?: typeof fingerprintAcpRuntimeV0;
 	} = {},
 ) {
 	const root = makeTempDir("endo-acp-store-");
@@ -142,6 +145,7 @@ function createAdapterFixture(
 		...(options.maxLineBytes === undefined ? {} : { maxLineBytes: options.maxLineBytes }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		...(options.staleEvidenceReason === undefined ? {} : { staleEvidenceReason: options.staleEvidenceReason }),
+		...(options.fingerprintRuntime === undefined ? {} : { fingerprintRuntime: options.fingerprintRuntime }),
 	});
 	const readNotes = (): Record<string, unknown>[] =>
 		existsSync(outFile)
@@ -173,6 +177,12 @@ async function waitForIdle(adapter: AcpDevelopAdapterV0, timeoutMs = 8_000): Pro
 		(idle) => idle,
 		timeoutMs,
 	);
+}
+
+function eventPayloadString(ev: EndoEventV0, key: string): string | null {
+	if (typeof ev.payload !== "object" || ev.payload === null || Array.isArray(ev.payload)) return null;
+	const value = (ev.payload as Record<string, unknown>)[key];
+	return typeof value === "string" ? value : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1553,5 +1563,571 @@ describe("ACP live transcript and terminal session regressions", () => {
 			[false, true],
 			[true, false],
 		]);
+	});
+
+	it("captures immediate post-session/new usage_update deterministically before open() resolves (DEVELOP-ANTIGRAVITY-001)", async () => {
+		let releaseFingerprint!: () => void;
+		const startupReady = new Promise<void>((resolve) => {
+			releaseFingerprint = resolve;
+		});
+		const fx = createAdapterFixture({
+			mode: "startup-usage",
+			fingerprintRuntime: async (args) => {
+				await Promise.race([
+					startupReady,
+					new Promise<never>((_, reject) =>
+						setTimeout(
+							() => reject(new Error("Timed out waiting for startup usage_update during open()")),
+							5_000,
+						),
+					),
+				]);
+				return fingerprintAcpRuntimeV0(args);
+			},
+		});
+		const writer = attachEndoEventStoreWriterV0(fx.root, fx.attachmentId);
+		const origIngest = writer.store.ingest.bind(writer.store);
+		writer.store.ingest = (input) => {
+			const result = origIngest(input);
+			const events: readonly EndoEventV0[] = Array.isArray(input) ? input : [input];
+			for (const ev of events) {
+				if (ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update") {
+					// `AcpClientV0.#onUpdate()` invokes `onLiveUpdate` synchronously right after recording the durable
+					// event; releasing on the next microtask guarantees `#onAcpLiveUpdate` has already completed.
+					queueMicrotask(releaseFingerprint);
+				}
+			}
+			return result;
+		};
+		cleanups.push(async () => {
+			await fx.adapter.close();
+			writer.close();
+		});
+
+		await fx.adapter.open(writer);
+		// Available immediately when open() resolves — no post-open polling required.
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("m1");
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01): Deterministic startup configuration precedence and model provenance
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration precedence and model provenance", () => {
+	const modelOption = (value: string) => ({
+		id: "model",
+		name: "Model",
+		category: "model",
+		type: "select",
+		currentValue: value,
+		options: [{ value, name: value }],
+	});
+	const thinkingOption = (value: string) => ({
+		id: "thinking",
+		name: "Thinking",
+		category: "thought_level",
+		type: "select",
+		currentValue: value,
+		options: [
+			{ value: "low", name: "Low" },
+			{ value: "high", name: "High" },
+		],
+	});
+
+	async function openWithStartupBarrier(options: {
+		initialConfig?: unknown[];
+		initialModes?: Record<string, unknown>;
+		startupUpdates?: Record<string, unknown>[];
+		waitForDurableCount?: (ev: EndoEventV0) => boolean;
+		expectedDurableCount?: number;
+		failFingerprint?: boolean;
+		attachmentId?: string;
+		mode?: string;
+	}) {
+		const expectedCount = options.expectedDurableCount ?? 0;
+		let seen = 0;
+		let releaseFingerprint!: () => void;
+		const startupReady = new Promise<void>((resolve) => {
+			releaseFingerprint = resolve;
+		});
+		if (expectedCount === 0) releaseFingerprint();
+
+		const extraEnv: Record<string, string> = {};
+		if (options.initialConfig !== undefined) {
+			extraEnv.FAKE_ACP_INITIAL_CONFIG = JSON.stringify(options.initialConfig);
+		}
+		if (options.initialModes !== undefined) {
+			extraEnv.FAKE_ACP_INITIAL_MODES = JSON.stringify(options.initialModes);
+		}
+		if (options.startupUpdates !== undefined) {
+			extraEnv.FAKE_ACP_STARTUP_UPDATES = JSON.stringify(options.startupUpdates);
+		}
+
+		const fx = createAdapterFixture({
+			mode: options.mode ?? "live-multi",
+			...(options.attachmentId === undefined ? {} : { attachmentId: options.attachmentId }),
+			extraEnv,
+			fingerprintRuntime: async (args) => {
+				await Promise.race([
+					startupReady,
+					new Promise<never>((_, reject) =>
+						setTimeout(
+							() =>
+								reject(
+									new Error(
+										`Timed out waiting for ${expectedCount} startup durable event(s); observed ${seen}`,
+									),
+								),
+							5_000,
+						),
+					),
+				]);
+				if (options.failFingerprint) {
+					throw new Error("Injected runtime fingerprint failure after startup metadata receipt");
+				}
+				return fingerprintAcpRuntimeV0(args);
+			},
+		});
+		const writer = attachEndoEventStoreWriterV0(fx.root, fx.attachmentId);
+		const origIngest = writer.store.ingest.bind(writer.store);
+		writer.store.ingest = (input) => {
+			const result = origIngest(input);
+			const events: readonly EndoEventV0[] = Array.isArray(input) ? input : [input];
+			for (const ev of events) {
+				if (options.waitForDurableCount?.(ev)) {
+					seen += 1;
+					if (seen >= expectedCount) queueMicrotask(releaseFingerprint);
+				}
+			}
+			return result;
+		};
+		cleanups.push(async () => {
+			await fx.adapter.close();
+			writer.close();
+		});
+		return { fx, writer };
+	}
+
+	it("retains initial handshake configuration when no startup replacement arrives", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model"), thinkingOption("low")],
+			initialModes: {
+				currentModeId: "initial-mode",
+				availableModes: [{ id: "initial-mode", name: "Initial" }],
+			},
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("initial-model");
+		expect(lv.currentModeId).toBe("initial-mode");
+		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+			["model", "initial-model"],
+			["thinking", "low"],
+		]);
+	});
+
+	it("applies nonempty startup replacement over the older handshake snapshot", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			initialModes: {
+				currentModeId: "initial-mode",
+				availableModes: [
+					{ id: "initial-mode", name: "Initial" },
+					{ id: "newer-mode", name: "Newer" },
+				],
+			},
+			startupUpdates: [
+				{ sessionUpdate: "config_option_update", configOptions: [modelOption("newer-model")] },
+				{ sessionUpdate: "current_mode_update", currentModeId: "newer-mode" },
+			],
+			waitForDurableCount: (ev) =>
+				(ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update") ||
+				(ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "current_mode_update"),
+			expectedDurableCount: 2,
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("newer-model");
+		expect(lv.currentModeId).toBe("newer-mode");
+		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "newer-model"]]);
+	});
+
+	it("treats an empty startup config_option_update ([]) as an authoritative replacement and clears reportedModel", async () => {
+		const isConfigOptionUpdate = (ev: EndoEventV0): boolean =>
+			ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update";
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: [] }],
+			waitForDurableCount: isConfigOptionUpdate,
+			expectedDurableCount: 1,
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.configOptions).toEqual([]);
+		expect(lv.reportedModel).toBeNull();
+	});
+
+	it("reproduces A01: nonempty startup replacement followed by empty replacement retains [] and clears reportedModel (never restores initial-model)", async () => {
+		const observations: string[] = [];
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			startupUpdates: [
+				{ sessionUpdate: "config_option_update", configOptions: [modelOption("newer-model")] },
+				{ sessionUpdate: "config_option_update", configOptions: [] },
+			],
+			waitForDurableCount: (ev) =>
+				ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update",
+			expectedDurableCount: 2,
+		});
+		fx.adapter.subscribeObservations((obs) => {
+			if (obs.body.kind === "lifecycle" && obs.body.event === "session-attached") {
+				observations.push(obs.body.detail ?? "");
+			}
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.configOptions).toEqual([]);
+		expect(lv.reportedModel).toBeNull();
+		// Attached lifecycle summary must also not assert the superseded initial or newer model.
+		expect(observations).toHaveLength(1);
+		expect(observations[0]).not.toContain("initial-model");
+		expect(observations[0]).not.toContain("newer-model");
+	});
+
+	it("applies empty startup replacement followed by nonempty startup replacement in native update order", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			startupUpdates: [
+				{ sessionUpdate: "config_option_update", configOptions: [] },
+				{ sessionUpdate: "config_option_update", configOptions: [modelOption("restored-model")] },
+			],
+			waitForDurableCount: (ev) =>
+				ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update",
+			expectedDurableCount: 2,
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("restored-model");
+		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "restored-model"]]);
+	});
+
+	it("clears reportedModel truthfully when a startup or post-connect replacement removes the model selector", async () => {
+		// 1. Startup replacement retaining only a non-model selector (`thinking`) clears `reportedModel` to null.
+		const startup = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model"), thinkingOption("low")],
+			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: [thinkingOption("high")] }],
+			waitForDurableCount: (ev) =>
+				ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update",
+			expectedDurableCount: 1,
+		});
+		await startup.fx.adapter.open(startup.writer);
+		expect(startup.fx.adapter.liveView().reportedModel).toBeNull();
+		expect(startup.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+			["thinking", "high"],
+		]);
+
+		// 2. Post-connect empty replacement (`[]`) and post-connect model-selector removal both clear `reportedModel`.
+		const post = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model"), thinkingOption("low")],
+		});
+		await post.fx.adapter.open(post.writer);
+		expect(post.fx.adapter.liveView().reportedModel).toBe("initial-model");
+		const ctrl = new AcpLiveControllerV0({
+			adapter: post.fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+
+		const dropRes = await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT");
+		expect(dropRes.status).toBe("accepted");
+		await waitForIdle(post.fx.adapter);
+		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
+		expect(post.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+			["thinking", "high"],
+		]);
+
+		const clearRes = await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT");
+		expect(clearRes.status).toBe("accepted");
+		await waitForIdle(post.fx.adapter);
+		expect(post.fx.adapter.liveView().configOptions).toEqual([]);
+		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
+	});
+
+	it("rejects malformed startup config_option_update via pinned schema without establishing replacement standing", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: "not-an-array" }],
+			waitForDurableCount: (ev) => ev.kind === "runtime.malformed-event",
+			expectedDurableCount: 1,
+		});
+		await fx.adapter.open(writer);
+		const lv = fx.adapter.liveView();
+		expect(lv.reportedModel).toBe("initial-model");
+		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+	});
+
+	it("clears startup metadata and update-presence state on failed open() and starts fresh successor attachments clean", async () => {
+		const failed = await openWithStartupBarrier({
+			initialConfig: [modelOption("initial-model")],
+			startupUpdates: [
+				{ sessionUpdate: "config_option_update", configOptions: [modelOption("newer-model")] },
+				{ sessionUpdate: "current_mode_update", currentModeId: "newer-mode" },
+				{ sessionUpdate: "usage_update", used: 42, size: 1048576 },
+			],
+			waitForDurableCount: (ev) =>
+				(ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update") ||
+				(ev.kind === "session.update-observed" &&
+					(eventPayloadString(ev, "update") === "current_mode_update" ||
+						eventPayloadString(ev, "update") === "usage_update")),
+			expectedDurableCount: 3,
+			failFingerprint: true,
+		});
+		await expect(failed.fx.adapter.open(failed.writer)).rejects.toThrow("Injected runtime fingerprint failure");
+		const failedView = failed.fx.adapter.liveView();
+		expect(failedView.configOptions).toEqual([]);
+		expect(failedView.reportedModel).toBeNull();
+		expect(failedView.currentModeId).toBeNull();
+		expect(failedView.contextUsage).toBeNull();
+
+		// Fresh successor attachment starts with completely clean state and applies its own handshake snapshot.
+		const successor = await openWithStartupBarrier({
+			initialConfig: [modelOption("successor-model")],
+			attachmentId: "acp.successor",
+		});
+		await successor.fx.adapter.open(successor.writer);
+		const successorView = successor.fx.adapter.liveView();
+		expect(successorView.reportedModel).toBe("successor-model");
+		expect(successorView.currentModeId).toBeNull();
+		expect(successorView.contextUsage).toBeNull();
+		expect(successorView.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "successor-model"]]);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// DEVELOP-ANTIGRAVITY-CLOSURE-001 (A02): Request-correlated session-open gate and coalesced wire ordering
+// ---------------------------------------------------------------------------------------------------------------
+
+describe("DEVELOP-ANTIGRAVITY-CLOSURE-001 (A02) — Request-correlated session-open ordering gate", () => {
+	function writeRawOrderingAgent(): string {
+		const dir = makeTempDir("endo-acp-a02-agent-");
+		const agentPath = join(dir, "raw-ordering-agent.mjs");
+		writeFileSync(
+			agentPath,
+			`import readline from "node:readline";
+const mode = process.env.RAW_A02_MODE ?? "coalesced-fifo";
+const rl = readline.createInterface({ input: process.stdin });
+const modelOpt = (v) => ({
+	id: "model",
+	name: "Model",
+	category: "model",
+	type: "select",
+	currentValue: v,
+	options: [{ value: v, name: v }],
+});
+const upd = (sid, update) => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update } });
+let initId = null;
+rl.on("line", (line) => {
+	if (!line.trim()) return;
+	const msg = JSON.parse(line);
+	if (msg.method === "initialize") {
+		initId = msg.id;
+		process.stdout.write(
+			JSON.stringify({
+				jsonrpc: "2.0",
+				id: msg.id,
+				result: { protocolVersion: 1, agentInfo: { name: "raw-a02", version: "1.0.0" }, agentCapabilities: {}, authMethods: [] },
+			}) + "\\n",
+		);
+		return;
+	}
+	if (msg.method === "session/new") {
+		const sid = "a02-session";
+		const ok = { jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [modelOpt("initial-model")] } };
+		if (mode === "coalesced-fifo") {
+			process.stdout.write(
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [modelOpt("first")] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [modelOpt("second")] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [] })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "preopen-and-foreign") {
+			process.stdout.write(
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 999, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd("foreign-session", { sessionUpdate: "usage_update", used: 777, size: 1048576 })) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "stray-response-id") {
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 999999, result: {} }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 888, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "dup-init-response") {
+			process.stdout.write(
+				JSON.stringify({
+					jsonrpc: "2.0",
+					id: initId,
+					result: { protocolVersion: 1, agentInfo: { name: "dup-init", version: "1.0.0" }, agentCapabilities: {}, authMethods: [] },
+				}) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "config_option_update", configOptions: [] })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "stray-error-response") {
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 888888, error: { code: -32000, message: "stray" } }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 555, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "malformed-bare-unmatched-id") {
+			// Malformed bare envelope with unmatched id (neither result nor error) — must not arm the gate.
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: 777777 }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 444, size: 1048576 })) + "\\n" +
+				JSON.stringify(ok) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 0, size: 1048576 })) + "\\n",
+			);
+		} else if (mode === "malformed-bare-matching-id") {
+			// Malformed bare envelope carrying the open request's own id — SDK rejects it (-32600); must fail closed without hanging.
+			process.stdout.write(
+				JSON.stringify({ jsonrpc: "2.0", id: msg.id }) + "\\n" +
+				JSON.stringify(upd(sid, { sessionUpdate: "usage_update", used: 444, size: 1048576 })) + "\\n",
+			);
+		}
+	}
+});
+`,
+		);
+		return agentPath;
+	}
+
+	async function runRawOrderingCase(
+		mode: string,
+		expectedDurableCount: number,
+		matchEvent: (ev: EndoEventV0) => boolean,
+	) {
+		const agentPath = writeRawOrderingAgent();
+		const root = makeTempDir("endo-acp-a02-store-");
+		const projectScope = makeTempDir("endo-acp-a02-ws-");
+		initEndoEventStoreV0(root);
+		const attachmentId = "acp.a02";
+		let seen = 0;
+		let releaseFp!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			releaseFp = resolve;
+		});
+		if (expectedDurableCount === 0) releaseFp();
+
+		const adapter = new AcpDevelopAdapterV0({
+			root,
+			attachmentId,
+			projectScope,
+			command: process.execPath,
+			args: [agentPath],
+			env: fakeAcpEnv({ RAW_A02_MODE: mode }),
+			requestTimeoutMs: 2_500,
+			fingerprintRuntime: async (args) => {
+				await Promise.race([
+					ready,
+					new Promise<never>((_, reject) =>
+						setTimeout(() => reject(new Error(`A02 barrier timed out (${seen}/${expectedDurableCount})`)), 4_000),
+					),
+				]);
+				return fingerprintAcpRuntimeV0(args);
+			},
+		});
+		const writer = attachEndoEventStoreWriterV0(root, attachmentId);
+		const observedEvents: EndoEventV0[] = [];
+		const origIngest = writer.store.ingest.bind(writer.store);
+		writer.store.ingest = (input) => {
+			const res = origIngest(input);
+			const list: readonly EndoEventV0[] = Array.isArray(input) ? input : [input];
+			for (const ev of list) {
+				observedEvents.push(ev);
+				if (matchEvent(ev)) {
+					seen += 1;
+					if (seen >= expectedDurableCount) queueMicrotask(releaseFp);
+				}
+			}
+			return res;
+		};
+		cleanups.push(async () => {
+			await adapter.close();
+			writer.close();
+		});
+		await adapter.open(writer);
+		return { adapter, observedEvents };
+	}
+
+	it("preserves exact FIFO wire order for single-chunk coalesced session/new + multiple updates", async () => {
+		const { adapter, observedEvents } = await runRawOrderingCase(
+			"coalesced-fifo",
+			4,
+			(ev) =>
+				(ev.kind === "session.config-observed" && eventPayloadString(ev, "origin") === "config_option_update") ||
+				(ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update"),
+		);
+		const lv = adapter.liveView();
+		expect(lv.configOptions).toEqual([]);
+		expect(lv.reportedModel).toBeNull();
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+		expect(observedEvents.filter((e) => e.kind === "runtime.malformed-event")).toHaveLength(0);
+		expect(
+			observedEvents.filter(
+				(e) => e.kind === "session.config-observed" && eventPayloadString(e, "origin") === "config_option_update",
+			),
+		).toHaveLength(3);
+	});
+
+	it("still rejects unsolicited pre-open and foreign-session updates in a coalesced burst while delivering valid post-open updates", async () => {
+		const { adapter, observedEvents } = await runRawOrderingCase(
+			"preopen-and-foreign",
+			1,
+			(ev) => ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update",
+		);
+		const lv = adapter.liveView();
+		expect(lv.reportedModel).toBe("initial-model");
+		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+		const mismatches = observedEvents.filter(
+			(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",
+		);
+		expect(mismatches).toHaveLength(2);
+	});
+
+	it.each([
+		["stray-response-id"],
+		["dup-init-response"],
+		["stray-error-response"],
+		["malformed-bare-unmatched-id"],
+	] as const)(
+		"does not arm the open gate or stall session/new on %s before the genuine matching reply (A02)",
+		async (mode) => {
+			const { adapter, observedEvents } = await runRawOrderingCase(
+				mode,
+				1,
+				(ev) => ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update",
+			);
+			const lv = adapter.liveView();
+			// The unsolicited pre-reply update must fail closed (`session-id-mismatch`) instead of stalling or mutating state.
+			expect(lv.reportedModel).toBe("initial-model");
+			expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+			expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
+			const mismatches = observedEvents.filter(
+				(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",
+			);
+			expect(mismatches).toHaveLength(1);
+		},
+	);
+
+	it("fails closed without hanging when a malformed bare envelope carries the open request id (A02)", async () => {
+		const startedAt = Date.now();
+		await expect(runRawOrderingCase("malformed-bare-matching-id", 0, () => false)).rejects.toThrow(/-32600|refused/i);
+		expect(Date.now() - startedAt).toBeLessThan(2_000);
 	});
 });

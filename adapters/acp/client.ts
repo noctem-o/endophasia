@@ -301,7 +301,11 @@ function withBoundedLines(readable: ReadableStream<Uint8Array>, maxLineBytes: nu
  * notifications off the stream first, as raw values, and hands the SDK everything else (framing, correlation and
  * validation of every other message stay the SDK's).
  */
-function withRawSessionUpdates(stream: acp.Stream, onUpdate: (params: unknown) => void): acp.Stream {
+function withRawSessionUpdates(
+	stream: acp.Stream,
+	onUpdate: (params: unknown) => void,
+	waitForSessionOpen: () => Promise<void> | null,
+): acp.Stream {
 	// Only a well-formed JSON-RPC 2.0 notification is taken as an update. Anything else naming the method is left to the
 	// SDK, which rejects a malformed envelope; it is never counted as activity.
 	const isUpdate = (message: unknown): boolean =>
@@ -309,6 +313,8 @@ function withRawSessionUpdates(stream: acp.Stream, onUpdate: (params: unknown) =
 		message.jsonrpc === "2.0" &&
 		message.method === acp.methods.client.session.update &&
 		!("id" in message);
+	const isOpenMethod = (method: unknown): boolean =>
+		method === acp.methods.agent.session.new || method === acp.methods.agent.session.resume;
 	const take = (message: unknown): void => {
 		try {
 			onUpdate((message as { params?: unknown }).params);
@@ -316,20 +322,93 @@ function withRawSessionUpdates(stream: acp.Stream, onUpdate: (params: unknown) =
 			// An update that could not be recorded must not take the connection down.
 		}
 	};
+	// Correlate the session-open ordering gate to the exact outbound `session/new` or `session/resume` request `id`.
+	// If the OS pipe coalesces that matching reply and immediate post-open `session/update` notifications into one read,
+	// preserve wire order by letting `#openSession()` finish recording `#sessionId` before delivering updates that
+	// followed the matching reply. Unmatched, duplicate, or malformed responses never arm the gate, so unsolicited
+	// updates preceding the genuine reply still fail closed immediately without blocking delivery of the real reply.
+	let pendingOpenRequestId: string | number | null = null;
+	let sawOpenResponse = false;
+	const trackOutbound = (message: unknown): void => {
+		const inspect = (entry: unknown): void => {
+			if (
+				isRecord(entry) &&
+				entry.jsonrpc === "2.0" &&
+				isOpenMethod(entry.method) &&
+				(typeof entry.id === "string" || typeof entry.id === "number")
+			) {
+				pendingOpenRequestId = entry.id;
+				sawOpenResponse = false;
+			}
+		};
+		if (Array.isArray(message)) {
+			for (const entry of message) inspect(entry);
+		} else {
+			inspect(message);
+		}
+	};
+	const matchOpenResponse = (message: unknown): boolean => {
+		if (
+			pendingOpenRequestId !== null &&
+			waitForSessionOpen() !== null &&
+			isRecord(message) &&
+			message.jsonrpc === "2.0" &&
+			!("method" in message) &&
+			("result" in message || "error" in message) &&
+			message.id === pendingOpenRequestId
+		) {
+			pendingOpenRequestId = null;
+			sawOpenResponse = true;
+			return true;
+		}
+		return false;
+	};
+	const innerWriter = stream.writable.getWriter();
+	const writable = new WritableStream<acp.AnyMessage>({
+		write(message) {
+			trackOutbound(message);
+			return innerWriter.write(message);
+		},
+		close() {
+			return innerWriter.close();
+		},
+		abort(reason) {
+			return innerWriter.abort(reason);
+		},
+	});
 	return {
-		writable: stream.writable,
+		writable,
 		readable: stream.readable.pipeThrough(
 			new TransformStream<acp.AnyMessage, acp.AnyMessage>({
-				transform(message, controller) {
+				async transform(message, controller) {
 					if (Array.isArray(message)) {
 						const rest: unknown[] = [];
+						const deferredUpdates: unknown[] = [];
 						for (const entry of message as unknown[]) {
-							if (isUpdate(entry)) take(entry);
-							else rest.push(entry);
+							if (isUpdate(entry)) {
+								if (sawOpenResponse && waitForSessionOpen() !== null) deferredUpdates.push(entry);
+								else take(entry);
+							} else {
+								matchOpenResponse(entry);
+								rest.push(entry);
+							}
 						}
 						if (rest.length > 0) controller.enqueue(rest as unknown as acp.AnyMessage);
-					} else if (isUpdate(message)) take(message);
-					else controller.enqueue(message);
+						if (deferredUpdates.length > 0) {
+							const gate = waitForSessionOpen();
+							if (gate !== null) await gate;
+							for (const entry of deferredUpdates) take(entry);
+						}
+					} else if (isUpdate(message)) {
+						if (sawOpenResponse) {
+							const gate = waitForSessionOpen();
+							if (gate !== null) await gate;
+						}
+						take(message);
+					} else {
+						matchOpenResponse(message);
+						controller.enqueue(message);
+					}
 				},
 			}),
 		),
@@ -369,6 +448,8 @@ export class AcpClientV0 {
 	#sessionCapabilities: AcpSessionCapabilitiesV0 = { list: false, resume: false, close: false };
 	#initialConfigOptions: readonly unknown[] | null = null;
 	#initialModes: unknown | null = null;
+	#sessionOpenGate: Promise<void> | null = null;
+	#releaseSessionOpenGate: (() => void) | null = null;
 	#cleanup: ProcessCleanupV0 | null = null;
 	/** The agent accepted session/close: the session is over, and later traffic for it is not activity. */
 	#sessionClosed = false;
@@ -409,6 +490,7 @@ export class AcpClientV0 {
 				),
 			),
 			(params) => this.#onUpdate(params),
+			() => this.#sessionOpenGate,
 		);
 		this.#connection = acp
 			.client({ name: "endophasia-acp" })
@@ -602,6 +684,13 @@ export class AcpClientV0 {
 		});
 	}
 
+	#clearSessionOpenGate(): void {
+		const release = this.#releaseSessionOpenGate;
+		this.#sessionOpenGate = null;
+		this.#releaseSessionOpenGate = null;
+		release?.();
+	}
+
 	async #openSession(open: AcpSessionOpenV0): Promise<void> {
 		const resumeId = open.resume?.sessionId;
 		if (resumeId !== undefined && !this.#sessionCapabilities.resume)
@@ -609,64 +698,71 @@ export class AcpClientV0 {
 		const method = resumeId !== undefined ? "session/resume" : "session/new";
 		// Only session/resume is optional; a refusal of the baseline session/new is an ordinary request failure.
 		const send = resumeId !== undefined ? this.#requestOptional.bind(this) : this.#request.bind(this);
-		const response: unknown = await send(
-			method,
-			resumeId !== undefined
-				? this.#connection.agent.request(acp.methods.agent.session.resume, {
-						sessionId: resumeId,
-						cwd: open.cwd,
-						mcpServers: [],
-					})
-				: this.#connection.agent.request(acp.methods.agent.session.new, { cwd: open.cwd, mcpServers: [] }),
-		);
-		// session/resume answers without a session id: the session is the one that was asked for, nothing more.
-		const sessionId = resumeId ?? (isRecord(response) ? response.sessionId : undefined);
-		if (
-			!isRecord(response) ||
-			typeof sessionId !== "string" ||
-			sessionId.length === 0 ||
-			!validateAcpDefinitionV0(resumeId !== undefined ? "ResumeSessionResponse" : "NewSessionResponse", response)
-		) {
-			this.#recorder.record("harness.protocol-fault", {
-				fault: resumeId !== undefined ? "session-resume-response-malformed" : "session-new-response-malformed",
-			});
-			throw new AcpProtocolErrorV0(`the agent's ${method} response is not a valid ACP v1 response`);
-		}
-		if (this.#exit !== null) {
-			throw new AcpProcessExitedErrorV0(`the agent process ended during ${method}`, this.#exit);
-		}
-		this.#sessionId = sessionId;
-		this.#recorder.setSession(sessionId);
-		const attached = this.#recorder.record("harness.attached", {
-			mapping: ACP_MAPPING_VERSION,
-			instance: this.#recorder.instance,
-			acpSessionId: acpSessionRefV0(sessionId),
-			openedBy: method,
-			// session/resume reattaches without replaying history to the client (that is session/load): none is claimed.
-			...(resumeId !== undefined ? { historyReplay: "not-requested" } : {}),
+		this.#sessionOpenGate = new Promise<void>((resolve) => {
+			this.#releaseSessionOpenGate = resolve;
 		});
-		this.#recorder.derive(
-			"lifecycle.session-started",
-			{
-				runtime: "acp",
-				runtimeSessionId: acpSessionRefV0(sessionId),
+		try {
+			const response: unknown = await send(
+				method,
+				resumeId !== undefined
+					? this.#connection.agent.request(acp.methods.agent.session.resume, {
+							sessionId: resumeId,
+							cwd: open.cwd,
+							mcpServers: [],
+						})
+					: this.#connection.agent.request(acp.methods.agent.session.new, { cwd: open.cwd, mcpServers: [] }),
+			);
+			// session/resume answers without a session id: the session is the one that was asked for, nothing more.
+			const sessionId = resumeId ?? (isRecord(response) ? response.sessionId : undefined);
+			if (
+				!isRecord(response) ||
+				typeof sessionId !== "string" ||
+				sessionId.length === 0 ||
+				!validateAcpDefinitionV0(resumeId !== undefined ? "ResumeSessionResponse" : "NewSessionResponse", response)
+			) {
+				this.#recorder.record("harness.protocol-fault", {
+					fault: resumeId !== undefined ? "session-resume-response-malformed" : "session-new-response-malformed",
+				});
+				throw new AcpProtocolErrorV0(`the agent's ${method} response is not a valid ACP v1 response`);
+			}
+			if (this.#exit !== null) {
+				throw new AcpProcessExitedErrorV0(`the agent process ended during ${method}`, this.#exit);
+			}
+			this.#sessionId = sessionId;
+			this.#recorder.setSession(sessionId);
+			const attached = this.#recorder.record("harness.attached", {
+				mapping: ACP_MAPPING_VERSION,
 				instance: this.#recorder.instance,
+				acpSessionId: acpSessionRefV0(sessionId),
 				openedBy: method,
-				unavailable: ACP_LIFECYCLE_UNAVAILABLE_V0.map((field) => ({ ...field })),
-			},
-			attached,
-		);
-		// What the agent advertised at open, as it reported it: configuration is the agent's claim, not verified identity.
-		const configOptions = Array.isArray(response.configOptions) ? response.configOptions : undefined;
-		const modes = summarizeModesV0(response.modes);
-		this.#initialConfigOptions = configOptions === undefined ? null : structuredClone(configOptions);
-		this.#initialModes = isRecord(response.modes) ? structuredClone(response.modes) : null;
-		if (configOptions !== undefined || modes !== undefined) {
-			this.#recorder.record("session.config-observed", {
-				origin: method,
-				...(configOptions !== undefined ? summarizeConfigOptionsV0(configOptions) : {}),
-				...(modes !== undefined ? { modes } : {}),
+				// session/resume reattaches without replaying history to the client (that is session/load): none is claimed.
+				...(resumeId !== undefined ? { historyReplay: "not-requested" } : {}),
 			});
+			this.#recorder.derive(
+				"lifecycle.session-started",
+				{
+					runtime: "acp",
+					runtimeSessionId: acpSessionRefV0(sessionId),
+					instance: this.#recorder.instance,
+					openedBy: method,
+					unavailable: ACP_LIFECYCLE_UNAVAILABLE_V0.map((field) => ({ ...field })),
+				},
+				attached,
+			);
+			// What the agent advertised at open, as it reported it: configuration is the agent's claim, not verified identity.
+			const configOptions = Array.isArray(response.configOptions) ? response.configOptions : undefined;
+			const modes = summarizeModesV0(response.modes);
+			this.#initialConfigOptions = configOptions === undefined ? null : structuredClone(configOptions);
+			this.#initialModes = isRecord(response.modes) ? structuredClone(response.modes) : null;
+			if (configOptions !== undefined || modes !== undefined) {
+				this.#recorder.record("session.config-observed", {
+					origin: method,
+					...(configOptions !== undefined ? summarizeConfigOptionsV0(configOptions) : {}),
+					...(modes !== undefined ? { modes } : {}),
+				});
+			}
+		} finally {
+			this.#clearSessionOpenGate();
 		}
 	}
 
@@ -1233,6 +1329,7 @@ export class AcpClientV0 {
 		if (this.#closed) return;
 		// Unusable at once, before the diagnostic wait: no prompt, cancel or approval gets through in the meantime.
 		this.#unusable = true;
+		this.#clearSessionOpenGate();
 		this.#cancelPendingPermissions();
 		try {
 			this.#options.onConnectionClosed?.();
@@ -1245,6 +1342,7 @@ export class AcpClientV0 {
 
 	#onExit(exit: ProcessExitV0): void {
 		this.#exit = exit;
+		this.#clearSessionOpenGate();
 		this.#cancelPendingPermissions();
 		const recorded = this.#recorder.record("harness.process-exited", {
 			code: exit.code,
@@ -1299,6 +1397,7 @@ export class AcpClientV0 {
 	close(): Promise<ProcessExitV0> {
 		this.#closing ??= (async () => {
 			this.#closed = true;
+			this.#clearSessionOpenGate();
 			this.#cancelPendingPermissions();
 			try {
 				this.#connection.close();

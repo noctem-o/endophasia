@@ -31,39 +31,49 @@ const caps = new Set((process.env.FAKE_ACP_CAPS ?? "").split(",").filter(Boolean
 const sessionCapabilities: Record<string, unknown> = {};
 for (const name of caps) sessionCapabilities[name === "null-list" ? "list" : name] = name === "null-list" ? null : {};
 const configOptions =
-	(process.env.FAKE_ACP_CONFIG ?? "") === ""
-		? undefined
-		: [
-				{
-					id: "model",
-					name: "SECRET-OPTION-NAME",
-					category: "model",
-					type: "select",
-					currentValue: "m1",
-					options: [
-						{ value: "m1", name: "SECRET-M1" },
-						{ value: "m2", name: "SECRET-M2" },
-					],
-				},
-				{
-					id: "thinking",
-					name: "Thinking",
-					category: "thought_level",
-					type: "select",
-					currentValue: "low",
-					options: [
-						{
-							group: "g",
-							name: "G",
-							options: [
-								{ value: "low", name: "Low" },
-								{ value: "high", name: "High" },
-							],
-						},
-					],
-				},
-				{ id: "verbose", name: "Verbose", type: "boolean", currentValue: false },
-			];
+	process.env.FAKE_ACP_INITIAL_CONFIG !== undefined
+		? (JSON.parse(process.env.FAKE_ACP_INITIAL_CONFIG) as unknown[])
+		: (process.env.FAKE_ACP_CONFIG ?? "") === ""
+			? undefined
+			: [
+					{
+						id: "model",
+						name: "SECRET-OPTION-NAME",
+						category: "model",
+						type: "select",
+						currentValue: "m1",
+						options: [
+							{ value: "m1", name: "SECRET-M1" },
+							{ value: "m2", name: "SECRET-M2" },
+						],
+					},
+					{
+						id: "thinking",
+						name: "Thinking",
+						category: "thought_level",
+						type: "select",
+						currentValue: "low",
+						options: [
+							{
+								group: "g",
+								name: "G",
+								options: [
+									{ value: "low", name: "Low" },
+									{ value: "high", name: "High" },
+								],
+							},
+						],
+					},
+					{ id: "verbose", name: "Verbose", type: "boolean", currentValue: false },
+				];
+const initialModes =
+	process.env.FAKE_ACP_INITIAL_MODES !== undefined
+		? (JSON.parse(process.env.FAKE_ACP_INITIAL_MODES) as Record<string, unknown>)
+		: undefined;
+const startupUpdates =
+	process.env.FAKE_ACP_STARTUP_UPDATES !== undefined
+		? (JSON.parse(process.env.FAKE_ACP_STARTUP_UPDATES) as Record<string, unknown>[])
+		: undefined;
 
 const agent = acp
 	.agent({ name: "fake-acp-agent" })
@@ -79,7 +89,7 @@ const agent = acp
 			authMethods: [{ id: "none", name: "No authentication" }],
 		};
 	})
-	.onRequest(acp.methods.agent.session.new, () => {
+	.onRequest(acp.methods.agent.session.new, (ctx) => {
 		if (mode === "exit-after-init") process.exit(3);
 		if (mode === "new-refuse") throw new acp.RequestError(-32002, "SECRET-NEW-REFUSAL");
 		if (mode === "auth-refuse") throw new acp.RequestError(-32000, "401 unauthorized: \x1b[2Jlogin required");
@@ -88,7 +98,42 @@ const agent = acp
 		if (mode === "close-stdout") setTimeout(() => process.stdout.end(), 50);
 		// Answers, then dies at once.
 		if (mode === "exit-after-session-new") setImmediate(() => process.exit(5));
-		return { sessionId, ...(configOptions ? { configOptions } : {}) } as never;
+		// Immediate post-session/new metadata notifications (matching real ACP agents such as Antigravity `agy acp`).
+		if (mode === "startup-usage") {
+			setImmediate(async () => {
+				try {
+					await ctx.client.notify(acp.methods.client.session.update, {
+						sessionId,
+						update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+					} as never);
+					await ctx.client.notify(acp.methods.client.session.update, {
+						sessionId,
+						update: { sessionUpdate: "usage_update", used: 0, size: 1048576 },
+					} as never);
+				} catch {
+					// Transport may already have closed.
+				}
+			});
+		}
+		if (startupUpdates !== undefined && startupUpdates.length > 0) {
+			setImmediate(async () => {
+				try {
+					for (const update of startupUpdates) {
+						await ctx.client.notify(acp.methods.client.session.update, {
+							sessionId,
+							update,
+						} as never);
+					}
+				} catch {
+					// Transport may already have closed.
+				}
+			});
+		}
+		return {
+			sessionId,
+			...(configOptions !== undefined ? { configOptions } : {}),
+			...(initialModes !== undefined ? { modes: initialModes } : {}),
+		} as never;
 	})
 	.onRequest(acp.methods.agent.session.list, async (ctx) => {
 		note({ called: "session/list", params: ctx.params });
@@ -292,6 +337,40 @@ const agent = acp
 					content: { type: "text", text: `Partial turn ${turn} before cancel` },
 				});
 				return { stopReason: "cancelled" as const };
+			}
+			if (promptText === "CLEAR_CONFIG_POST_CONNECT") {
+				await update({
+					sessionUpdate: "config_option_update",
+					configOptions: [],
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Config cleared post-connect" },
+				});
+				return { stopReason: "end_turn" as const };
+			}
+			if (promptText === "DROP_MODEL_POST_CONNECT") {
+				await update({
+					sessionUpdate: "config_option_update",
+					configOptions: [
+						{
+							id: "thinking",
+							name: "Thinking",
+							category: "thought_level",
+							type: "select",
+							currentValue: "high",
+							options: [
+								{ value: "low", name: "Low" },
+								{ value: "high", name: "High" },
+							],
+						},
+					],
+				});
+				await update({
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Model selector removed post-connect" },
+				});
+				return { stopReason: "end_turn" as const };
 			}
 			await update({
 				sessionUpdate: "agent_thought_chunk",

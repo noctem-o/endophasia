@@ -231,6 +231,8 @@ export interface AcpDevelopAdapterOptionsV0 {
 	readonly staleEvidenceReason?: () => string | null;
 	/** Clock override for deterministic tests. */
 	readonly now?: () => number;
+	/** Optional runtime fingerprinting override for deterministic opening-window tests. */
+	readonly fingerprintRuntime?: typeof fingerprintAcpRuntimeV0;
 }
 
 const UNSAFE_TERMINAL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
@@ -359,6 +361,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#reportedModel: string | null = null;
 	#currentModeId: string | null = null;
 	#configOptions: AcpLiveConfigOptionSummaryV0[] = [];
+	#receivedConfigUpdate = false;
+	#receivedModeUpdate = false;
 	#contextUsage: AcpLiveContextUsageV0 | null = null;
 	#plan: AcpLivePlanSummaryV0 | null = null;
 
@@ -370,6 +374,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#lastStopReason: AcpStopReasonV0 | null = null;
 	#cancelState: AcpCancelSettlementStateV0 = "none";
 
+	#opening = false;
 	#connected = false;
 	#disconnectedReason: string | null = "ACP adapter has not opened a live session yet.";
 	#closed = false;
@@ -566,6 +571,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#writer = writer;
 		}
 		try {
+			this.#opening = true;
 			this.#store = writer.store;
 			const rec = this.#store.recovery();
 			if (rec.sealed) {
@@ -624,25 +630,28 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				version: sanitizeOptional(info.version, 64),
 			};
 
-			const initialConfig = client.initialConfigOptions;
-			if (initialConfig !== null) {
-				const parsed = parseConfigOptionsForLiveView(initialConfig);
-				this.#configOptions = parsed.options;
-				this.#reportedModel = parsed.reportedModel;
-			}
-			const initialModes = client.initialModes;
-			if (isRecord(initialModes)) {
-				this.#currentModeId = sanitizeOptional(initialModes.currentModeId, 128);
-			}
-
 			// Collect runtime fingerprint bound to the exact resolved executable + runtime-reported version.
-			const fingerprint = await fingerprintAcpRuntimeV0({
+			const fingerprint = await (this.#o.fingerprintRuntime ?? fingerprintAcpRuntimeV0)({
 				command: resolved.resolvedPath,
 				attachment: this.#o.attachmentId,
 				cwd: this.#o.projectScope,
 				...(this.#agentInfo.version === null ? {} : { reportedVersion: this.#agentInfo.version }),
 				now: () => new Date(this.#now()),
 			});
+
+			// Apply the older handshake snapshot only when no authoritative native replacement was received
+			// during the opening window. An explicitly observed empty `config_option_update` (`[]`) establishes
+			// `#receivedConfigUpdate = true` and must never be overwritten by the superseded handshake snapshot.
+			const initialConfig = client.initialConfigOptions;
+			if (initialConfig !== null && !this.#receivedConfigUpdate) {
+				const parsed = parseConfigOptionsForLiveView(initialConfig);
+				this.#configOptions = parsed.options;
+				this.#reportedModel = parsed.reportedModel;
+			}
+			const initialModes = client.initialModes;
+			if (isRecord(initialModes) && !this.#receivedModeUpdate) {
+				this.#currentModeId = sanitizeOptional(initialModes.currentModeId, 128);
+			}
 
 			const capabilitiesDigest = sha256HexV0(
 				canonicalEndoJsonV0(JSON.parse(JSON.stringify(client.initialize.agentCapabilities ?? null)) as JsonValueV0),
@@ -685,6 +694,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#fingerprint = fingerprint;
 			this.#initialFingerprintId = fingerprint.id;
 			this.#capabilityState = built.capabilityState;
+			this.#opening = false;
 			this.#connected = true;
 			this.#disconnectedReason = null;
 			this.#guard.rotateInstance(this.#instanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
@@ -708,6 +718,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				capabilityState: built.capabilityState,
 			};
 		} catch (error) {
+			this.#opening = false;
+			this.#connected = false;
 			if (this.#client !== null) {
 				try {
 					await this.#client.close();
@@ -720,7 +732,12 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			} catch {}
 			this.#store = null;
 			this.#writer = null;
-			this.#connected = false;
+			this.#receivedConfigUpdate = false;
+			this.#receivedModeUpdate = false;
+			this.#contextUsage = null;
+			this.#configOptions = [];
+			this.#reportedModel = null;
+			this.#currentModeId = null;
 			this.#disconnectedReason = error instanceof Error ? error.message : "Failed to open ACP session.";
 			throw error;
 		}
@@ -1361,8 +1378,60 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#store.ingest(event);
 	}
 
+	#applySessionMetadataUpdate(variant: string, u: Record<string, unknown>): boolean {
+		switch (variant) {
+			case "current_mode_update": {
+				const modeId = sanitizeOptional(u.currentModeId, 128);
+				if (modeId !== null) {
+					this.#receivedModeUpdate = true;
+					this.#currentModeId = modeId;
+				}
+				return true;
+			}
+			case "config_option_update": {
+				if (Array.isArray(u.configOptions)) {
+					this.#receivedConfigUpdate = true;
+					const parsed = parseConfigOptionsForLiveView(u.configOptions);
+					this.#configOptions = parsed.options;
+					// `reportedModel` is derived exclusively from the current configuration's model selector.
+					// An authoritative full replacement that clears or omits that selector clears `#reportedModel`
+					// to `null` (meaning no configurable model selector is reported, not that no model is running).
+					this.#reportedModel = parsed.reportedModel;
+				}
+				return true;
+			}
+			case "usage_update": {
+				const used = Number(u.used);
+				const size = Number(u.size);
+				if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size >= 0) {
+					const rawCost = isRecord(u.cost) ? u.cost : null;
+					const currency = rawCost !== null ? (shortText(rawCost.currency, 16) ?? null) : null;
+					const amount = rawCost !== null ? Number(rawCost.amount) : Number.NaN;
+					this.#contextUsage = {
+						used,
+						size,
+						cost: currency !== null && Number.isFinite(amount) && amount >= 0 ? { amount, currency } : null,
+					};
+				}
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
 	#onAcpLiveUpdate(event: AcpLiveUpdateEventV0): void {
-		if (!this.#connected || this.#closed) return;
+		if (this.#closed) return;
+		if (!this.#connected) {
+			// Agents may emit immediate post-`session/new` metadata updates (e.g. initial `usage_update`,
+			// `config_option_update`, or `current_mode_update`) while `open()` is still hashing the
+			// executable for fingerprinting. Record them for `liveView()` without emitting premature live
+			// observations before `session-attached`.
+			if (this.#opening && event.kind === "stable") {
+				this.#applySessionMetadataUpdate(event.variant, event.update);
+			}
+			return;
+		}
 		if (event.kind === "unrecognized") {
 			this.#emitObservation(
 				{
@@ -1374,81 +1443,55 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			);
 		} else {
 			const u = event.update;
-			switch (event.variant) {
-				case "current_mode_update": {
-					const modeId = sanitizeOptional(u.currentModeId, 128);
-					if (modeId !== null) this.#currentModeId = modeId;
-					break;
-				}
-				case "config_option_update": {
-					if (Array.isArray(u.configOptions)) {
-						const parsed = parseConfigOptionsForLiveView(u.configOptions);
-						this.#configOptions = parsed.options;
-						if (parsed.reportedModel !== null) this.#reportedModel = parsed.reportedModel;
+			if (!this.#applySessionMetadataUpdate(event.variant, u)) {
+				switch (event.variant) {
+					case "plan": {
+						const parsed = parsePlanForLiveView(u);
+						if (parsed !== null) this.#plan = parsed;
+						break;
 					}
-					break;
-				}
-				case "usage_update": {
-					const used = Number(u.used);
-					const size = Number(u.size);
-					if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size >= 0) {
-						const rawCost = isRecord(u.cost) ? u.cost : null;
-						const currency = rawCost !== null ? (shortText(rawCost.currency, 16) ?? null) : null;
-						const amount = rawCost !== null ? Number(rawCost.amount) : Number.NaN;
-						this.#contextUsage = {
-							used,
-							size,
-							cost: currency !== null && Number.isFinite(amount) && amount >= 0 ? { amount, currency } : null,
-						};
+					case "tool_call":
+					case "tool_call_update": {
+						const callId = sanitizeOptional(u.toolCallId, 256);
+						const name =
+							sanitizeOptional(u.name, 128) ??
+							sanitizeOptional(u.kind, 64) ??
+							sanitizeOptional(u.title, 128) ??
+							"tool";
+						const phase =
+							u.status === "pending"
+								? "started"
+								: u.status === "in_progress"
+									? "updated"
+									: u.status === "completed"
+										? "completed"
+										: u.status === "failed"
+											? "failed"
+											: event.variant === "tool_call"
+												? "started"
+												: "updated";
+						const activityKind =
+							u.kind === "execute"
+								? "command-execution"
+								: u.kind === "edit" || u.kind === "delete" || u.kind === "move"
+									? "file-change"
+									: "tool-call";
+						this.#emitObservation(
+							{
+								kind: "tool-activity",
+								activityKind,
+								name,
+								phase,
+								callId,
+								exitCode: null,
+							},
+							"runtime-reported",
+						);
+						break;
 					}
-					break;
+					default:
+						break;
 				}
-				case "plan": {
-					const parsed = parsePlanForLiveView(u);
-					if (parsed !== null) this.#plan = parsed;
-					break;
-				}
-				case "tool_call":
-				case "tool_call_update": {
-					const callId = sanitizeOptional(u.toolCallId, 256);
-					const name =
-						sanitizeOptional(u.name, 128) ??
-						sanitizeOptional(u.kind, 64) ??
-						sanitizeOptional(u.title, 128) ??
-						"tool";
-					const phase =
-						u.status === "pending"
-							? "started"
-							: u.status === "in_progress"
-								? "updated"
-								: u.status === "completed"
-									? "completed"
-									: u.status === "failed"
-										? "failed"
-										: event.variant === "tool_call"
-											? "started"
-											: "updated";
-					const activityKind =
-						u.kind === "execute"
-							? "command-execution"
-							: u.kind === "edit" || u.kind === "delete" || u.kind === "move"
-								? "file-change"
-								: "tool-call";
-					this.#emitObservation(
-						{
-							kind: "tool-activity",
-							activityKind,
-							name,
-							phase,
-							callId,
-							exitCode: null,
-						},
-						"runtime-reported",
-					);
-					break;
-				}
-				default:
-					break;
 			}
 		}
 

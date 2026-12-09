@@ -23,7 +23,7 @@
 ### Added
 - **DEVELOP-ACP-LIVE-001 (#210): live ACP v1 operational adapter, CLI and Studio workbench**
   ([design](docs/designs/develop-acp-live-001.md), [acceptance](docs/designs/develop-acp-live-001-acceptance.md)).
-  - Added `endo acp check|session` and `endo develop --harness acp --agent-command <cmd>`, implementing `endo.develop-adapter.v0`
+  - Added `endo acp session` and `endo develop --harness acp --agent-command <cmd>`, implementing `endo.develop-adapter.v0`
     over pinned `@agentclientprotocol/sdk@1.7.0` bundled at build time (zero runtime npm dependencies).
   - Supports Everyday-first standing session authority (idle-only `prompt`) and `--mode strict`, terminal-only one-time native
     `session/request_permission` handling (`allow_once` / `reject_once` / `cancel`; `allow_always` withheld; bounded admission,

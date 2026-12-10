@@ -1723,10 +1723,92 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("initial-model");
 		expect(lv.currentModeId).toBe("initial-mode");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(lv.configuration).toMatchObject({ source: "session/new", coverage: "partial", validity: "current" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["model", "initial-model"],
 			["thinking", "low"],
 		]);
+	});
+
+	it.each(["default", "manual", "auto"])(
+		"keeps a complete native %s mode snapshot separate from Strict authority",
+		async (mode) => {
+			const { fx, writer } = await openWithStartupBarrier({
+				initialConfig: [
+					{
+						id: "mode",
+						name: "mode",
+						category: "mode",
+						type: "select",
+						currentValue: mode,
+						options: [{ value: mode, name: mode }],
+					},
+					{ id: "speed", name: "speed", category: "speed", type: "boolean", currentValue: false },
+				],
+				initialModes: { currentModeId: "legacy", availableModes: [{ id: "legacy", name: "Legacy" }] },
+			});
+			const broker = new AcpWorkbenchBrokerV0({
+				adapter: fx.adapter,
+				control: { mode: "strict", workspaceRoot: fx.projectScope },
+			});
+			cleanups.push(() => broker.dispose());
+			await fx.adapter.open(writer);
+			expect(fx.adapter.liveView()).toMatchObject({
+				reportedModel: null,
+				currentModeId: "legacy",
+				configuration: {
+					coverage: "complete",
+					options: [
+						{ id: "mode", category: "mode", currentValue: mode, choices: [mode] },
+						{ id: "speed", category: "speed", currentValue: false, choices: null },
+					],
+				},
+			});
+			const { code, authority } = broker.issuePairingCode({ control: true });
+			expect(authority).toBeNull();
+			const pairing = await brokerReq(broker, "POST", ["pair"], { body: { code } });
+			expect(pairing.status).toBe(200);
+			const grant = (pairing.body as { grant: string }).grant;
+			const status = readWorkbenchStatus((await brokerReq(broker, "GET", ["status"], { grant })).body, true);
+			expect(status?.mode.effective).toBe("strict");
+			expect(status?.sessionControl).toMatchObject({ state: "none", holder: false });
+		},
+	);
+
+	it("marks clipped and filtered configuration partial and bounds offered identifiers", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [
+				{
+					id: "thinking",
+					name: "PRIVATE-CONFIG-LABEL",
+					category: "thought_level",
+					type: "select",
+					currentValue: "value0",
+					options: [
+						{
+							group: "g",
+							name: "Private group name",
+							options: Array.from({ length: 20 }, (_, n) => ({
+								value: `value${n}`,
+								name: "Private choice name",
+							})),
+						},
+					],
+				},
+				...Array.from({ length: 35 }, (_, n) => ({
+					id: `switch${n}`,
+					name: `switch${n}`,
+					type: "boolean",
+					currentValue: false,
+				})),
+			],
+		});
+		await fx.adapter.open(writer);
+		const config = fx.adapter.liveView().configuration;
+		expect(config).toMatchObject({ coverage: "partial", optionCount: 36, validity: "current" });
+		expect(config?.options).toHaveLength(32);
+		expect(config?.options[0]?.choices).toEqual(Array.from({ length: 16 }, (_, n) => `value${n}`));
+		expect(JSON.stringify(config)).not.toMatch(/private/i);
 	});
 
 	it("applies nonempty startup replacement over the older handshake snapshot", async () => {
@@ -1752,7 +1834,8 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("newer-model");
 		expect(lv.currentModeId).toBe("newer-mode");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "newer-model"]]);
+		expect(lv.configuration).toMatchObject({ source: "config_option_update", validity: "current" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "newer-model"]]);
 	});
 
 	it("treats an empty startup config_option_update ([]) as an authoritative replacement and clears reportedModel", async () => {
@@ -1766,7 +1849,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration).toMatchObject({ coverage: "complete", optionCount: 0, options: [] });
 		expect(lv.reportedModel).toBeNull();
 	});
 
@@ -1789,7 +1872,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration?.options).toEqual([]);
 		expect(lv.reportedModel).toBeNull();
 		// Attached lifecycle summary must also not assert the superseded initial or newer model.
 		expect(observations).toHaveLength(1);
@@ -1811,7 +1894,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("restored-model");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "restored-model"]]);
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "restored-model"]]);
 	});
 
 	it("clears reportedModel truthfully when a startup or post-connect replacement removes the model selector", async () => {
@@ -1825,7 +1908,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await startup.fx.adapter.open(startup.writer);
 		expect(startup.fx.adapter.liveView().reportedModel).toBeNull();
-		expect(startup.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(startup.fx.adapter.liveView().configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["thinking", "high"],
 		]);
 
@@ -1844,28 +1927,34 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(dropRes.status).toBe("accepted");
 		await waitForIdle(post.fx.adapter);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
-		expect(post.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(post.fx.adapter.liveView().configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["thinking", "high"],
 		]);
 
 		const clearRes = await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT");
 		expect(clearRes.status).toBe("accepted");
 		await waitForIdle(post.fx.adapter);
-		expect(post.fx.adapter.liveView().configOptions).toEqual([]);
+		expect(post.fx.adapter.liveView().configuration?.options).toEqual([]);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
 	});
 
 	it("rejects malformed startup config_option_update via pinned schema without establishing replacement standing", async () => {
 		const { fx, writer } = await openWithStartupBarrier({
 			initialConfig: [modelOption("initial-model")],
-			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: "not-an-array" }],
+			startupUpdates: [
+				{
+					sessionUpdate: "config_option_update",
+					configOptions: [modelOption("must-not-apply"), { id: "future", name: "Future", type: "slider" }],
+				},
+			],
 			waitForDurableCount: (ev) => ev.kind === "runtime.malformed-event",
 			expectedDurableCount: 1,
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("initial-model");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+		expect(lv.configuration).toMatchObject({ source: "session/new", validity: "last-known" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
 	});
 
 	it("clears startup metadata and update-presence state on failed open() and starts fresh successor attachments clean", async () => {
@@ -1886,7 +1975,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await expect(failed.fx.adapter.open(failed.writer)).rejects.toThrow("Injected runtime fingerprint failure");
 		const failedView = failed.fx.adapter.liveView();
-		expect(failedView.configOptions).toEqual([]);
+		expect(failedView.configuration).toBeNull();
 		expect(failedView.reportedModel).toBeNull();
 		expect(failedView.currentModeId).toBeNull();
 		expect(failedView.contextUsage).toBeNull();
@@ -1901,7 +1990,9 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(successorView.reportedModel).toBe("successor-model");
 		expect(successorView.currentModeId).toBeNull();
 		expect(successorView.contextUsage).toBeNull();
-		expect(successorView.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "successor-model"]]);
+		expect(successorView.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
+			["model", "successor-model"],
+		]);
 	});
 });
 
@@ -2074,7 +2165,7 @@ rl.on("line", (line) => {
 				(ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update"),
 		);
 		const lv = adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration?.options).toEqual([]);
 		expect(lv.reportedModel).toBeNull();
 		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
 		expect(observedEvents.filter((e) => e.kind === "runtime.malformed-event")).toHaveLength(0);
@@ -2116,7 +2207,7 @@ rl.on("line", (line) => {
 			const lv = adapter.liveView();
 			// The unsolicited pre-reply update must fail closed (`session-id-mismatch`) instead of stalling or mutating state.
 			expect(lv.reportedModel).toBe("initial-model");
-			expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+			expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
 			expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
 			const mismatches = observedEvents.filter(
 				(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",

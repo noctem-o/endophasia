@@ -129,11 +129,19 @@ export interface AcpLivePlanSummaryV0 {
 	readonly entries: readonly { readonly content: string; readonly status: string; readonly priority: string }[];
 }
 
-export interface AcpLiveConfigOptionSummaryV0 {
-	readonly id: string;
-	readonly category: string | null;
-	readonly type: string;
-	readonly currentValue: string | boolean | null;
+export interface AcpLiveConfigurationV0 {
+	readonly source: "session/new" | "config_option_update";
+	readonly observedAtMs: number;
+	readonly optionCount: number;
+	readonly coverage: "complete" | "partial";
+	readonly validity: "current" | "last-known";
+	readonly options: readonly {
+		readonly id: string;
+		readonly category: string | null;
+		readonly type: "select" | "boolean";
+		readonly currentValue: string | boolean | null;
+		readonly choices: readonly string[] | null;
+	}[];
 }
 
 export interface AcpLivePendingPermissionV0 {
@@ -173,7 +181,7 @@ export interface AcpLiveViewV0 {
 	readonly sessionCapabilities: AcpSessionCapabilitiesV0;
 	readonly reportedModel: string | null;
 	readonly currentModeId: string | null;
-	readonly configOptions: readonly AcpLiveConfigOptionSummaryV0[];
+	readonly configuration: AcpLiveConfigurationV0 | null;
 	readonly contextUsage: AcpLiveContextUsageV0 | null;
 	readonly plan: AcpLivePlanSummaryV0 | null;
 	readonly runActive: boolean;
@@ -267,31 +275,83 @@ function summarizeCleanup(cleanup: ProcessCleanupV0 | null): EndoAdapterProcessC
 	};
 }
 
-function parseConfigOptionsForLiveView(raw: readonly unknown[]): {
-	options: AcpLiveConfigOptionSummaryV0[];
-	reportedModel: string | null;
-} {
-	const options: AcpLiveConfigOptionSummaryV0[] = [];
-	let reportedModel: string | null = null;
-	for (const entry of raw.slice(0, 32)) {
-		if (!isRecord(entry)) continue;
-		const id = sanitizeOptional(entry.id, 128);
-		const type = sanitizeOptional(entry.type, 32);
-		if (id === null || type === null) continue;
-		const category = sanitizeOptional(entry.category, 64);
-		const currentValue =
-			typeof entry.currentValue === "boolean" ? entry.currentValue : sanitizeOptional(entry.currentValue, 128);
-		options.push({ id, category, type, currentValue });
-		if (
-			reportedModel === null &&
-			(category === "model" || id === "model") &&
-			typeof currentValue === "string" &&
-			currentValue.length > 0
-		) {
-			reportedModel = currentValue;
+const ACP_MAX_LIVE_CONFIG_OPTIONS = 32;
+const ACP_MAX_LIVE_CONFIG_CHOICES = 16;
+const configurationId = (x: unknown, limit: number): string | null =>
+	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/.test(x) ? x : null;
+
+function parseConfigOptionsForLiveView(
+	raw: readonly unknown[],
+	source: AcpLiveConfigurationV0["source"],
+	observedAtMs: number,
+): AcpLiveConfigurationV0 {
+	const options: AcpLiveConfigurationV0["options"][number][] = [];
+	let partial = raw.length > ACP_MAX_LIVE_CONFIG_OPTIONS;
+	for (const entry of raw.slice(0, ACP_MAX_LIVE_CONFIG_OPTIONS)) {
+		if (!isRecord(entry)) {
+			partial = true;
+			continue;
 		}
+		const id = configurationId(entry.id, 128);
+		const type = entry.type;
+		if (id === null || (type !== "select" && type !== "boolean")) {
+			partial = true;
+			continue;
+		}
+		const category = configurationId(entry.category, 64);
+		const currentValue =
+			type === "boolean" && typeof entry.currentValue === "boolean"
+				? entry.currentValue
+				: type === "select"
+					? configurationId(entry.currentValue, 128)
+					: null;
+		if (
+			currentValue === null ||
+			(entry.category != null && category === null) ||
+			entry.name !== id ||
+			entry.description != null ||
+			entry._meta != null
+		)
+			partial = true;
+		const choices: string[] | null = type === "select" ? [] : null;
+		if (choices !== null && Array.isArray(entry.options)) {
+			for (const item of entry.options.slice(0, ACP_MAX_LIVE_CONFIG_CHOICES)) {
+				const members = isRecord(item) && Array.isArray(item.options) ? item.options : [item];
+				if (members[0] !== item) partial = true;
+				const room = ACP_MAX_LIVE_CONFIG_CHOICES - choices.length;
+				if (members.length > room) partial = true;
+				for (const member of members.slice(0, room)) {
+					const choice = isRecord(member) ? configurationId(member.value, 128) : null;
+					if (choice === null || !isRecord(member)) {
+						partial = true;
+						continue;
+					}
+					if (member.name !== choice || member.description != null || member._meta != null) partial = true;
+					choices.push(choice);
+				}
+			}
+			if (entry.options.length > ACP_MAX_LIVE_CONFIG_CHOICES) partial = true;
+		}
+		options.push({ id, category, type, currentValue, choices });
 	}
-	return { options, reportedModel };
+	return {
+		source,
+		observedAtMs,
+		optionCount: raw.length,
+		coverage: partial ? "partial" : "complete",
+		validity: "current",
+		options,
+	};
+}
+
+function reportedConfigModel(configuration: AcpLiveConfigurationV0 | null): string | null {
+	const options = configuration?.options ?? [];
+	const explicit = options.filter((option) => option.category === "model");
+	const candidates =
+		explicit.length !== 0 ? explicit : options.filter((option) => option.category === null && option.id === "model");
+	return candidates.length === 1 && typeof candidates[0]?.currentValue === "string"
+		? candidates[0].currentValue
+		: null;
 }
 
 function parsePlanForLiveView(raw: unknown): AcpLivePlanSummaryV0 | null {
@@ -358,9 +418,9 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#agentInfo: AcpLiveAgentInfoV0 = { name: null, title: null, version: null };
 	#sessionId: string | null = null;
 	#sessionCapabilities: AcpSessionCapabilitiesV0 = { list: false, resume: false, close: false };
-	#reportedModel: string | null = null;
 	#currentModeId: string | null = null;
-	#configOptions: AcpLiveConfigOptionSummaryV0[] = [];
+	#configuration: AcpLiveConfigurationV0 | null = null;
+	#invalidConfigUpdate = false;
 	#receivedConfigUpdate = false;
 	#receivedModeUpdate = false;
 	#contextUsage: AcpLiveContextUsageV0 | null = null;
@@ -486,9 +546,9 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			agentInfo: { ...this.#agentInfo },
 			sessionId: this.#sessionId,
 			sessionCapabilities: { ...this.#sessionCapabilities },
-			reportedModel: this.#reportedModel,
+			reportedModel: reportedConfigModel(this.#configuration),
 			currentModeId: this.#currentModeId,
-			configOptions: this.#configOptions.map((c) => ({ ...c })),
+			configuration: this.#configuration === null ? null : structuredClone(this.#configuration),
 			contextUsage:
 				this.#contextUsage === null
 					? null
@@ -619,6 +679,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				{ cwd: this.#o.projectScope },
 			);
 			this.#client = client;
+			const openedAtMs = this.#now();
 			this.#initialize = client.initialize;
 			this.#sessionId = client.sessionId;
 			this.#sessionCapabilities = client.sessionCapabilities;
@@ -644,9 +705,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			// `#receivedConfigUpdate = true` and must never be overwritten by the superseded handshake snapshot.
 			const initialConfig = client.initialConfigOptions;
 			if (initialConfig !== null && !this.#receivedConfigUpdate) {
-				const parsed = parseConfigOptionsForLiveView(initialConfig);
-				this.#configOptions = parsed.options;
-				this.#reportedModel = parsed.reportedModel;
+				this.#configuration = parseConfigOptionsForLiveView(initialConfig, "session/new", openedAtMs);
+				if (this.#invalidConfigUpdate) this.#configuration = { ...this.#configuration, validity: "last-known" };
 			}
 			const initialModes = client.initialModes;
 			if (isRecord(initialModes) && !this.#receivedModeUpdate) {
@@ -698,6 +758,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#connected = true;
 			this.#disconnectedReason = null;
 			this.#guard.rotateInstance(this.#instanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
+			const model = this.#configuration?.validity === "current" ? reportedConfigModel(this.#configuration) : null;
 
 			this.#emitObservation(
 				{
@@ -705,7 +766,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					event: "session-attached",
 					sessionState: "idle",
 					turnState: null,
-					detail: `ACP v1 session attached (${this.#agentInfo.name ?? "unnamed-acp-agent"}${this.#reportedModel ? ` · ${this.#reportedModel}` : ""})`,
+					detail: `ACP v1 session attached (${this.#agentInfo.name ?? "unnamed-acp-agent"}${model ? ` · ${model}` : ""})`,
 				},
 				"controller-observed",
 			);
@@ -735,8 +796,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#receivedConfigUpdate = false;
 			this.#receivedModeUpdate = false;
 			this.#contextUsage = null;
-			this.#configOptions = [];
-			this.#reportedModel = null;
+			this.#configuration = null;
+			this.#invalidConfigUpdate = false;
 			this.#currentModeId = null;
 			this.#disconnectedReason = error instanceof Error ? error.message : "Failed to open ACP session.";
 			throw error;
@@ -750,6 +811,9 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#activeRun = null;
 		this.#promptInFlight = false;
 		this.#promptUncertain = false;
+		this.#configuration = null;
+		this.#currentModeId = null;
+		this.#contextUsage = null;
 		this.#promptEpoch += 1;
 		this.#guard.rotateInstance(newInstanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
 		return newInstanceId;
@@ -1391,12 +1455,12 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			case "config_option_update": {
 				if (Array.isArray(u.configOptions)) {
 					this.#receivedConfigUpdate = true;
-					const parsed = parseConfigOptionsForLiveView(u.configOptions);
-					this.#configOptions = parsed.options;
-					// `reportedModel` is derived exclusively from the current configuration's model selector.
-					// An authoritative full replacement that clears or omits that selector clears `#reportedModel`
-					// to `null` (meaning no configurable model selector is reported, not that no model is running).
-					this.#reportedModel = parsed.reportedModel;
+					this.#invalidConfigUpdate = false;
+					this.#configuration = parseConfigOptionsForLiveView(
+						u.configOptions,
+						"config_option_update",
+						this.#now(),
+					);
 				}
 				return true;
 			}
@@ -1422,6 +1486,13 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	#onAcpLiveUpdate(event: AcpLiveUpdateEventV0): void {
 		if (this.#closed) return;
+		if (event.kind === "invalid-configuration") {
+			if (this.#opening || this.#connected) {
+				this.#invalidConfigUpdate = true;
+				if (this.#configuration !== null) this.#configuration = { ...this.#configuration, validity: "last-known" };
+			}
+			return;
+		}
 		if (!this.#connected) {
 			// Agents may emit immediate post-`session/new` metadata updates (e.g. initial `usage_update`,
 			// `config_option_update`, or `current_mode_update`) while `open()` is still hashing the

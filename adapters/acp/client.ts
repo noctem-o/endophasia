@@ -78,8 +78,8 @@ export interface AcpPermissionOverflowInfoV0 {
 }
 
 /**
- * Validated, memory-only live `session/update` projection passed to `onLiveUpdate`.
- * NEVER persisted into durable `endo.event.v0` events. Malformed, foreign-session, and late updates never reach this callback.
+ * Memory-only live `session/update` projection. Invalid configuration reports carry no payload.
+ * Foreign-session and late updates never reach this callback.
  */
 export type AcpLiveUpdateEventV0 =
 	| {
@@ -88,6 +88,7 @@ export type AcpLiveUpdateEventV0 =
 			readonly update: Readonly<Record<string, unknown>>;
 			readonly runOpen: boolean;
 	  }
+	| { readonly kind: "invalid-configuration" }
 	| {
 			readonly kind: "unrecognized";
 			readonly variant: string;
@@ -110,7 +111,7 @@ export interface AcpClientOptionsV0 {
 	/** Names this attachment in producers, e.g. "omp.default". */
 	readonly attachment: string;
 	readonly onEvent: (event: EndoEventV0) => void;
-	/** Optional memory-only live observation callback for validated updates. Throws are isolated. */
+	/** Optional memory-only live observation callback. Throws are isolated. */
 	readonly onLiveUpdate?: (event: AcpLiveUpdateEventV0) => void;
 	/** Optional callback invoked when an open prompt turn settles (including after promptTimeoutMs). */
 	readonly onTurnSettled?: (outcome: AcpTurnSettlementV0) => void;
@@ -1127,6 +1128,7 @@ export class AcpClientV0 {
 		if (translated.kind === "malformed") {
 			// Recorded, never counted: malformed traffic is not update activity.
 			this.#recorder.record("runtime.malformed-event", translated.payload);
+			if (translated.variant === "config_option_update") this.#notifyLiveUpdate({ kind: "invalid-configuration" });
 			return;
 		}
 		this.#updates[translated.variant] = (this.#updates[translated.variant] ?? 0) + 1;

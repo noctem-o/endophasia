@@ -3,8 +3,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readEndoCoordinatorStatusV0 } from "../adapters/develop/coordinator-status.ts";
 import { EndoCockpitCoordinatorV0 } from "../cockpit-http/coordinator.ts";
+import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import { EndoWorkspaceHostV0 } from "../cockpit-http/workspace-host.ts";
 import { validateEndoCoordinatorStatusV0, validateEndoCoordinatorStatusV1 } from "../protocol/coordinator-status.ts";
+import {
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
+	type EndoCockpitWorkbenchRequestV0,
+} from "../protocol/workbench-http.ts";
 import { DevelopAttemptsServiceV0 } from "../runtime/contracts/develop-attempts.ts";
 import { DevelopWorkspaceServiceV0 } from "../runtime/contracts/develop-workspace.ts";
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
@@ -26,7 +31,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!haveGit)("paired Coordinator read", () => {
-	async function open() {
+	async function open(liveAttachments?: EndoLiveAttachmentRegistryV0) {
 		const { root, repo, projectId, taskId } = await buildCoordinatorStoreV0({
 			checkArgv: ["node", "ok.mjs", "fixture-private-arg"],
 		});
@@ -35,7 +40,10 @@ describe.skipIf(!haveGit)("paired Coordinator read", () => {
 		const host = new EndoWorkspaceHostV0({
 			open: (facts) => service.forLaunch({ projectId, launchDirectory: repo }, facts),
 		});
-		const server = await serve(root, { workbench: host });
+		const server = await serve(root, {
+			workbench: host,
+			...(liveAttachments === undefined ? {} : { liveAttachments }),
+		});
 		const base = `${capabilityOf(server)}/api/v0/workbench`;
 		const paired = await host.handle({
 			method: "POST",
@@ -46,8 +54,56 @@ describe.skipIf(!haveGit)("paired Coordinator read", () => {
 		});
 		const grant = (paired.body as { grant: string }).grant;
 		const get = (route: string) => send(server, `${base}/${route}`, { headers: { "X-Endo-Grant": grant } });
-		return { root, repo, projectId, taskId, tasks, host, server, base, get };
+		return { root, repo, projectId, taskId, tasks, host, server, base, get, grant };
 	}
+
+	it("does not admit a foreign joined broker into the paired Coordinator projection", async () => {
+		const foreign = await buildCoordinatorStoreV0({ checkArgv: ["node", "ok.mjs", "FOREIGN-CONFIG-CANARY"] });
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const attachmentGrant = "f".repeat(43);
+		const handle = vi.fn(async (request: EndoCockpitWorkbenchRequestV0) => ({
+			status: 200,
+			body: {
+				schemaVersion: "endo.workbench-status.v0",
+				launchId: "0123456789abcdef",
+				harness: "acp",
+				attachment: "acp.foreign",
+				connection: "connected",
+				...(request.query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 && request.grant === attachmentGrant
+					? { sessionInformation: { configuration: "FOREIGN-CONFIG-CANARY", project: foreign.projectId } }
+					: {}),
+			},
+		}));
+		const registration = registry.register({
+			attachmentId: "acp.foreign",
+			launchId: "0123456789abcdef",
+			harness: "acp",
+			broker: { handle },
+		});
+		if (!registration.ok) throw new Error(registration.error);
+		const { root, projectId, get, server, grant } = await open(registry);
+		expect(root).not.toBe(foreign.root);
+		expect(projectId).not.toBe(foreign.projectId);
+		expect((await registry.discover(new AbortController().signal)).attachments).toMatchObject([
+			{ attachmentId: "acp.foreign", broker: "available" },
+		]);
+		handle.mockClear();
+
+		const recorded = await get("workspace/coordinator");
+		expect(recorded.status).toBe(200);
+		expect(validateEndoCoordinatorStatusV0(JSON.parse(recorded.body)).scope.requested).toEqual([projectId]);
+		expect(recorded.body).not.toMatch(/acp\.foreign|FOREIGN-CONFIG-CANARY/);
+		expect((await get("workspace/coordinator/operations")).status).toBe(200);
+		expect((await get(`workspace/coordinator?project=${foreign.projectId}`)).status).toBe(400);
+		expect(handle).not.toHaveBeenCalled();
+
+		const brokerPath = `${capabilityOf(server)}/api/v0/attachments/${registration.selector}/workbench/status?${ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0}`;
+		const withWorkspaceGrant = await send(server, brokerPath, { headers: { "X-Endo-Grant": grant } });
+		expect(withWorkspaceGrant.status).toBe(200);
+		expect(JSON.parse(withWorkspaceGrant.body)).not.toHaveProperty("sessionInformation");
+		const withAttachmentGrant = await send(server, brokerPath, { headers: { "X-Endo-Grant": attachmentGrant } });
+		expect(withAttachmentGrant.body).toContain("FOREIGN-CONFIG-CANARY");
+	});
 
 	it("keeps the existing workspace route response identical across a Coordinator read", async () => {
 		const { get, server, base, projectId } = await open();

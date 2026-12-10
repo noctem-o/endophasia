@@ -15,6 +15,7 @@ import {
 	type EndoLiveAttachmentsV0,
 } from "../protocol/live-attachments.ts";
 import {
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
 	type EndoCockpitWorkbenchV0,
 	type EndoWorkbenchPromptTargetV0,
 	type EndoWorkbenchRunTargetV0,
@@ -492,6 +493,37 @@ function stub(attachmentId: string, digit: string): EndoLiveAttachmentRegistrati
 		},
 	};
 }
+
+it("drops an in-flight observation after retirement and never retargets it to a replacement", async () => {
+	const registry = new EndoLiveAttachmentRegistryV0();
+	const old = stub("pi.reused", "a");
+	const ready = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const previous = register(registry, {
+		...old,
+		broker: {
+			async handle(request) {
+				if (request.query !== ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0) return old.broker.handle(request);
+				ready.resolve();
+				await release.promise;
+				return { status: 200, body: { sessionInformation: "RETIRED-OBSERVATION-CANARY" } };
+			},
+		},
+	});
+	const http = await serve(temp(), registry);
+	const route = `status?${ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0}`;
+	const inFlight = http.call(previous.selector, route, undefined, "a".repeat(43));
+	await ready.promise;
+	previous.deregister();
+	const replacement = register(registry, stub("pi.reused", "b"));
+	release.resolve();
+	expect(replacement.selector).not.toBe(previous.selector);
+	const retired = await inFlight;
+	expect(retired.status).toBe(410);
+	expect(await retired.text()).not.toContain("RETIRED-OBSERVATION-CANARY");
+	const current = await http.call(replacement.selector, route);
+	expect(await current.json()).toMatchObject({ attachment: "pi.reused", launchId: "b".repeat(16) });
+});
 
 it("does not dispatch after replacement at admission, reuse identities, or guess the outcome after a lost reply", async () => {
 	const registry = new EndoLiveAttachmentRegistryV0({ timeoutMs: 150, now: () => 1_700_000_000_000 });

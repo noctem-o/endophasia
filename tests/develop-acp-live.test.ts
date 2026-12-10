@@ -44,6 +44,7 @@ import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
 import { buildAcpChildEnvV0, formatAcpStartupBannerV0 } from "../cli/acp.ts";
 import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
+import { ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 } from "../protocol/workbench-http.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
@@ -355,6 +356,27 @@ describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and 
 		expect(st?.offers.steer.offered).toBe(false);
 		expect(st?.offers.queue.offered).toBe(false);
 		expect(st?.offers.stop.offered).toBe(false);
+		expect(st).not.toHaveProperty("sessionInformation");
+		const query = ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+		const unpaired = await brokerReq(broker, "GET", ["status"], { query });
+		expect(unpaired.body).not.toHaveProperty("sessionInformation");
+		const privateStatus = await brokerReq(broker, "GET", ["status"], { query, grant });
+		expect(readWorkbenchStatus(privateStatus.body, true)?.sessionInformation).toMatchObject({
+			configuration: {
+				native: {
+					coverage: "partial",
+					optionCount: 3,
+					options: [
+						{ category: "model", currentValue: "m1", choices: ["m1", "m2"] },
+						{ category: "thought_level", currentValue: "low", choices: ["low", "high"] },
+						{ type: "boolean", currentValue: false },
+					],
+				},
+			},
+			authority: { promptAdmitted: true },
+			resources: { contextReportedAtMs: expect.any(Number) },
+		});
+		expect(JSON.stringify(privateStatus.body)).not.toContain("SECRET-OPTION-NAME");
 
 		const txRes = await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant });
 		const tx = readWorkbenchTranscript(txRes.body);
@@ -863,6 +885,7 @@ describe("ACP-L10 & ACP-L11 — Evidence integrity, privacy boundary, and detach
 			"ACP turn 1 reply",
 			"Step 1A",
 			"read_workspace",
+			"SECRET-OPTION-NAME",
 		]) {
 			expect(logBytes).not.toContain(canary);
 		}
@@ -1750,6 +1773,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 			const broker = new AcpWorkbenchBrokerV0({
 				adapter: fx.adapter,
 				control: { mode: "strict", workspaceRoot: fx.projectScope },
+				approver: async () => ({ approved: false, reason: "fixture only observes authority" }),
 			});
 			cleanups.push(() => broker.dispose());
 			await fx.adapter.open(writer);

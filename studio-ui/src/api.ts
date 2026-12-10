@@ -16,6 +16,7 @@ import {
 	ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0,
 	ENDO_WORKBENCH_RUN_TARGET_HEADER_V0,
 	ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0,
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
 } from "../../protocol/workbench-http.ts";
 import {
 	type CoordinatorCoordinationReply,
@@ -329,6 +330,7 @@ export async function fetchWorkbench(
 	let body: string | null = null;
 	let idleGeneration: string | undefined;
 	let runPin: string | undefined;
+	if (request.kind === "status" && request.information) route += `?${ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0}`;
 	if (request.kind === "transcript") {
 		if (!Number.isSafeInteger(request.after) || request.after < 0) return bad("Invalid transcript position.");
 		route = `transcript${request.after === 0 ? "" : `?after=${request.after}`}`;
@@ -421,6 +423,10 @@ export async function fetchWorkbench(
 			...(body === null ? {} : { body }),
 			signal: AbortSignal.any([cancel, timeout]),
 		});
+		if (request.kind === "status" && request.information && (response.status === 400 || response.status === 404)) {
+			await response.body?.cancel();
+			return fetchWorkbench({ kind: "status" }, grant, cancel, target, selector);
+		}
 		if (response.status === 204 && request.kind === "resume-pairing") return { kind: "absent" };
 		let json: unknown = null;
 		try {

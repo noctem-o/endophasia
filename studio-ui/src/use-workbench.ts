@@ -113,8 +113,9 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 			)
 				return { kind: "failure", status: 0, code: "", message: "Request superseded", retrySeconds: null };
 			const at = new Date();
-			latest.current = reduceWorkbench(latest.current, { type: "reply", reply, at });
-			dispatch({ type: "reply", reply, at });
+			const action = { type: "reply", reply, at, statusRead: request.kind === "status" } as const;
+			latest.current = reduceWorkbench(latest.current, action);
+			dispatch(action);
 			if (selector !== undefined && !observed && epoch >= noticeEpoch.current) {
 				noticeEpoch.current = epoch;
 				const notice = {
@@ -204,7 +205,14 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 		let since = generation.current.current;
 		dispatch({ type: "started" });
 		try {
-			const status = await send({ kind: "status" });
+			const status = await send({
+				kind: "status",
+				information:
+					shown.current &&
+					!discoverHost &&
+					latest.current.status?.connection === "connected" &&
+					(latest.current.status.paired || latest.current.grant !== null),
+			});
 			if (shown.current && latest.current.availability === "available" && since === generation.current.current) {
 				if (
 					status.kind === "status" &&
@@ -251,7 +259,7 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 			if (again.current && shown.current) queueMicrotask(() => void reading.current?.());
 			else queueMicrotask(schedule);
 		}
-	}, [send, schedule, readSupplement, selector]);
+	}, [send, schedule, readSupplement, selector, discoverHost]);
 	reading.current = read;
 
 	useEffect(() => {

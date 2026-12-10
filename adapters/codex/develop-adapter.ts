@@ -169,6 +169,7 @@ export interface CodexLiveViewV0 {
 	readonly lastUsage: EndoAdapterUsageReportV0 | null;
 	readonly totalUsage: EndoAdapterUsageReportV0 | null;
 	readonly modelContextWindow: number | null;
+	readonly usageReportedAtMs: number | null;
 	readonly pendingApprovals: readonly EndoDevelopNativeApprovalRequestV0[];
 	readonly recentApprovals: readonly CodexRecentNativeApprovalV0[];
 	readonly observedNotifications: readonly string[];
@@ -420,6 +421,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#lastUsage: EndoAdapterUsageReportV0 | null = null;
 	#totalUsage: EndoAdapterUsageReportV0 | null = null;
 	#modelContextWindow: number | null = null;
+	#usageReportedAtMs: number | null = null;
 	readonly #turnWaiters = new Map<string, Set<(status: EndoAdapterTurnStateV0) => void>>();
 
 	constructor(options: CodexDevelopAdapterOptionsV0) {
@@ -497,6 +499,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			lastUsage: this.#lastUsage,
 			totalUsage: this.#totalUsage,
 			modelContextWindow: this.#modelContextWindow,
+			usageReportedAtMs: this.#usageReportedAtMs,
 			pendingApprovals: [...this.#pendingApprovals.values()].map((entry) => entry.parsed.normalized),
 			recentApprovals: [...this.#recentApprovals],
 			observedNotifications: [...this.#observedNotificationMethods].sort(),
@@ -761,6 +764,10 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#activeTurn = null;
 		this.#promptInFlight = false;
 		this.#promptUncertain = false;
+		this.#lastUsage = null;
+		this.#totalUsage = null;
+		this.#modelContextWindow = null;
+		this.#usageReportedAtMs = null;
 		this.#promptEpoch += 1;
 		this.#guard.rotateInstance(newInstanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
 		return newInstanceId;
@@ -1776,9 +1783,10 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					tokenUsage !== null && isSafeNonNegInt(tokenUsage.modelContextWindow)
 						? tokenUsage.modelContextWindow
 						: null;
-				if (ctxWin !== null) this.#modelContextWindow = ctxWin;
-				if (last !== null) this.#lastUsage = last;
-				if (total !== null) this.#totalUsage = total;
+				this.#modelContextWindow = ctxWin;
+				this.#lastUsage = last;
+				this.#totalUsage = total;
+				this.#usageReportedAtMs = this.#now();
 
 				const reported = last ?? total;
 				if (reported === null) {

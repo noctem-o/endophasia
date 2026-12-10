@@ -25,7 +25,6 @@ import {
 	type EndoAdapterSessionIdentityV0,
 	type EndoAdapterStateClaimV0,
 	type EndoAdapterTurnStateV0,
-	type EndoAdapterUsageReportV0,
 	type EndoDevelopAdapterDescriptorV0,
 	type EndoDevelopAdmissionDecisionV0,
 	type EndoDevelopAuthorityProofV0,
@@ -53,7 +52,7 @@ import type { ProcessCleanupV0 } from "../rpc-jsonl/process-group.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import { PiNativeInputUnverifiedV0 } from "./input-fence.ts";
 import { piEndoSessionIdV0 } from "./mapping.ts";
-import { PiRpcRefusalV0 } from "./rpc.ts";
+import { PiRpcRefusalV0, parsePiMessageUsageV0 } from "./rpc.ts";
 
 /** Minimal structural surface of a Pi live session (`PiSessionAttachmentV0` and `WorkbenchSessionV0` both satisfy it). */
 export interface PiDevelopAdapterSessionV0 {
@@ -86,9 +85,6 @@ export interface PiDevelopAdapterOptionsV0 {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isFiniteNonNeg = (value: unknown): value is number =>
-	typeof value === "number" && Number.isFinite(value) && value >= 0;
-
 /** Strip ASCII control characters and bound length so runtime strings never trigger silent observation drops. */
 const sanitizeRuntimeText = (value: string, max: number): string =>
 	value.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, max);
@@ -111,22 +107,6 @@ const PI_IGNORED_LIVE_EVENTS = new Set([
 
 const PI_DIALOG_UI_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const PI_NON_DIALOG_UI_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "set_editor_text"]);
-
-function parsePiUsage(message: Record<string, unknown>): EndoAdapterUsageReportV0 | null {
-	const u = message.usage;
-	if (!isRecord(u)) return null;
-	if (!isFiniteNonNeg(u.input) || !isFiniteNonNeg(u.output) || !isFiniteNonNeg(u.totalTokens)) return null;
-	const cost = isRecord(u.cost) && isFiniteNonNeg(u.cost.total) ? u.cost.total : null;
-	return {
-		inputTokens: u.input,
-		outputTokens: u.output,
-		cachedInputTokens: isFiniteNonNeg(u.cacheRead) ? u.cacheRead : null,
-		cacheWriteTokens: isFiniteNonNeg(u.cacheWrite) ? u.cacheWrite : null,
-		reasoningTokens: null,
-		totalTokens: u.totalTokens,
-		costUsd: cost,
-	};
-}
 
 /**
  * Conservatively aggregate cleanup results across every process an attachment started (including earlier
@@ -881,7 +861,7 @@ export class PiDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						effectiveInstanceId,
 					);
 				}
-				const usage = parsePiUsage(msg);
+				const usage = parsePiMessageUsageV0(msg);
 				this.#emit(
 					{
 						kind: "usage",

@@ -56,6 +56,7 @@ import {
 	type EndoWorkbenchTerminalCommandV0,
 	endoWorkbenchPayloadProblemV0,
 } from "../../protocol/workbench.ts";
+import type { EndoWorkbenchNativeConfigurationV0 } from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import {
 	type EndoDevelopAdmissionOptionsV0,
@@ -103,7 +104,6 @@ import {
 	type AcpStopReasonV0,
 	acpEndoSessionIdV0,
 	isRecord,
-	shortText,
 } from "./translate.ts";
 import type { acp } from "./vendor.ts";
 
@@ -129,20 +129,7 @@ export interface AcpLivePlanSummaryV0 {
 	readonly entries: readonly { readonly content: string; readonly status: string; readonly priority: string }[];
 }
 
-export interface AcpLiveConfigurationV0 {
-	readonly source: "session/new" | "config_option_update";
-	readonly observedAtMs: number;
-	readonly optionCount: number;
-	readonly coverage: "complete" | "partial";
-	readonly validity: "current" | "last-known";
-	readonly options: readonly {
-		readonly id: string;
-		readonly category: string | null;
-		readonly type: "select" | "boolean";
-		readonly currentValue: string | boolean | null;
-		readonly choices: readonly string[] | null;
-	}[];
-}
+type AcpLiveConfigurationV0 = EndoWorkbenchNativeConfigurationV0;
 
 export interface AcpLivePendingPermissionV0 {
 	readonly requestId: string;
@@ -183,6 +170,7 @@ export interface AcpLiveViewV0 {
 	readonly currentModeId: string | null;
 	readonly configuration: AcpLiveConfigurationV0 | null;
 	readonly contextUsage: AcpLiveContextUsageV0 | null;
+	readonly contextReportedAtMs: number | null;
 	readonly plan: AcpLivePlanSummaryV0 | null;
 	readonly runActive: boolean;
 	readonly localRunRef: string | null;
@@ -278,7 +266,8 @@ function summarizeCleanup(cleanup: ProcessCleanupV0 | null): EndoAdapterProcessC
 const ACP_MAX_LIVE_CONFIG_OPTIONS = 32;
 const ACP_MAX_LIVE_CONFIG_CHOICES = 16;
 const configurationId = (x: unknown, limit: number): string | null =>
-	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9][A-Za-z0-9._:/+-]*$/.test(x) ? x : null;
+	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/.test(x) ? x : null;
+const projectedConfigKeys = new Set(["id", "category", "type", "currentValue", "name"]);
 
 function parseConfigOptionsForLiveView(
 	raw: readonly unknown[],
@@ -309,8 +298,10 @@ function parseConfigOptionsForLiveView(
 			currentValue === null ||
 			(entry.category != null && category === null) ||
 			entry.name !== id ||
-			entry.description != null ||
-			entry._meta != null
+			Object.entries(entry).some(
+				([key, value]) =>
+					value != null && !projectedConfigKeys.has(key) && !(type === "select" && key === "options"),
+			)
 		)
 			partial = true;
 		const choices: string[] | null = type === "select" ? [] : null;
@@ -326,7 +317,11 @@ function parseConfigOptionsForLiveView(
 						partial = true;
 						continue;
 					}
-					if (member.name !== choice || member.description != null || member._meta != null) partial = true;
+					if (
+						member.name !== choice ||
+						Object.entries(member).some(([key, value]) => value != null && key !== "value" && key !== "name")
+					)
+						partial = true;
 					choices.push(choice);
 				}
 			}
@@ -420,6 +415,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#sessionCapabilities: AcpSessionCapabilitiesV0 = { list: false, resume: false, close: false };
 	#currentModeId: string | null = null;
 	#configuration: AcpLiveConfigurationV0 | null = null;
+	#contextReportedAtMs: number | null = null;
 	#invalidConfigUpdate = false;
 	#receivedConfigUpdate = false;
 	#receivedModeUpdate = false;
@@ -549,6 +545,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			reportedModel: reportedConfigModel(this.#configuration),
 			currentModeId: this.#currentModeId,
 			configuration: this.#configuration === null ? null : structuredClone(this.#configuration),
+			contextReportedAtMs: this.#contextReportedAtMs,
 			contextUsage:
 				this.#contextUsage === null
 					? null
@@ -797,6 +794,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#receivedModeUpdate = false;
 			this.#contextUsage = null;
 			this.#configuration = null;
+			this.#contextReportedAtMs = null;
 			this.#invalidConfigUpdate = false;
 			this.#currentModeId = null;
 			this.#disconnectedReason = error instanceof Error ? error.message : "Failed to open ACP session.";
@@ -814,6 +812,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#configuration = null;
 		this.#currentModeId = null;
 		this.#contextUsage = null;
+		this.#contextReportedAtMs = null;
 		this.#promptEpoch += 1;
 		this.#guard.rotateInstance(newInstanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
 		return newInstanceId;
@@ -1465,17 +1464,30 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				return true;
 			}
 			case "usage_update": {
-				const used = Number(u.used);
-				const size = Number(u.size);
-				if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size >= 0) {
+				const { used, size } = u;
+				if (
+					typeof used === "number" &&
+					Number.isSafeInteger(used) &&
+					used >= 0 &&
+					typeof size === "number" &&
+					Number.isSafeInteger(size) &&
+					size >= 0
+				) {
 					const rawCost = isRecord(u.cost) ? u.cost : null;
-					const currency = rawCost !== null ? (shortText(rawCost.currency, 16) ?? null) : null;
-					const amount = rawCost !== null ? Number(rawCost.amount) : Number.NaN;
+					const currency =
+						typeof rawCost?.currency === "string" && sanitizeOptional(rawCost.currency, 16) === rawCost.currency
+							? rawCost.currency
+							: null;
+					const amount = rawCost?.amount;
 					this.#contextUsage = {
 						used,
 						size,
-						cost: currency !== null && Number.isFinite(amount) && amount >= 0 ? { amount, currency } : null,
+						cost:
+							currency !== null && typeof amount === "number" && Number.isFinite(amount) && amount >= 0
+								? { amount, currency }
+								: null,
 					};
+					this.#contextReportedAtMs = this.#now();
 				}
 				return true;
 			}

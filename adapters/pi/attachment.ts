@@ -30,6 +30,7 @@ import type { EndoInterventionKindV0 } from "../../protocol/intervention.ts";
 import type { JsonValueV0 } from "../../protocol/primitives.ts";
 import { type EndoRunnerAuthorityV0, endoSameRunnerAuthorityV0 } from "../../protocol/runner-authority.ts";
 import type { EndoWorkbenchKindV0 } from "../../protocol/workbench.ts";
+import type { EndoWorkbenchSessionInformationV0 } from "../../protocol/workbench-http.ts";
 import { canonicalEndoJsonV0, sha256HexV0 } from "../../runtime/contracts/canonical-json.ts";
 import type { EndoDigestKeyV0 } from "../../runtime/contracts/keyed-digest.ts";
 import { createEndoArtifactStoreV0 } from "../../storage/artifacts.ts";
@@ -87,7 +88,14 @@ import {
 	type PiRuntimeTextV0,
 	piEntryEventIdV0,
 } from "./mapping.ts";
-import { PiRpcClientV0, PiRpcProtocolErrorV0, PiRpcRefusalV0, type PiSessionEntryV0 } from "./rpc.ts";
+import {
+	PiRpcClientV0,
+	PiRpcProtocolErrorV0,
+	PiRpcRefusalV0,
+	type PiSessionEntryV0,
+	type PiSessionStateV0,
+	parsePiMessageUsageV0,
+} from "./rpc.ts";
 import { PI_GUARDED_STOP_CAPABILITY_V0 } from "./run-guard.ts";
 import { PI_MAPPING_VERSION } from "./version.ts";
 
@@ -606,6 +614,11 @@ async function exitedMeanwhile(client: PiRpcClientV0, error: unknown): Promise<b
 	return exited;
 }
 
+const sessionDisplay = (value: unknown, limit: number): string | null =>
+	typeof value === "string" && value.length <= limit && /^[^\p{C}\p{Zl}\p{Zp}]+$/u.test(value) && value.trim()
+		? value
+		: null;
+
 export class PiSessionAttachmentV0 {
 	readonly owner: PiAttachmentV0;
 	readonly store: EndoDurableEventStoreV0;
@@ -632,6 +645,8 @@ export class PiSessionAttachmentV0 {
 	#sequence = 0;
 	#client: PiRpcClientV0 | null = null;
 	#readyClient: PiRpcClientV0 | null = null;
+	#observedState: EndoWorkbenchSessionInformationV0["configuration"]["piState"] = null;
+	#lastMessageUsage: EndoWorkbenchSessionInformationV0["resources"]["lastMessage"] = null;
 	#promptWrites = 0;
 	#runTransitions = 0;
 	#promptPending: PiRpcClientV0 | null = null;
@@ -766,8 +781,29 @@ export class PiSessionAttachmentV0 {
 
 	/** Live state used for a governed startup check before dispatch. */
 	async rpcState() {
-		if (this.#client === null) throw new TypeError("Pi is not running");
-		return this.#client.getState();
+		const client = this.#client;
+		if (client === null) throw new TypeError("Pi is not running");
+		const state = await client.getState();
+		if (this.#client === client && this.#piSessionId === state.sessionId) this.#observeState(state);
+		return state;
+	}
+
+	get sessionInformation(): EndoWorkbenchSessionInformationV0 {
+		return {
+			configuration: { piState: this.live ? (this.#observedState ?? null) : null },
+			resources: { lastMessage: this.live ? (this.#lastMessageUsage ?? null) : null },
+		};
+	}
+
+	#observeState(state: PiSessionStateV0): void {
+		const at = (this.owner.options.now?.() ?? new Date()).getTime();
+		this.#observedState = {
+			reportedAtMs: at,
+			modelId: sessionDisplay(state.model?.id, 128),
+			displayName: sessionDisplay(state.model?.name, 128),
+			effort: sessionDisplay(state.thinkingLevel, 32),
+			effortReportedAtMs: at,
+		};
 	}
 
 	/** The fingerprint of the runtime the current (or last) process was launched from. */
@@ -1003,6 +1039,8 @@ export class PiSessionAttachmentV0 {
 		this.#client = client;
 		this.#ownedClient = client;
 		this.#context = context;
+		this.#observedState = null;
+		this.#lastMessageUsage = null;
 		this.#input.reset();
 		client.subscribe((event) => {
 			if (this.#client === client) this.#onEvent(event);
@@ -1017,6 +1055,7 @@ export class PiSessionAttachmentV0 {
 			throw error;
 		}
 		this.#piSessionId = state.sessionId;
+		this.#observeState(state);
 		if (!this.#storeOpenRecorded) {
 			// How this attachment's open found the store (storage/log.ts): what a torn tail lost is evidence for the
 			// interruption the lifecycle records when the previous observation ended without recording an exit.
@@ -1147,6 +1186,24 @@ export class PiSessionAttachmentV0 {
 	#onEvent(event: RpcEventV0): void {
 		const context = this.#context;
 		if (context === null) return;
+		if (event.type === "thinking_level_changed" && this.#observedState != null) {
+			this.#observedState = {
+				...this.#observedState,
+				effort: sessionDisplay(event.record.level, 32),
+				effortReportedAtMs: (this.owner.options.now?.() ?? new Date()).getTime(),
+			};
+		}
+		if (event.type === "message_end") {
+			const message = event.record.message;
+			if (message !== null && typeof message === "object" && !Array.isArray(message)) {
+				const msg = message as Record<string, unknown>;
+				if (msg.role === "assistant") {
+					const usage = parsePiMessageUsageV0(msg);
+					this.#lastMessageUsage =
+						usage === null ? null : { usage, reportedAtMs: (this.owner.options.now?.() ?? new Date()).getTime() };
+				}
+			}
+		}
 		try {
 			this.onLiveEvent?.(event);
 		} catch {

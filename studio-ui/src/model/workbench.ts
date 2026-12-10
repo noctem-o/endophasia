@@ -165,7 +165,8 @@ export class WorkbenchReadGeneration {
 				held.launchId !== reply.record.launchId) ||
 			(reply.kind === "status" &&
 				(reply.record.connection === "disconnected" ||
-					(held.status !== null && held.status.session !== reply.record.session)))
+					(held.status !== null &&
+						(held.status.session !== reply.record.session || held.status.target !== reply.record.target))))
 		)
 			this.invalidate();
 		else if (grantLost) this.current += 1;
@@ -177,7 +178,7 @@ export type WorkbenchAction =
 	| { type: "started" }
 	| { type: "finished" }
 	| { type: "notice"; notice: WorkbenchState["notice"] }
-	| { type: "reply"; reply: WorkbenchReply; at: Date }
+	| { type: "reply"; reply: WorkbenchReply; at: Date; statusRead?: boolean }
 	| { type: "interrupt-started" }
 	| { type: "interrupt-failed"; targetTurnId: string; unknown: boolean }
 	| { type: "interrupt-dismissed" }
@@ -298,11 +299,11 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 				...emptyTranscript,
 			};
 		case "reply":
-			return apply(state, action.reply, action.at);
+			return apply(state, action.reply, action.at, action.statusRead);
 	}
 }
 
-function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): WorkbenchState {
+function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date, statusRead = false): WorkbenchState {
 	switch (reply.kind) {
 		case "absent":
 			return { ...initialWorkbench(), availability: "absent", view: "recorded" };
@@ -513,6 +514,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				runPin: unpaired || reply.code === "stale-run-target" ? null : state.runPin,
 				problem: reply.message,
 				unreachable:
+					statusRead ||
 					(reply.status === 0 && reply.code === "") ||
 					reply.code === "attachment-unavailable" ||
 					reply.code === "attachment-gone" ||

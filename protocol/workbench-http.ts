@@ -1,6 +1,7 @@
 // The shape of the one command surface a host may give the cockpit server (cockpit-http/server.ts), as types only, so the host that
 // implements it (adapters/pi/workbench.ts) and the server that forwards to it need not import each other.
 
+import type { EndoAdapterUsageReportV0 } from "./develop-adapter.ts";
 import type { EndoWorkbenchRefusalReasonV0 } from "./workbench.ts";
 
 /**
@@ -46,6 +47,47 @@ export interface EndoCockpitWorkbenchReplyV0 {
 
 export interface EndoCockpitWorkbenchV0 {
 	handle(request: EndoCockpitWorkbenchRequestV0): Promise<EndoCockpitWorkbenchReplyV0>;
+}
+
+export const ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 = "include=session-information";
+
+export interface EndoWorkbenchNativeConfigurationV0 {
+	readonly source: "session/new" | "config_option_update";
+	readonly observedAtMs: number;
+	readonly optionCount: number;
+	readonly coverage: "complete" | "partial";
+	readonly validity: "current" | "last-known";
+	readonly options: readonly {
+		readonly id: string;
+		readonly category: string | null;
+		readonly type: "select" | "boolean";
+		readonly currentValue: string | boolean | null;
+		readonly choices: readonly string[] | null;
+	}[];
+}
+
+export interface EndoWorkbenchSessionInformationV0 {
+	readonly configuration: {
+		readonly native?: EndoWorkbenchNativeConfigurationV0 | null;
+		readonly piState?: {
+			readonly reportedAtMs: number;
+			readonly modelId: string | null;
+			readonly displayName: string | null;
+			readonly effort: string | null;
+			readonly effortReportedAtMs: number;
+		} | null;
+		readonly runtimeVersion?: string | null;
+	};
+	readonly resources: {
+		readonly contextReportedAtMs?: number | null;
+		readonly lastTurnReportedAtMs?: number | null;
+		readonly cumulativeReportedAtMs?: number | null;
+		readonly lastMessage?: { readonly reportedAtMs: number; readonly usage: EndoAdapterUsageReportV0 } | null;
+	};
+	readonly authority?: {
+		readonly promptAdmitted: boolean | null;
+		readonly nativeSessionMethods?: { readonly list: boolean; readonly resume: boolean; readonly close: boolean };
+	};
 }
 export const ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0 = "endo.workbench-interrupt-target.v0";
 export const ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0 = "endo.workbench-prompt-target.v0";

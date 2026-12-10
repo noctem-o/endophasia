@@ -33,6 +33,7 @@ import { ensureSharedStudioUiDir } from "./helpers/studio-ui-build.ts";
 const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const chromium = findBrowser();
 const required = process.env.ENDO_REQUIRE_BROWSER === "1";
+const captureDir = process.env.ENDO_CAPTURE_SESSION_INFORMATION ?? null;
 
 let browser: Browser;
 let ui: Record<string, Uint8Array>;
@@ -193,6 +194,8 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Select ACP as both viewed and controlled attachment.
 		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
 		await selectControlTarget(page, acpReg.selector);
+		const panel = "[data-testid=session-information]";
+		await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
 
 		// Pair with Everyday standing authority.
 		const acpCode = acp.broker.issuePairingCode({ control: true }).code;
@@ -224,16 +227,35 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 
 		// Verify Context panel renders runtime-reported ACP usage & plan summary.
 		await page.waitFor(exists("[data-testid=acp-context-usage]"));
+		await page.click(`${panel} > summary`);
+		await page.waitFor(`${exists(panel)}.open`);
 		const usageText = await page.eval<string>(`${exists("[data-testid=acp-context-usage]")}.innerText`);
 		expect(usageText).toContain("1,200");
 		expect(usageText).toContain("128,000");
 		const planText = await page.eval<string>(`${exists("[data-testid=acp-plan-summary]")}.innerText`);
 		expect(planText).toContain("1/2 completed");
+		await page.waitFor(`${exists(panel)}?.textContent.includes("bounded, partial summary")`);
+		expect(await page.eval<string>(`${exists(panel)}.dataset.attachment`)).toBe("acp.default");
+		const sessionText = await page.text(panel);
+		expect(sessionText).toContain("native model alias");
+		expect(sessionText).toContain("1,200");
+		expect(sessionText).toContain("128,000");
+		expect(sessionText).toContain("0.02 USD");
+		expect(sessionText).toContain("Everyday");
+		expect(sessionText).not.toContain("SECRET-OPTION-NAME");
+		if (captureDir !== null) {
+			await page.resize(1700, 1200);
+			await page.eval(`${exists(panel)}.scrollIntoView({ block: "start" })`);
+			mkdirSync(captureDir, { recursive: true });
+			writeFileSync(join(captureDir, "acp-paired-develop.png"), await page.screenshot());
+		}
 
 		// Verify switching viewed attachment to Pi does NOT move control target away from ACP.
 		await page.click(`[data-testid=rail-item][data-attachment-id="${piReg.selector}"]`);
 		const controlsOn = await page.eval<string>(`${exists("[data-testid=attachment-rail]")}.dataset.controlsOn`);
 		expect(controlsOn).toBe(acpReg.selector);
+		await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
+		expect(await page.text(panel)).not.toContain("1,200");
 
 		// Zero browser runtime errors!
 		expect(page.seen.problems).toEqual([]);

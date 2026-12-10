@@ -181,6 +181,16 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		expect(usage).toContain("Cumulative thread token usage");
 		expect((await page.text("[data-testid=codex-last-usage]")).toLowerCase()).toContain(fixture.last);
 		expect((await page.text("[data-testid=codex-usage]")).toLowerCase()).toContain(fixture.cumulative);
+		if (process.env.ENDO_CAPTURE_SESSION_INFORMATION && fixture.scenario !== "missing-usage") {
+			await page.resize(1700, 1200);
+			await page.click("[data-testid=session-information] > summary");
+			await page.eval(
+				'document.querySelector("[data-testid=context-codex-usage]").scrollIntoView({ block: "center" })',
+			);
+			const dir = process.env.ENDO_CAPTURE_SESSION_INFORMATION;
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `codex-${fixture.scenario}.png`), await page.screenshot());
+		}
 	});
 
 	it("reports Everyday Codex scope and shows the terminal path after the page gives it up", async () => {

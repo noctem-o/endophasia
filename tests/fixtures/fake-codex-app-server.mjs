@@ -683,6 +683,7 @@ function handleMessage(msg) {
 		});
 
 		if (!scenarios.has("missing-usage")) {
+			const cumulativeRuns = scenarios.has("both-usage") ? 2 : 1;
 			send({
 				method: "thread/tokenUsage/updated",
 				params: {
@@ -697,14 +698,18 @@ function handleMessage(msg) {
 							outputTokens: 40,
 							reasoningOutputTokens: 15,
 						},
-						total: {
-							totalTokens: 120,
-							inputTokens: 80,
-							cachedInputTokens: 20,
-							cacheWriteInputTokens: 0,
-							outputTokens: 40,
-							reasoningOutputTokens: 15,
-						},
+						...(scenarios.has("last-usage-only")
+							? {}
+							: {
+									total: {
+										totalTokens: 120 * cumulativeRuns,
+										inputTokens: 80 * cumulativeRuns,
+										cachedInputTokens: 20 * cumulativeRuns,
+										cacheWriteInputTokens: 0,
+										outputTokens: 40 * cumulativeRuns,
+										reasoningOutputTokens: 15 * cumulativeRuns,
+									},
+								}),
 						modelContextWindow: 200000,
 					},
 				},

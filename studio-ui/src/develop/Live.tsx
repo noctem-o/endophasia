@@ -908,20 +908,21 @@ function formatTokenCount(n: number | null | undefined): string {
 
 function CodexUsageFacts({
 	usage,
-	contextWindow,
+	scope,
 }: {
 	usage: CodexUsageSummary | null;
-	contextWindow: number | null;
+	scope: "cumulative" | "last-turn";
 }): ReactElement {
+	const testId = scope === "cumulative" ? "codex-usage" : "codex-last-usage";
 	if (usage === null) {
 		return (
-			<p className="dim small" data-testid="codex-usage-unavailable">
-				Token usage: unavailable (not reported by Codex yet). Cost: unavailable.
+			<p className="dim small" data-testid={testId}>
+				Unavailable (not reported by Codex).
 			</p>
 		);
 	}
 	return (
-		<dl className="facts" data-testid="codex-usage">
+		<dl className="facts" data-testid={testId}>
 			<div className="fact">
 				<dt>input</dt>
 				<dd className="mono">{formatTokenCount(usage.inputTokens)}</dd>
@@ -935,16 +936,16 @@ function CodexUsageFacts({
 				<dd className="mono">{formatTokenCount(usage.outputTokens)}</dd>
 			</div>
 			<div className="fact">
-				<dt>reasoning</dt>
+				<dt>cache-write input</dt>
+				<dd className="mono">{formatTokenCount(usage.cacheWriteTokens)}</dd>
+			</div>
+			<div className="fact">
+				<dt>reasoning output</dt>
 				<dd className="mono">{formatTokenCount(usage.reasoningTokens)}</dd>
 			</div>
 			<div className="fact">
 				<dt>total</dt>
 				<dd className="mono">{formatTokenCount(usage.totalTokens)}</dd>
-			</div>
-			<div className="fact">
-				<dt>context window</dt>
-				<dd className="mono">{formatTokenCount(contextWindow)}</dd>
 			</div>
 			<div className="fact">
 				<dt>cost</dt>
@@ -1958,11 +1959,13 @@ export function LiveContext({
 			</section>
 			{isCodex && codex !== undefined && paired ? (
 				<section className="block" data-testid="context-codex-usage">
-					<h3>Token usage (session total)</h3>
-					<CodexUsageFacts
-						usage={codex.usage?.total ?? codex.usage?.last ?? null}
-						contextWindow={codex.usage?.modelContextWindow ?? null}
-					/>
+					<h3>Cumulative thread token usage</h3>
+					<CodexUsageFacts usage={codex.usage?.total ?? null} scope="cumulative" />
+					<h3>Last-turn token usage</h3>
+					<CodexUsageFacts usage={codex.usage?.last ?? null} scope="last-turn" />
+					<p className="dim small">
+						Reported context capacity: {formatTokenCount(codex.usage?.modelContextWindow)}
+					</p>
 					{codex.recentNativeApprovals.length > 0 ? (
 						<details className="more" data-testid="codex-recent-approvals">
 							<summary>Recent native approvals ({codex.recentNativeApprovals.length})</summary>

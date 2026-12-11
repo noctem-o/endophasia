@@ -129,7 +129,8 @@ export interface AcpLivePlanSummaryV0 {
 	readonly entries: readonly { readonly content: string; readonly status: string; readonly priority: string }[];
 }
 
-type AcpLiveConfigurationV0 = EndoWorkbenchNativeConfigurationV0;
+type AcpSelectors = NonNullable<EndoWorkbenchNativeConfigurationV0["selectors"]>;
+type AcpLiveConfigurationV0 = EndoWorkbenchNativeConfigurationV0 & { readonly selectors: AcpSelectors };
 
 export interface AcpLivePendingPermissionV0 {
 	readonly requestId: string;
@@ -274,9 +275,27 @@ function parseConfigOptionsForLiveView(
 	source: AcpLiveConfigurationV0["source"],
 	observedAtMs: number,
 ): AcpLiveConfigurationV0 {
+	type Candidate = number | "ambiguous" | null;
+	const add = (previous: Candidate, index: number): Candidate => (previous === null ? index : "ambiguous");
+	let model: Candidate = null;
+	let modelId: Candidate = null;
+	let uncategorisedModelId = false;
+	let effort: Candidate = null;
+	let mode: Candidate = null;
+	for (const [index, entry] of raw.entries()) {
+		if (!isRecord(entry)) continue;
+		if (entry.category === "model") model = add(model, index);
+		if (entry.category === "thought_level") effort = add(effort, index);
+		if (entry.category === "mode") mode = add(mode, index);
+		if (entry.id === "model") {
+			modelId = add(modelId, index);
+			if (entry.category == null) uncategorisedModelId = true;
+		}
+	}
 	const options: AcpLiveConfigurationV0["options"][number][] = [];
+	const projected = new Map<number, number>();
 	let partial = raw.length > ACP_MAX_LIVE_CONFIG_OPTIONS;
-	for (const entry of raw.slice(0, ACP_MAX_LIVE_CONFIG_OPTIONS)) {
+	for (const [index, entry] of raw.slice(0, ACP_MAX_LIVE_CONFIG_OPTIONS).entries()) {
 		if (!isRecord(entry)) {
 			partial = true;
 			continue;
@@ -327,27 +346,49 @@ function parseConfigOptionsForLiveView(
 			}
 			if (entry.options.length > ACP_MAX_LIVE_CONFIG_CHOICES) partial = true;
 		}
+		projected.set(index, options.length);
 		options.push({ id, category, type, currentValue, choices });
 	}
+	const selector = (candidate: Candidate, allowBoolean = false): AcpSelectors["model"] => {
+		if (candidate === "ambiguous") return { standing: "ambiguous" };
+		const option = candidate === null ? undefined : projected.get(candidate);
+		const value = option === undefined ? null : options[option]?.currentValue;
+		return option !== undefined && (typeof value === "string" || (allowBoolean && typeof value === "boolean"))
+			? { standing: "resolved", option }
+			: { standing: "unavailable" };
+	};
 	return {
 		source,
 		observedAtMs,
 		optionCount: raw.length,
 		coverage: partial ? "partial" : "complete",
 		validity: "current",
+		selectors: {
+			model: selector(model ?? (uncategorisedModelId ? modelId : null)),
+			effort: selector(effort),
+			mode: selector(mode, true),
+		},
 		options,
 	};
 }
 
 function reportedConfigModel(configuration: AcpLiveConfigurationV0 | null): string | null {
 	if (configuration?.validity !== "current") return null;
-	const options = configuration.options;
-	const explicit = options.filter((option) => option.category === "model");
-	const candidates =
-		explicit.length !== 0 ? explicit : options.filter((option) => option.category === null && option.id === "model");
-	return candidates.length === 1 && typeof candidates[0]?.currentValue === "string"
-		? candidates[0].currentValue
-		: null;
+	const model = configuration.selectors.model;
+	const value = model.standing === "resolved" ? configuration.options[model.option]?.currentValue : null;
+	return typeof value === "string" ? value : null;
+}
+
+function lastKnownConfiguration(configuration: AcpLiveConfigurationV0): AcpLiveConfigurationV0 {
+	return {
+		...configuration,
+		validity: "last-known",
+		selectors: {
+			model: { standing: "unavailable" },
+			effort: { standing: "unavailable" },
+			mode: { standing: "unavailable" },
+		},
+	};
 }
 
 function parsePlanForLiveView(raw: unknown): AcpLivePlanSummaryV0 | null {
@@ -704,7 +745,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			const initialConfig = client.initialConfigOptions;
 			if (initialConfig !== null && !this.#receivedConfigUpdate) {
 				this.#configuration = parseConfigOptionsForLiveView(initialConfig, "session/new", openedAtMs);
-				if (this.#invalidConfigUpdate) this.#configuration = { ...this.#configuration, validity: "last-known" };
+				if (this.#invalidConfigUpdate) this.#configuration = lastKnownConfiguration(this.#configuration);
 			}
 			const initialModes = client.initialModes;
 			if (isRecord(initialModes) && !this.#receivedModeUpdate) {
@@ -1502,7 +1543,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		if (event.kind === "invalid-configuration") {
 			if (this.#opening || this.#connected) {
 				this.#invalidConfigUpdate = true;
-				if (this.#configuration !== null) this.#configuration = { ...this.#configuration, validity: "last-known" };
+				if (this.#configuration !== null) this.#configuration = lastKnownConfiguration(this.#configuration);
 			}
 			return;
 		}

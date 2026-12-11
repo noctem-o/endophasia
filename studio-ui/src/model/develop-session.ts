@@ -614,12 +614,12 @@ export function presentPairedSessionInformation(
 	const codex = status.codex;
 	const piState = info?.configuration.piState;
 	const native = info?.configuration.native ?? null;
-	const currentOptions = native?.validity === "current" ? native.options : [];
-	const oneOption = (category: string) => {
-		const matching = currentOptions.filter((option) => option.category === category);
-		return matching.length === 1 ? matching[0]! : null;
+	const selected = (kind: "model" | "effort" | "mode") => {
+		const selector = native?.validity === "current" ? native.selectors?.[kind] : undefined;
+		return selector?.standing === "resolved" ? (native?.options[selector.option] ?? null) : null;
 	};
-	const thought = oneOption("thought_level");
+	const acpModel = selected("model")?.currentValue;
+	const thought = selected("effort");
 	const context = acp?.contextUsage;
 	const used = context?.used ?? null;
 	const capacity = context?.size ?? codex?.usage?.modelContextWindow ?? null;
@@ -635,7 +635,12 @@ export function presentPairedSessionInformation(
 			harness: status.harness,
 			runtimeName: acp?.agentTitle ?? acp?.agentName ?? null,
 			runtimeVersion: acp?.agentVersion ?? codex?.version ?? info?.configuration.runtimeVersion ?? null,
-			model: acp?.model ?? codex?.model ?? piState?.modelId ?? null,
+			model:
+				status.harness === "acp"
+					? typeof acpModel === "string"
+						? acpModel
+						: null
+					: (codex?.model ?? piState?.modelId ?? null),
 			modelKind: acp !== undefined ? ("native-alias" as const) : ("model-id" as const),
 			displayName: piState?.displayName ?? null,
 			effort:
@@ -646,7 +651,7 @@ export function presentPairedSessionInformation(
 			effortAtMs: thought === null ? (piState?.effortReportedAtMs ?? null) : (native?.observedAtMs ?? null),
 			modelAtMs: acp !== undefined ? (native?.observedAtMs ?? null) : (piState?.reportedAtMs ?? null),
 			legacyMode: acp?.currentModeId ?? null,
-			configMode: oneOption("mode")?.currentValue ?? null,
+			configMode: selected("mode")?.currentValue ?? null,
 			native,
 		},
 		resources: {

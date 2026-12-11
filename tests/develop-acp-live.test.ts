@@ -49,7 +49,11 @@ import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { runsOf } from "../studio-ui/src/model/course.ts";
-import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
+import {
+	presentLiveAcp,
+	presentLiveWorkbenchSession,
+	presentPairedSessionInformation,
+} from "../studio-ui/src/model/develop-session.ts";
 import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
@@ -1751,6 +1755,144 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 			["model", "initial-model"],
 			["thinking", "low"],
 		]);
+	});
+
+	it("resolves effective selectors before filtering or truncating ACP configuration", async () => {
+		const option = (id: string, category: string | null, currentValue: string) => ({
+			id,
+			name: id,
+			category,
+			type: "select",
+			currentValue,
+			options: [{ value: currentValue, name: currentValue }],
+		});
+		const model = option("model", "model", "first");
+		const effort = option("effort", "thought_level", "low");
+		const mode = option("mode", "mode", "plan");
+		const fallback = option("model", null, "fallback");
+		const padding = Array.from({ length: 32 }, (_, i) => ({
+			id: `other-${i}`,
+			name: `other-${i}`,
+			category: "_unknown",
+			type: "boolean",
+			currentValue: true,
+		}));
+		const cases = [
+			{
+				input: [model, effort, mode, padding[0]],
+				standing: ["resolved", "resolved", "resolved"],
+				reportedModel: "first",
+			},
+			{
+				input: [model, effort, mode, option("other-model", "model", "second")],
+				standing: ["ambiguous", "resolved", "resolved"],
+				reportedModel: null,
+			},
+			{
+				input: [
+					fallback,
+					effort,
+					mode,
+					{ ...option("SECRET-unsafe id", "model", "hidden"), description: "SECRET-description" },
+					option("unsafe effort", "thought_level", "high"),
+					option("unsafe mode", "mode", "auto"),
+				],
+				standing: ["unavailable", "ambiguous", "ambiguous"],
+				reportedModel: null,
+			},
+			{
+				input: [
+					model,
+					effort,
+					mode,
+					...padding.slice(0, 29),
+					option("second-model", "model", "second"),
+					option("second-effort", "thought_level", "high"),
+					option("second-mode", "mode", "auto"),
+				],
+				standing: ["ambiguous", "ambiguous", "ambiguous"],
+				reportedModel: null,
+			},
+			{
+				input: [...padding, model, effort, mode],
+				standing: ["unavailable", "unavailable", "unavailable"],
+				reportedModel: null,
+			},
+			{ input: [fallback], standing: ["resolved", "unavailable", "unavailable"], reportedModel: "fallback" },
+			{
+				input: [fallback, { ...fallback, category: "_unknown" }],
+				standing: ["ambiguous", "unavailable", "unavailable"],
+				reportedModel: null,
+			},
+			{ input: [fallback, fallback], standing: ["ambiguous", "unavailable", "unavailable"], reportedModel: null },
+			{ input: [], standing: ["unavailable", "unavailable", "unavailable"], reportedModel: null },
+		];
+		for (const sample of cases) {
+			const { fx, writer } = await openWithStartupBarrier({ initialConfig: sample.input });
+			await fx.adapter.open(writer);
+			const { configuration, reportedModel } = fx.adapter.liveView();
+			expect(reportedModel).toBe(sample.reportedModel);
+			expect(Object.values(configuration!.selectors).map((selector) => selector.standing)).toEqual(sample.standing);
+			expect(configuration?.optionCount).toBe(sample.input.length);
+			expect(configuration?.options.length).toBeLessThanOrEqual(32);
+			expect(JSON.stringify(configuration)).not.toContain("SECRET-");
+			const broker = new AcpWorkbenchBrokerV0({
+				adapter: fx.adapter,
+				control: { mode: "strict", workspaceRoot: fx.projectScope },
+				approver: async () => ({ approved: false, reason: "fixture only observes authority" }),
+			});
+			cleanups.push(() => broker.dispose());
+			const { code } = broker.issuePairingCode({ control: true });
+			const pairing = await brokerReq(broker, "POST", ["pair"], { body: { code } });
+			expect(pairing.status).toBe(200);
+			const grant = (pairing.body as { grant: string }).grant;
+			const query = ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+			const wire = await brokerReq(broker, "GET", ["status"], { grant, query });
+			const present = (body: unknown) => {
+				const record = readWorkbenchStatus(body, true);
+				expect(record).not.toBeNull();
+				const state = reduceWorkbench(
+					{ ...initialWorkbench(), grant },
+					{
+						type: "reply",
+						at: new Date(),
+						reply: { kind: "status", record: record! },
+						informationRead: true,
+					},
+				);
+				return presentPairedSessionInformation(state, true);
+			};
+			expect(present(wire.body)).toMatchObject({
+				standing: "live",
+				configuration: {
+					model: sample.reportedModel,
+					effort: sample.standing[1] === "resolved" ? "low" : null,
+					configMode: sample.standing[2] === "resolved" ? "plan" : null,
+				},
+			});
+			const old = structuredClone(readWorkbenchStatus(wire.body, true)!);
+			const native = old.sessionInformation!.configuration.native!;
+			const { selectors, ...legacy } = native;
+			expect(
+				present({ ...old, sessionInformation: { ...old.sessionInformation, configuration: { native: legacy } } }),
+			).toMatchObject({ standing: "live", configuration: { model: null, effort: null, configMode: null } });
+			expect(
+				readWorkbenchStatus(
+					{
+						...old,
+						sessionInformation: {
+							...old.sessionInformation,
+							configuration: {
+								native: { ...legacy, selectors: { ...selectors, model: { standing: "resolved", option: 32 } } },
+							},
+						},
+					},
+					true,
+				),
+			).toBeNull();
+			await broker.dispose();
+			await fx.adapter.close();
+		}
 	});
 
 	it.each(["default", "manual", "auto"])(

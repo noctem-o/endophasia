@@ -51,12 +51,21 @@ export interface EndoCockpitWorkbenchV0 {
 
 export const ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 = "include=session-information";
 
+export type EndoWorkbenchNativeSelectorV0 =
+	| { readonly standing: "resolved"; readonly option: number }
+	| { readonly standing: "ambiguous" | "unavailable" };
+
 export interface EndoWorkbenchNativeConfigurationV0 {
 	readonly source: "session/new" | "config_option_update";
 	readonly observedAtMs: number;
 	readonly optionCount: number;
 	readonly coverage: "complete" | "partial";
 	readonly validity: "current" | "last-known";
+	readonly selectors?: {
+		readonly model: EndoWorkbenchNativeSelectorV0;
+		readonly effort: EndoWorkbenchNativeSelectorV0;
+		readonly mode: EndoWorkbenchNativeSelectorV0;
+	};
 	readonly options: readonly {
 		readonly id: string;
 		readonly category: string | null;

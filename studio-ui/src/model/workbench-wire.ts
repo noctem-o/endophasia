@@ -636,6 +636,19 @@ const configOption: Check = (x) =>
 				? (choices) => choices === null
 				: (choices) => Array.isArray(choices) && choices.length <= 16 && list(configurationId(128))(choices),
 	});
+const nativeSelector =
+	(options: unknown[], kind: "model" | "effort" | "mode"): Check =>
+	(x) => {
+		if (!obj(x) || x.standing !== "resolved") return shape(x, { standing: one("ambiguous", "unavailable") });
+		if (!shape(x, { standing: one("resolved"), option: count })) return false;
+		const option = options[x.option as number];
+		if (!obj(option)) return false;
+		if (kind === "mode") return option.category === "mode" && option.currentValue !== null;
+		if (typeof option.currentValue !== "string") return false;
+		return kind === "effort"
+			? option.category === "thought_level"
+			: option.category === "model" || (option.category === null && option.id === "model");
+	};
 const nativeConfiguration: Check = (x) =>
 	shape(x, {
 		source: one("session/new", "config_option_update"),
@@ -644,6 +657,17 @@ const nativeConfiguration: Check = (x) =>
 		coverage: one("complete", "partial"),
 		validity: one("current", "last-known"),
 		options: (options) => Array.isArray(options) && options.length <= 32 && list(configOption)(options),
+		...(obj(x) && "selectors" in x
+			? {
+					selectors: (selectors: unknown) =>
+						Array.isArray(x.options) &&
+						shape(selectors, {
+							model: nativeSelector(x.options, "model"),
+							effort: nativeSelector(x.options, "effort"),
+							mode: nativeSelector(x.options, "mode"),
+						}),
+				}
+			: {}),
 	}) &&
 	(x.optionCount as number) >= (x.options as unknown[]).length &&
 	(x.coverage !== "complete" ||

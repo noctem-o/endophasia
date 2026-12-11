@@ -669,6 +669,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			writer = attachEndoEventStoreWriterV0(this.#o.root, this.#o.attachmentId);
 			this.#writer = writer;
 		}
+		const openingInstance = this.#instanceId;
 		try {
 			this.#opening = true;
 			this.#store = writer.store;
@@ -743,12 +744,12 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			// during the opening window. An explicitly observed empty `config_option_update` (`[]`) establishes
 			// `#receivedConfigUpdate = true` and must never be overwritten by the superseded handshake snapshot.
 			const initialConfig = client.initialConfigOptions;
-			if (initialConfig !== null && !this.#receivedConfigUpdate) {
+			if (openingInstance === this.#instanceId && initialConfig !== null && !this.#receivedConfigUpdate) {
 				this.#configuration = parseConfigOptionsForLiveView(initialConfig, "session/new", openedAtMs);
 				if (this.#invalidConfigUpdate) this.#configuration = lastKnownConfiguration(this.#configuration);
 			}
 			const initialModes = client.initialModes;
-			if (isRecord(initialModes) && !this.#receivedModeUpdate) {
+			if (openingInstance === this.#instanceId && isRecord(initialModes) && !this.#receivedModeUpdate) {
 				this.#currentModeId = sanitizeOptional(initialModes.currentModeId, 128);
 			}
 
@@ -852,6 +853,9 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		this.#promptInFlight = false;
 		this.#promptUncertain = false;
 		this.#configuration = null;
+		this.#invalidConfigUpdate = false;
+		this.#receivedConfigUpdate = false;
+		this.#receivedModeUpdate = false;
 		this.#currentModeId = null;
 		this.#contextUsage = null;
 		this.#contextReportedAtMs = null;

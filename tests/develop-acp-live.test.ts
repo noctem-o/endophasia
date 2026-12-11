@@ -1671,6 +1671,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		waitForDurableCount?: (ev: EndoEventV0) => boolean;
 		expectedDurableCount?: number;
 		failFingerprint?: boolean;
+		rotateDuringFingerprint?: boolean;
 		attachmentId?: string;
 		mode?: string;
 	}) {
@@ -1715,6 +1716,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 				if (options.failFingerprint) {
 					throw new Error("Injected runtime fingerprint failure after startup metadata receipt");
 				}
+				if (options.rotateDuringFingerprint) fx.adapter.rotateInstance();
 				return fingerprintAcpRuntimeV0(args);
 			},
 		});
@@ -2121,6 +2123,43 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(lv.reportedModel).toBeNull();
 		expect(lv.configuration).toMatchObject({ source: "session/new", validity: "last-known" });
 		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+	});
+
+	it("does not republish an earlier instance's startup configuration after rotation", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("before-rotation")],
+			initialModes: { currentModeId: "before-rotation", availableModes: [] },
+			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: "malformed" }],
+			waitForDurableCount: (event) => event.kind === "runtime.malformed-event",
+			expectedDurableCount: 1,
+			rotateDuringFingerprint: true,
+		});
+		await fx.adapter.open(writer);
+		expect(fx.adapter.liveView()).toMatchObject({ configuration: null, reportedModel: null, currentModeId: null });
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		expect((await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().configuration).toMatchObject({
+			validity: "current",
+			source: "config_option_update",
+			options: [{ id: "thinking", currentValue: "high" }],
+		});
+		expect((await ctrl.requestPrompt("Report current mode")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().currentModeId).toBe("code");
+		fx.adapter.rotateInstance();
+		expect(fx.adapter.liveView()).toMatchObject({
+			configuration: null,
+			reportedModel: null,
+			currentModeId: null,
+			contextUsage: null,
+		});
+		expect((await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().configuration).toMatchObject({ validity: "current", options: [] });
 	});
 
 	it("clears startup metadata and update-presence state on failed open() and starts fresh successor attachments clean", async () => {

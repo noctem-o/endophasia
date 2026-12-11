@@ -1976,7 +1976,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.reportedModel).toBe("initial-model");
+		expect(lv.reportedModel).toBeNull();
 		expect(lv.configuration).toMatchObject({ source: "session/new", validity: "last-known" });
 		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
 	});

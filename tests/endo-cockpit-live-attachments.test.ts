@@ -103,6 +103,52 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 	return { base, server, discovery, call, status, pair, target, idle, run };
 }
 
+it.each(["acp", "codex"] as const)(
+	"distinguishes a %s broker's current model from registration metadata",
+	async (harness) => {
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const launchId = "0123456789abcdef";
+		const attachmentId = `${harness}.fixture`;
+		let status: unknown = null;
+		const broker: EndoCockpitWorkbenchV0 = { handle: async () => ({ status: 200, body: status }) };
+		const entry = register(registry, { attachmentId, launchId, harness, model: "at-registration", broker });
+		register(registry, {
+			attachmentId: "pi.other",
+			launchId: "1123456789abcdef",
+			harness: "pi",
+			model: "unrelated",
+			broker: { handle: async () => ({ status: 503, body: null }) },
+		});
+		const probe = async () => (await registry.discover(new AbortController().signal)).attachments;
+		const connected = {
+			schemaVersion: "endo.workbench-status.v0",
+			launchId,
+			attachment: attachmentId,
+			harness,
+			connection: "connected",
+		};
+		expect((await probe())[0]).toMatchObject({
+			broker: "unavailable",
+			model: "at-registration",
+			evidence: "unavailable",
+		});
+		status = { ...connected, [harness]: {} };
+		expect((await probe())[0]).toMatchObject({ broker: "available", model: "at-registration" });
+		status = { ...connected, [harness]: { model: "native-current" } };
+		expect((await probe())[0]).toMatchObject({ broker: "available", model: "native-current" });
+		status = { ...connected, [harness]: { model: null } };
+		expect(await probe()).toMatchObject([{ broker: "available", model: null }, { model: "unrelated" }]);
+		status = { ...connected, connection: "disconnected", [harness]: { model: "native-current" } };
+		expect((await probe())[0]).toMatchObject({ broker: "unavailable", model: "at-registration" });
+		entry.deregister();
+		expect((await probe()).find((row) => row.selector === entry.selector)).toMatchObject({
+			broker: "closed",
+			evidence: "registration-only",
+			model: "at-registration",
+		});
+	},
+);
+
 it("marks the served HTML exactly when the same listener mounts versioned discovery", async () => {
 	const root = temp();
 	const ui = { "index.html": '<!doctype html><html lang="en" data-start="develop"><title>fixture</title></html>' };

@@ -340,7 +340,8 @@ function parseConfigOptionsForLiveView(
 }
 
 function reportedConfigModel(configuration: AcpLiveConfigurationV0 | null): string | null {
-	const options = configuration?.options ?? [];
+	if (configuration?.validity !== "current") return null;
+	const options = configuration.options;
 	const explicit = options.filter((option) => option.category === "model");
 	const candidates =
 		explicit.length !== 0 ? explicit : options.filter((option) => option.category === null && option.id === "model");
@@ -755,7 +756,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#connected = true;
 			this.#disconnectedReason = null;
 			this.#guard.rotateInstance(this.#instanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
-			const model = this.#configuration?.validity === "current" ? reportedConfigModel(this.#configuration) : null;
+			const model = reportedConfigModel(this.#configuration);
 
 			this.#emitObservation(
 				{

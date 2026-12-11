@@ -997,10 +997,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			agentTitle: lv.agentInfo.title === null ? null : sanitizeDisplay(lv.agentInfo.title, 128) || null,
 			agentVersion: lv.agentInfo.version === null ? null : sanitizeDisplay(lv.agentInfo.version, 64) || null,
 			fingerprintConfidence: cs.fingerprintConfidence,
-			model:
-				lv.configuration?.validity === "current" && lv.reportedModel !== null
-					? sanitizeDisplay(lv.reportedModel, 128) || null
-					: null,
+			model: lv.reportedModel === null ? null : sanitizeDisplay(lv.reportedModel, 128) || null,
 			currentModeId: lv.currentModeId === null ? null : sanitizeDisplay(lv.currentModeId, 128) || null,
 			// Privacy boundary: native session ID, context usage, plan, and native permission details are paired-only.
 			sessionId: paired && connected && lv.sessionId !== null ? sanitizeDisplay(lv.sessionId, 256) : null,

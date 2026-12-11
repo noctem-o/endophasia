@@ -128,6 +128,7 @@ export function registeredAttachment(registration: LiveRegistration, state: Work
 	const live = state === undefined ? null : liveAttachment(state);
 	const sampledAt = registration.sampledAt === null ? null : Date.parse(registration.sampledAt);
 	const statusAt = state?.statusAt?.getTime() ?? null;
+	const observedModel = registration.harness === "acp" ? state?.status?.acp?.model : state?.status?.codex?.model;
 	const basis =
 		sampledAt === null
 			? registration.evidence
@@ -182,7 +183,12 @@ export function registeredAttachment(registration: LiveRegistration, state: Work
 		id: registration.selector,
 		name: registration.displayLabel,
 		harness: registration.harness,
-		model: live?.model ?? registration.model,
+		model:
+			registration.harness !== "pi" && (projected.state === "closed" || projected.state === "unavailable")
+				? null
+				: observedModel !== undefined && statusAt !== null && (sampledAt === null || statusAt >= sampledAt)
+					? observedModel
+					: registration.model,
 		kind: "live",
 		state: projected.state,
 		selectableControl:

@@ -23,6 +23,7 @@ import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permi
 import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+import { ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 } from "../protocol/workbench-http.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
 import { removeTempRoots, tempRoot } from "./cockpit-fixtures.ts";
@@ -33,6 +34,7 @@ import { ensureSharedStudioUiDir } from "./helpers/studio-ui-build.ts";
 const FAKE_ACP = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const chromium = findBrowser();
 const required = process.env.ENDO_REQUIRE_BROWSER === "1";
+const captureDir = process.env.ENDO_CAPTURE_SESSION_INFORMATION ?? null;
 
 let browser: Browser;
 let ui: Record<string, Uint8Array>;
@@ -147,6 +149,141 @@ async function openAcpFixture(
 }
 
 suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => {
+	it.each(["follow-on", "follow-off", "unsupported", "ordinary", "resume-refused", "disconnected", "retired"])(
+		"acquires retained Everyday session information without periodic polling (%s)",
+		async (scenario) => {
+			const root = tempRoot();
+			initEndoEventStoreV0(root);
+			const cwd = tempRoot();
+			const pi = await openPiLiveFixture(root, cwd, () => Date.now(), join(cwd, "pi.log"));
+			owned.push(() => pi.close());
+			const registry = new EndoLiveAttachmentRegistryV0();
+			const resume = Promise.withResolvers<void>();
+			const information = Promise.withResolvers<void>();
+			const trace: string[] = [];
+			let ordinaryReads = 0;
+			let reloaded = false;
+			const entry = registry.register({
+				attachmentId: "pi.default",
+				launchId: pi.broker.launchId,
+				harness: "pi",
+				broker: {
+					handle: async (request) => {
+						if (
+							reloaded &&
+							request.route.join("/") === "status" &&
+							request.query === "" &&
+							request.grant !== null
+						)
+							ordinaryReads += 1;
+						if (reloaded && request.route.join("/") === "pair/resume") {
+							trace.push("resume");
+							await resume.promise;
+							if (scenario === "resume-refused") return { status: 204, body: null };
+						}
+						if (reloaded && request.query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0) {
+							trace.push(request.grant === null ? "unauthorised detail" : "detail");
+							if (scenario === "unsupported") return { status: 400, body: { error: "bad-request" } };
+							if (scenario === "ordinary") return pi.broker.handle({ ...request, query: "" });
+							const answer = await pi.broker.handle(request);
+							await information.promise;
+							if (scenario === "disconnected") return pi.broker.handle({ ...request, query: "" });
+							return answer;
+						}
+						return pi.broker.handle(request);
+					},
+				},
+			});
+			if (!entry.ok) throw new Error(entry.error);
+			owned.push(() => {
+				entry.deregister();
+				resume.resolve();
+				information.resolve();
+			});
+			const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+			const page = await openDevelop(baseUrl);
+			const row = `[data-testid=rail-item][data-attachment-id="${entry.selector}"]`;
+			const panel = "[data-testid=session-information]";
+			await page.waitFor(exists(row));
+			await page.click(row);
+			await selectControlTarget(page, entry.selector);
+			await pairPage(page, pi.broker.issuePairingCode({ control: true }).code);
+			await page.waitFor(`${exists(panel)}?.dataset.standing === "live"`);
+			await page.onDocument(`{
+				const original = window.setTimeout.bind(window);
+				window.heldFollow = [];
+				window.setTimeout = (fn, ms, ...args) => {
+					if (ms !== 3000) return original(fn, ms, ...args);
+					const timer = { id: original(() => {}, 60000), run: () => fn(...args) };
+					window.heldFollow.push(timer);
+					return timer.id;
+				};
+			}`);
+			reloaded = true;
+			await page.goto(`${baseUrl}/`);
+			await page.settled();
+			if (!(await page.eval<boolean>(`Boolean(${exists("[data-testid=develop]")})`)))
+				await page.click("button[data-workspace=develop]");
+			await page.waitFor(exists(row));
+			await page.click(row);
+			await expect.poll(() => trace).toEqual(["resume"]);
+			if (scenario !== "follow-on") {
+				await page.click("[data-testid=follow]");
+				expect(await page.eval(`${exists("[data-testid=follow]")}.checked`)).toBe(false);
+			}
+			const scheduledAtResume = await page.eval<number>("window.heldFollow.length");
+			resume.resolve();
+			if (scenario === "resume-refused") {
+				await page.waitFor(exists("#workbench-refresh:enabled"));
+				expect(trace).toEqual(["resume"]);
+				expect(await page.eval(`${exists(panel)}?.dataset.standing`)).toBe("unavailable");
+				expect(await page.text(panel)).not.toContain("fake-1");
+				return;
+			}
+			await expect.poll(() => trace).toEqual(["resume", "detail"]);
+			if (scenario === "unsupported" || scenario === "ordinary") {
+				await page.waitFor(`${exists(panel)}?.dataset.standing === "unsupported"`);
+				await page.waitFor(exists("#workbench-refresh:enabled"));
+				const idleReads = await page.eval<number>("window.heldFollow.length");
+				const beforeRefresh = ordinaryReads;
+				await page.click("#workbench-refresh");
+				await expect.poll(() => ordinaryReads).toBe(beforeRefresh + 1);
+				await page.waitFor(exists("#workbench-refresh:enabled"));
+				expect(trace).toEqual(["resume", "detail"]);
+				expect(await page.eval("window.heldFollow.length")).toBe(idleReads);
+				return;
+			}
+			await page.waitFor(`${exists(panel)}?.dataset.standing === "acquiring"`);
+			if (scenario === "retired") {
+				entry.deregister();
+				information.resolve();
+				await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
+				expect(await page.text(panel)).not.toContain("fake-1");
+				return;
+			}
+			if (scenario === "disconnected") {
+				await pi.close();
+				information.resolve();
+				await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
+				expect(await page.text(panel)).not.toContain("fake-1");
+				return;
+			}
+			information.resolve();
+			await page.waitFor(`${exists(panel)}?.dataset.standing === "live"`);
+			expect(await page.text(panel)).toContain("fake-1");
+			await page.waitFor(exists("#workbench-refresh:enabled"));
+			if (scenario === "follow-off") expect(await page.eval("window.heldFollow.length")).toBe(scheduledAtResume);
+			expect(trace).toEqual(["resume", "detail"]);
+			if (captureDir !== null) {
+				mkdirSync(captureDir, { recursive: true });
+				await page.click(`${panel} > summary`);
+				await page.eval(`${exists(panel)}.scrollIntoView({ block: "start" })`);
+				writeFileSync(join(captureDir, `pi-cookie-resume-${scenario}.png`), await page.screenshot());
+			}
+		},
+		20_000,
+	);
+
 	it("discovers ACP alongside Pi, pairs with Everyday authority, streams thoughts/tools/usage, shows unavailable controls, and isolates native permissions", async () => {
 		const root = tempRoot("endo-acp-browser-store-");
 		initEndoEventStoreV0(root);
@@ -193,6 +330,8 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Select ACP as both viewed and controlled attachment.
 		await page.click(`[data-testid=rail-item][data-attachment-id="${acpReg.selector}"]`);
 		await selectControlTarget(page, acpReg.selector);
+		const panel = "[data-testid=session-information]";
+		await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
 
 		// Pair with Everyday standing authority.
 		const acpCode = acp.broker.issuePairingCode({ control: true }).code;
@@ -224,16 +363,35 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 
 		// Verify Context panel renders runtime-reported ACP usage & plan summary.
 		await page.waitFor(exists("[data-testid=acp-context-usage]"));
+		await page.click(`${panel} > summary`);
+		await page.waitFor(`${exists(panel)}.open`);
 		const usageText = await page.eval<string>(`${exists("[data-testid=acp-context-usage]")}.innerText`);
 		expect(usageText).toContain("1,200");
 		expect(usageText).toContain("128,000");
 		const planText = await page.eval<string>(`${exists("[data-testid=acp-plan-summary]")}.innerText`);
 		expect(planText).toContain("1/2 completed");
+		await page.waitFor(`${exists(panel)}?.textContent.includes("bounded, partial summary")`);
+		expect(await page.eval<string>(`${exists(panel)}.dataset.attachment`)).toBe("acp.default");
+		const sessionText = await page.text(panel);
+		expect(sessionText).toContain("native model alias");
+		expect(sessionText).toContain("1,200");
+		expect(sessionText).toContain("128,000");
+		expect(sessionText).toContain("0.02 USD");
+		expect(sessionText).toContain("Everyday");
+		expect(sessionText).not.toContain("SECRET-OPTION-NAME");
+		if (captureDir !== null) {
+			await page.resize(1700, 1200);
+			await page.eval(`${exists(panel)}.scrollIntoView({ block: "start" })`);
+			mkdirSync(captureDir, { recursive: true });
+			writeFileSync(join(captureDir, "acp-paired-develop.png"), await page.screenshot());
+		}
 
 		// Verify switching viewed attachment to Pi does NOT move control target away from ACP.
 		await page.click(`[data-testid=rail-item][data-attachment-id="${piReg.selector}"]`);
 		const controlsOn = await page.eval<string>(`${exists("[data-testid=attachment-rail]")}.dataset.controlsOn`);
 		expect(controlsOn).toBe(acpReg.selector);
+		await page.waitFor(`${exists(panel)}?.dataset.standing === "unavailable"`);
+		expect(await page.text(panel)).not.toContain("1,200");
 
 		// Zero browser runtime errors!
 		expect(page.seen.problems).toEqual([]);

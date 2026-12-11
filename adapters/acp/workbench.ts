@@ -26,9 +26,11 @@ import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
+	type EndoWorkbenchSessionInformationV0,
 } from "../../protocol/workbench-http.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
 import type { DevelopLaunchHostV0, DevelopLaunchWorkspaceV0 } from "../../runtime/contracts/develop-workspace.ts";
@@ -634,8 +636,9 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				request.grant === null && holder !== null && this.#granted(holder) ? this.#pairing.resume(holder) : null;
 			return resumed === null ? reply(204, null) : reply(200, resumed);
 		}
-		if (a === "status" && b === undefined && request.method === "GET" && request.query === "") {
-			return reply(200, this.#status(holder !== null && this.#granted(holder), holder));
+		const information = request.query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+		if (a === "status" && b === undefined && request.method === "GET" && (request.query === "" || information)) {
+			return reply(200, this.#status(holder !== null && this.#granted(holder), holder, information));
 		}
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
 			const current = this.#target();
@@ -985,9 +988,8 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					.digest("hex");
 	}
 
-	#acpInfo(paired: boolean): AcpWorkbenchInfoV0 {
+	#acpInfo(paired: boolean, lv: ReturnType<AcpDevelopAdapterV0["liveView"]>): AcpWorkbenchInfoV0 {
 		const cs = this.controller.status();
-		const lv = this.#adapter.liveView();
 		const connected = cs.connection === "connected" && !this.#ended;
 		return {
 			protocolVersion: lv.protocolVersion,
@@ -1043,8 +1045,9 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		};
 	}
 
-	#status(paired: boolean, holder: string | null = null): Record<string, unknown> {
+	#status(paired: boolean, holder: string | null = null, information = false): Record<string, unknown> {
 		const cs = this.controller.status();
+		const lv = this.#adapter.liveView();
 		const connected = cs.connection === "connected" && !this.#ended;
 		const run: "active" | "idle" | "unknown" = !connected ? "unknown" : cs.runActive ? "active" : "idle";
 		const seen = endoObserveProtectionV0(this.#protection);
@@ -1091,7 +1094,19 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			command: paired && this.#command !== null ? { ...this.#command.view } : null,
 			interventions: [],
 			transcript: { watermark: this.transcript.watermark, firstSeq: this.transcript.firstSeq },
-			acp: this.#acpInfo(paired),
+			acp: this.#acpInfo(paired, lv),
+			...(information && connected && paired
+				? {
+						sessionInformation: {
+							configuration: { native: lv.configuration },
+							resources: { contextReportedAtMs: lv.contextReportedAtMs },
+							authority: {
+								promptAdmitted: cs.capabilities.prompt.admitted,
+								nativeSessionMethods: lv.sessionCapabilities,
+							},
+						} satisfies EndoWorkbenchSessionInformationV0,
+					}
+				: {}),
 		};
 	}
 

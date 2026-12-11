@@ -20,7 +20,7 @@ import {
 } from "react";
 import type { ActivityDescriptor, DescriptorBasis } from "../../../protocol/private-activity.ts";
 import { nextStep, requestWords, shortAttempt } from "../model/attempt-request.ts";
-import { presentLiveWorkbenchSession } from "../model/develop-session.ts";
+import { presentLiveWorkbenchSession, presentPairedSessionInformation } from "../model/develop-session.ts";
 import { REASON_WORDS } from "../model/project.ts";
 import {
 	type Disclosure,
@@ -906,22 +906,16 @@ function formatTokenCount(n: number | null | undefined): string {
 	return n === null || n === undefined ? "unavailable" : n.toLocaleString("en-US");
 }
 
-function CodexUsageFacts({
-	usage,
-	contextWindow,
-}: {
-	usage: CodexUsageSummary | null;
-	contextWindow: number | null;
-}): ReactElement {
+function UsageFacts({ usage, testId }: { usage: CodexUsageSummary | null; testId: string }): ReactElement {
 	if (usage === null) {
 		return (
-			<p className="dim small" data-testid="codex-usage-unavailable">
-				Token usage: unavailable (not reported by Codex yet). Cost: unavailable.
+			<p className="dim small" data-testid={testId}>
+				Unavailable (not reported).
 			</p>
 		);
 	}
 	return (
-		<dl className="facts" data-testid="codex-usage">
+		<dl className="facts" data-testid={testId}>
 			<div className="fact">
 				<dt>input</dt>
 				<dd className="mono">{formatTokenCount(usage.inputTokens)}</dd>
@@ -935,7 +929,11 @@ function CodexUsageFacts({
 				<dd className="mono">{formatTokenCount(usage.outputTokens)}</dd>
 			</div>
 			<div className="fact">
-				<dt>reasoning</dt>
+				<dt>cache-write input</dt>
+				<dd className="mono">{formatTokenCount(usage.cacheWriteTokens)}</dd>
+			</div>
+			<div className="fact">
+				<dt>reasoning output</dt>
 				<dd className="mono">{formatTokenCount(usage.reasoningTokens)}</dd>
 			</div>
 			<div className="fact">
@@ -943,14 +941,192 @@ function CodexUsageFacts({
 				<dd className="mono">{formatTokenCount(usage.totalTokens)}</dd>
 			</div>
 			<div className="fact">
-				<dt>context window</dt>
-				<dd className="mono">{formatTokenCount(contextWindow)}</dd>
-			</div>
-			<div className="fact">
 				<dt>cost</dt>
-				<dd className="dim">unavailable (not reported)</dd>
+				<dd className="mono">{usage.costUsd === null ? "unavailable (not reported)" : `${usage.costUsd} USD`}</dd>
 			</div>
 		</dl>
+	);
+}
+
+function InfoFact({ name, value }: { name: string; value: ReactNode }): ReactElement {
+	return (
+		<div className="fact">
+			<dt>{name}</dt>
+			<dd className="mono">{value ?? "unavailable"}</dd>
+		</div>
+	);
+}
+
+function reportTime(at: number | null): string {
+	return at === null ? "source time unavailable" : `${new Date(at).toISOString()} (broker clock)`;
+}
+
+function SessionInformation({ wb, available }: { wb: Workbench; available: boolean }): ReactElement {
+	const information = presentPairedSessionInformation(wb.state, available);
+	if (information.standing !== "live")
+		return (
+			<details className="more block" data-testid="session-information" data-standing={information.standing}>
+				<summary>Session Information</summary>
+				<p className="dim small">
+					{information.standing === "unavailable" ? "Unavailable. " : ""}
+					{information.reason}
+				</p>
+			</details>
+		);
+	const { configuration: c, resources: t, authority: a } = information;
+	const native = c.native;
+	return (
+		<details
+			className="more block"
+			data-testid="session-information"
+			data-standing="live"
+			data-attachment={information.attachment}
+		>
+			<summary>Session Information</summary>
+			<p className="dim small">
+				Live broker view of {information.attachment}. Last status read:{" "}
+				{information.statusAt === null ? "unavailable" : `${clock(information.statusAt)} (browser clock)`}.
+			</p>
+			<h4>Configuration</h4>
+			<p className="dim small">Runtime-reported settings are not authority or verified inference placement.</p>
+			<dl className="facts">
+				<InfoFact name="harness" value={harnessDisplayName(c.harness)} />
+				<InfoFact
+					name="runtime"
+					value={c.runtimeName ?? (c.harness === "acp" ? null : harnessDisplayName(c.harness))}
+				/>
+				<InfoFact name="runtime version" value={c.runtimeVersion} />
+				<InfoFact
+					name={c.modelKind === "native-alias" ? "native model alias" : "reported model identifier"}
+					value={c.model}
+				/>
+				<InfoFact name="model display name" value={c.displayName} />
+				<InfoFact name="native effort" value={c.effort} />
+				<InfoFact name="observed effort choices" value={c.effortChoices?.join(", ") || null} />
+				<InfoFact name="legacy native mode" value={c.legacyMode} />
+				<InfoFact name="native config mode" value={c.configMode === null ? null : String(c.configMode)} />
+			</dl>
+			{c.model !== null ? <p className="dim small">Model sample: {reportTime(c.modelAtMs)}.</p> : null}
+			{c.effort !== null ? <p className="dim small">Effort sample: {reportTime(c.effortAtMs)}.</p> : null}
+			<h4>Native configuration</h4>
+			{native === null ? (
+				<p className="dim small">Unavailable.</p>
+			) : (
+				<>
+					<p className="dim small">
+						{native.validity === "current" ? "Runtime-reported" : "Last known (latest report rejected)"} ·{" "}
+						{native.coverage === "complete" ? "complete snapshot" : "bounded, partial summary"} · {native.source}{" "}
+						· {reportTime(native.observedAtMs)}
+					</p>
+					{native.optionCount === 0 ? (
+						<p className="dim small">The runtime reported no configuration options.</p>
+					) : (
+						<details className="more">
+							<summary>
+								Native options shown ({native.options.length}/{native.optionCount})
+							</summary>
+							<dl className="facts">
+								{native.options.map((option, index) => (
+									<InfoFact
+										key={`${option.id}:${index}`}
+										name={option.id}
+										value={option.currentValue === null ? null : String(option.currentValue)}
+									/>
+								))}
+							</dl>
+						</details>
+					)}
+				</>
+			)}
+			<h4>Usage and lifecycle</h4>
+			<dl className="facts" data-testid={t.context.used === null ? undefined : "acp-context-usage"}>
+				<InfoFact name="lifecycle" value={t.run === "unknown" ? null : t.run} />
+				<InfoFact name="context occupancy (tokens)" value={formatTokenCount(t.context.used)} />
+				<InfoFact name="context capacity (tokens)" value={formatTokenCount(t.context.capacity)} />
+				<InfoFact
+					name="context utilization (derived)"
+					value={
+						t.context.utilization === null
+							? null
+							: `${(100 * t.context.utilization).toLocaleString("en-US", { maximumFractionDigits: 1 })}%`
+					}
+				/>
+				<InfoFact
+					name="native cumulative session cost"
+					value={t.cumulativeCost === null ? null : `${t.cumulativeCost.amount} ${t.cumulativeCost.currency}`}
+				/>
+				<InfoFact name="pending broker decisions" value={t.brokerPending} />
+				<InfoFact name="pending native decisions" value={t.nativePending} />
+			</dl>
+			{t.context.source !== null ? (
+				<p className="dim small">
+					Context: {t.context.source} · {reportTime(t.context.atMs)}.
+				</p>
+			) : null}
+			<div data-testid={c.harness === "codex" ? "context-codex-usage" : undefined}>
+				<h4>Cumulative thread token usage</h4>
+				<UsageFacts usage={t.cumulative} testId="codex-usage" />
+				{t.cumulative !== null ? (
+					<p className="dim small">Reported by Codex · {reportTime(t.cumulativeAtMs)}.</p>
+				) : null}
+				<h4>Last-turn token usage</h4>
+				<UsageFacts usage={t.lastTurn} testId="codex-last-usage" />
+				{t.lastTurn !== null ? (
+					<p className="dim small">Last reported by Codex · {reportTime(t.lastTurnAtMs)}.</p>
+				) : null}
+				{c.harness === "pi" ? (
+					<>
+						<h4>Last assistant message usage</h4>
+						<UsageFacts usage={t.lastMessage?.usage ?? null} testId="pi-message-usage" />
+						{t.lastMessage !== null ? (
+							<p className="dim small">Reported by Pi · {reportTime(t.lastMessage.reportedAtMs)}.</p>
+						) : null}
+					</>
+				) : null}
+			</div>
+			<h4>Authority</h4>
+			<dl className="facts">
+				<InfoFact name="Endophasia mode" value={MODE_WORDS[a.mode]} />
+				<InfoFact
+					name="session grant standing"
+					value={
+						a.grant === null
+							? null
+							: a.grant.holder
+								? "held by this page"
+								: a.grant.state === "active"
+									? "held by another page"
+									: "not held"
+					}
+				/>
+				<InfoFact name="native permission policy" value={a.nativePermissionPolicy} />
+				<InfoFact
+					name="prompt capability admitted"
+					value={a.promptAdmitted === null ? null : a.promptAdmitted ? "yes" : "no"}
+				/>
+				<InfoFact
+					name="native session methods advertised"
+					value={
+						a.nativeAdvertised === null
+							? null
+							: Object.entries(a.nativeAdvertised)
+									.filter(([, advertised]) => advertised)
+									.map(([method]) => method)
+									.join(", ") || "none"
+					}
+				/>
+				<InfoFact
+					name="broker controls offered"
+					value={
+						Object.entries(a.brokerOffers)
+							.filter(([, offer]) => offer.offered)
+							.map(([op]) => op)
+							.join(", ") || "none"
+					}
+				/>
+			</dl>
+			<p className="dim small">Offers do not transfer control. Native permission decisions stay in the terminal.</p>
+		</details>
 	);
 }
 
@@ -1043,7 +1219,7 @@ function AuthorityStrip({ wb }: { wb: Workbench }): ReactElement | null {
 						ACP{acp.protocolVersion !== null ? ` v${acp.protocolVersion}` : ""}
 						{(acp.agentTitle ?? acp.agentName) ? ` · ${acp.agentTitle ?? acp.agentName}` : ""}
 						{acp.model ? ` · ${acp.model}` : ""}
-						{acp.currentModeId ? ` · mode ${acp.currentModeId}` : ""}
+						{acp.currentModeId ? ` · native mode ${acp.currentModeId}` : ""}
 						{" · "}
 					</span>
 				) : null}
@@ -1756,11 +1932,13 @@ export function LiveContext({
 	project,
 	workspace,
 	onObserve,
+	viewAvailable,
 }: {
 	wb: Workbench;
 	project: ProjectApi;
 	workspace: WorkspaceApi;
 	onObserve(): void;
+	viewAvailable: boolean;
 }): ReactElement {
 	const { status } = wb.state;
 	const isCodex = status?.harness === "codex";
@@ -1828,6 +2006,7 @@ export function LiveContext({
 			</section>
 			<ChangesList api={project} paired={paired} connected={connected} />
 			<ProjectBlock workspace={workspace} git={project.state.project} />
+			<SessionInformation key={status?.target ?? status?.launchId ?? "none"} wb={wb} available={viewAvailable} />
 			<section className="block">
 				<h3>Session</h3>
 				<dl className="facts">
@@ -1901,7 +2080,7 @@ export function LiveContext({
 							</div>
 							{acp.currentModeId !== null ? (
 								<div className="fact">
-									<dt>mode</dt>
+									<dt>legacy native mode</dt>
 									<dd className="mono">{acp.currentModeId}</dd>
 								</div>
 							) : null}
@@ -1956,13 +2135,8 @@ export function LiveContext({
 				</button>
 				<p className="dim small">What was recorded about this session (structure, never its text) is in Observe.</p>
 			</section>
-			{isCodex && codex !== undefined && paired ? (
-				<section className="block" data-testid="context-codex-usage">
-					<h3>Token usage (session total)</h3>
-					<CodexUsageFacts
-						usage={codex.usage?.total ?? codex.usage?.last ?? null}
-						contextWindow={codex.usage?.modelContextWindow ?? null}
-					/>
+			{isCodex && codex !== undefined && paired && connected && viewAvailable ? (
+				<section className="block">
 					{codex.recentNativeApprovals.length > 0 ? (
 						<details className="more" data-testid="codex-recent-approvals">
 							<summary>Recent native approvals ({codex.recentNativeApprovals.length})</summary>
@@ -1981,31 +2155,8 @@ export function LiveContext({
 					) : null}
 				</section>
 			) : null}
-			{isAcp && acp !== undefined && paired ? (
+			{isAcp && acp !== undefined && paired && connected && viewAvailable ? (
 				<section className="block" data-testid="context-acp-usage">
-					<h3>Context &amp; activity (runtime-reported)</h3>
-					{acp.contextUsage !== null ? (
-						<dl className="facts" data-testid="acp-context-usage">
-							<div className="fact">
-								<dt>context window</dt>
-								<dd className="mono">
-									{acp.contextUsage.used.toLocaleString()} / {acp.contextUsage.size.toLocaleString()}
-								</dd>
-							</div>
-							{acp.contextUsage.cost !== null ? (
-								<div className="fact">
-									<dt>session cost</dt>
-									<dd className="mono">
-										{acp.contextUsage.cost.amount} {acp.contextUsage.cost.currency}
-									</dd>
-								</div>
-							) : null}
-						</dl>
-					) : (
-						<p className="dim small" data-testid="acp-usage-unavailable">
-							Runtime-reported context window usage is unavailable for this session.
-						</p>
-					)}
 					{acp.plan !== null ? (
 						<p className="dim small" data-testid="acp-plan-summary">
 							Plan: {acp.plan.completed}/{acp.plan.total} completed ({acp.plan.inProgress} in progress,{" "}

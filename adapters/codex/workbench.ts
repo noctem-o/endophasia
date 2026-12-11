@@ -23,10 +23,12 @@ import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
 	type EndoCockpitWorkbenchReplyV0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
 	type EndoWorkbenchRunTargetV0,
+	type EndoWorkbenchSessionInformationV0,
 	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
@@ -746,8 +748,9 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				request.grant === null && holder !== null && this.#granted(holder) ? this.#pairing.resume(holder) : null;
 			return resumed === null ? reply(204, null) : reply(200, resumed);
 		}
-		if (a === "status" && b === undefined && request.method === "GET" && request.query === "") {
-			return reply(200, this.#status(holder !== null && this.#granted(holder), holder));
+		const information = request.query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+		if (a === "status" && b === undefined && request.method === "GET" && (request.query === "" || information)) {
+			return reply(200, this.#status(holder !== null && this.#granted(holder), holder, information));
 		}
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
 			const current = this.#target();
@@ -1440,9 +1443,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		return `endo.session.${hash}`;
 	}
 
-	#codexInfo(paired: boolean): CodexWorkbenchInfoV0 {
+	#codexInfo(paired: boolean, lv: ReturnType<CodexDevelopAdapterV0["liveView"]>): CodexWorkbenchInfoV0 {
 		const cs = this.controller.status();
-		const lv = this.#adapter.liveView();
 		const ep = lv.effectivePolicy;
 		const connected = cs.connection === "connected" && !this.#ended;
 		const sanitizeUsage = (u: typeof lv.lastUsage): CodexWorkbenchUsageSummaryV0 | null =>
@@ -1546,7 +1548,8 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		};
 	}
 
-	#status(paired: boolean, holder: string | null = null): Record<string, unknown> {
+	#status(paired: boolean, holder: string | null = null, information = false): Record<string, unknown> {
+		const lv = this.#adapter.liveView();
 		const cs = this.controller.status();
 		const connected = cs.connection === "connected" && !this.#ended;
 		const run: "active" | "idle" | "unknown" = !connected ? "unknown" : cs.activeTurnId !== null ? "active" : "idle";
@@ -1594,7 +1597,20 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 					}))
 				: [],
 			transcript: { watermark: this.transcript.watermark, firstSeq: this.transcript.firstSeq },
-			codex: this.#codexInfo(paired),
+			codex: this.#codexInfo(paired, lv),
+			...(information && connected && paired
+				? {
+						sessionInformation: {
+							configuration: {},
+							resources: {
+								contextReportedAtMs: lv.modelContextWindow === null ? null : lv.usageReportedAtMs,
+								lastTurnReportedAtMs: lv.lastUsage === null ? null : lv.usageReportedAtMs,
+								cumulativeReportedAtMs: lv.totalUsage === null ? null : lv.usageReportedAtMs,
+							},
+							authority: { promptAdmitted: cs.capabilities.prompt.admitted },
+						} satisfies EndoWorkbenchSessionInformationV0,
+					}
+				: {}),
 		};
 	}
 

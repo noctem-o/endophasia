@@ -3,12 +3,14 @@
 // dropping its grant, and an absent workbench.
 
 import { describe, expect, it } from "vitest";
+import { presentPairedSessionInformation } from "../studio-ui/src/model/develop-session.ts";
 import {
 	anyOpen,
 	initialWorkbench,
 	interventionWords,
 	MAX_ITEMS,
 	reduceWorkbench,
+	shouldReadSessionInformation,
 	stopInFlight,
 	WorkbenchReadGeneration,
 	type WorkbenchState,
@@ -106,6 +108,112 @@ const withStatus = (): WorkbenchState => ({
 });
 const give = (s: WorkbenchState, t: WorkbenchTranscript) =>
 	reduceWorkbench(s, { type: "reply", reply: { kind: "transcript", record: t }, at });
+
+describe("paired session information", () => {
+	const information: NonNullable<WorkbenchStatus["sessionInformation"]> = {
+		configuration: {
+			runtimeVersion: "1.9.0",
+			piState: {
+				reportedAtMs: 10,
+				modelId: "fixture-id",
+				displayName: "Fixture name",
+				effort: "low",
+				effortReportedAtMs: 11,
+			},
+		},
+		resources: {
+			lastMessage: {
+				reportedAtMs: 12,
+				usage: {
+					inputTokens: 0,
+					outputTokens: 5,
+					cachedInputTokens: null,
+					cacheWriteTokens: 0,
+					reasoningTokens: null,
+					totalTokens: 5,
+					costUsd: 0,
+				},
+			},
+		},
+		authority: { promptAdmitted: true },
+	};
+
+	it("keeps Pi per-message usage and reported zero separate from missing turn, cumulative, and context meters", () => {
+		const record = readWorkbenchStatus(status({ sessionInformation: information }));
+		expect(record).not.toBeNull();
+		const state = reduceWorkbench(withStatus(), { type: "reply", at, reply: { kind: "status", record: record! } });
+		expect(presentPairedSessionInformation(state, true)).toMatchObject({
+			standing: "live",
+			configuration: { model: "fixture-id", displayName: "Fixture name", effort: "low", effortAtMs: 11 },
+			resources: {
+				context: { used: null, capacity: null, utilization: null },
+				lastMessage: { reportedAtMs: 12, usage: { inputTokens: 0, cachedInputTokens: null, costUsd: 0 } },
+				lastTurn: null,
+				cumulative: null,
+				run: "idle",
+			},
+			authority: { mode: "strict", grant: null, promptAdmitted: true, nativeAdvertised: null },
+		});
+		expect(presentPairedSessionInformation(state, false).standing).toBe("unavailable");
+		expect(presentPairedSessionInformation({ ...state, grant: null }, true).standing).toBe("unavailable");
+	});
+
+	it("separates initial acquisition, unsupported detail, and loss of pairing with Follow off", () => {
+		const paired = { ...withStatus(), follow: false };
+		expect(shouldReadSessionInformation(paired)).toBe(true);
+		expect(presentPairedSessionInformation(paired, true)).toMatchObject({ standing: "unrequested" });
+		const acquiring = reduceWorkbench(paired, { type: "information-started" });
+		expect(presentPairedSessionInformation(acquiring, true)).toMatchObject({ standing: "acquiring" });
+		const unsupported = reduceWorkbench(acquiring, {
+			type: "reply",
+			at,
+			statusRead: true,
+			informationRead: true,
+			reply: { kind: "status", record: status() },
+		});
+		expect(presentPairedSessionInformation(unsupported, true)).toMatchObject({ standing: "unsupported" });
+		const ordinary = reduceWorkbench(unsupported, { type: "reply", at, reply: { kind: "status", record: status() } });
+		expect(shouldReadSessionInformation(ordinary)).toBe(false);
+		const disconnected = reduceWorkbench(ordinary, {
+			type: "reply",
+			at,
+			reply: { kind: "status", record: status({ connection: "disconnected", paired: false }) },
+		});
+		expect(presentPairedSessionInformation(disconnected, true)).toMatchObject({ standing: "unavailable" });
+		expect(disconnected.information).toBe("unrequested");
+		expect(disconnected.follow).toBe(false);
+	});
+
+	it("fails closed on malformed, disconnected, or unpaired information and does not label history live", () => {
+		const bad = structuredClone(information);
+		const message = bad.resources.lastMessage!;
+		message.usage.totalTokens = -1;
+		expect(readWorkbenchStatus(status({ sessionInformation: bad }))).toBeNull();
+		expect(readWorkbenchStatus(status({ paired: false, sessionInformation: information }))).toBeNull();
+		expect(readWorkbenchStatus(status({ connection: "disconnected", sessionInformation: information }))).toBeNull();
+		const previous = { ...withStatus(), status: status({ sessionInformation: information }) };
+		const failed = reduceWorkbench(previous, {
+			type: "reply",
+			at,
+			statusRead: true,
+			reply: { kind: "failure", status: 200, code: "", message: "Malformed status", retrySeconds: null },
+		});
+		expect(presentPairedSessionInformation(failed, true)).toMatchObject({ standing: "unavailable" });
+	});
+
+	it("rejects a delayed status from before a same-session target replacement", () => {
+		const original = status({ target: "a".repeat(64), sessionInformation: information });
+		const state = { ...withStatus(), status: original };
+		const generation = new WorkbenchReadGeneration();
+		const delayed = generation.beginRead();
+		const replacement = { kind: "status", record: status({ target: "b".repeat(64), paired: false }) } as const;
+		expect(generation.accept(generation.beginRead(), state, replacement)).toBe(true);
+		const next = reduceWorkbench(state, { type: "reply", at, reply: replacement });
+		expect(generation.accept(delayed, next, { kind: "status", record: original })).toBe(false);
+		expect(next.grant).toBeNull();
+		expect(presentPairedSessionInformation(next, true).standing).toBe("unavailable");
+	});
+});
 
 describe("the transcript is incremental", () => {
 	it("folds a provider's file-change report into its own occurrence and never into a tool call that shares the numbers", () => {

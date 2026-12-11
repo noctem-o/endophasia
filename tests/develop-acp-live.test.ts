@@ -44,11 +44,16 @@ import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
 import { buildAcpChildEnvV0, formatAcpStartupBannerV0 } from "../cli/acp.ts";
 import { endoDevelopSessionProblemV0 } from "../protocol/develop-session.ts";
 import type { EndoEventV0 } from "../protocol/event.ts";
+import { ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 } from "../protocol/workbench-http.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { openEndoHarnessRegistryV0 } from "../storage/harness-registry.ts";
 import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { runsOf } from "../studio-ui/src/model/course.ts";
-import { presentLiveAcp, presentLiveWorkbenchSession } from "../studio-ui/src/model/develop-session.ts";
+import {
+	presentLiveAcp,
+	presentLiveWorkbenchSession,
+	presentPairedSessionInformation,
+} from "../studio-ui/src/model/develop-session.ts";
 import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbench.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
@@ -355,6 +360,27 @@ describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and 
 		expect(st?.offers.steer.offered).toBe(false);
 		expect(st?.offers.queue.offered).toBe(false);
 		expect(st?.offers.stop.offered).toBe(false);
+		expect(st).not.toHaveProperty("sessionInformation");
+		const query = ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+		const unpaired = await brokerReq(broker, "GET", ["status"], { query });
+		expect(unpaired.body).not.toHaveProperty("sessionInformation");
+		const privateStatus = await brokerReq(broker, "GET", ["status"], { query, grant });
+		expect(readWorkbenchStatus(privateStatus.body, true)?.sessionInformation).toMatchObject({
+			configuration: {
+				native: {
+					coverage: "partial",
+					optionCount: 3,
+					options: [
+						{ category: "model", currentValue: "m1", choices: ["m1", "m2"] },
+						{ category: "thought_level", currentValue: "low", choices: ["low", "high"] },
+						{ type: "boolean", currentValue: false },
+					],
+				},
+			},
+			authority: { promptAdmitted: true },
+			resources: { contextReportedAtMs: expect.any(Number) },
+		});
+		expect(JSON.stringify(privateStatus.body)).not.toContain("SECRET-OPTION-NAME");
 
 		const txRes = await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant });
 		const tx = readWorkbenchTranscript(txRes.body);
@@ -863,6 +889,7 @@ describe("ACP-L10 & ACP-L11 — Evidence integrity, privacy boundary, and detach
 			"ACP turn 1 reply",
 			"Step 1A",
 			"read_workspace",
+			"SECRET-OPTION-NAME",
 		]) {
 			expect(logBytes).not.toContain(canary);
 		}
@@ -1644,6 +1671,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		waitForDurableCount?: (ev: EndoEventV0) => boolean;
 		expectedDurableCount?: number;
 		failFingerprint?: boolean;
+		rotateDuringFingerprint?: boolean;
 		attachmentId?: string;
 		mode?: string;
 	}) {
@@ -1688,6 +1716,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 				if (options.failFingerprint) {
 					throw new Error("Injected runtime fingerprint failure after startup metadata receipt");
 				}
+				if (options.rotateDuringFingerprint) fx.adapter.rotateInstance();
 				return fingerprintAcpRuntimeV0(args);
 			},
 		});
@@ -1723,10 +1752,231 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("initial-model");
 		expect(lv.currentModeId).toBe("initial-mode");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(lv.configuration).toMatchObject({ source: "session/new", coverage: "partial", validity: "current" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["model", "initial-model"],
 			["thinking", "low"],
 		]);
+	});
+
+	it("resolves effective selectors before filtering or truncating ACP configuration", async () => {
+		const option = (id: string, category: string | null, currentValue: string) => ({
+			id,
+			name: id,
+			category,
+			type: "select",
+			currentValue,
+			options: [{ value: currentValue, name: currentValue }],
+		});
+		const model = option("model", "model", "first");
+		const effort = option("effort", "thought_level", "low");
+		const mode = option("mode", "mode", "plan");
+		const fallback = option("model", null, "fallback");
+		const padding = Array.from({ length: 32 }, (_, i) => ({
+			id: `other-${i}`,
+			name: `other-${i}`,
+			category: "_unknown",
+			type: "boolean",
+			currentValue: true,
+		}));
+		const cases = [
+			{
+				input: [model, effort, mode, padding[0]],
+				standing: ["resolved", "resolved", "resolved"],
+				reportedModel: "first",
+			},
+			{
+				input: [model, effort, mode, option("other-model", "model", "second")],
+				standing: ["ambiguous", "resolved", "resolved"],
+				reportedModel: null,
+			},
+			{
+				input: [
+					fallback,
+					effort,
+					mode,
+					{ ...option("SECRET-unsafe id", "model", "hidden"), description: "SECRET-description" },
+					option("unsafe effort", "thought_level", "high"),
+					option("unsafe mode", "mode", "auto"),
+				],
+				standing: ["unavailable", "ambiguous", "ambiguous"],
+				reportedModel: null,
+			},
+			{
+				input: [
+					model,
+					effort,
+					mode,
+					...padding.slice(0, 29),
+					option("second-model", "model", "second"),
+					option("second-effort", "thought_level", "high"),
+					option("second-mode", "mode", "auto"),
+				],
+				standing: ["ambiguous", "ambiguous", "ambiguous"],
+				reportedModel: null,
+			},
+			{
+				input: [...padding, model, effort, mode],
+				standing: ["unavailable", "unavailable", "unavailable"],
+				reportedModel: null,
+			},
+			{ input: [fallback], standing: ["resolved", "unavailable", "unavailable"], reportedModel: "fallback" },
+			{
+				input: [fallback, { ...fallback, category: "_unknown" }],
+				standing: ["ambiguous", "unavailable", "unavailable"],
+				reportedModel: null,
+			},
+			{ input: [fallback, fallback], standing: ["ambiguous", "unavailable", "unavailable"], reportedModel: null },
+			{ input: [], standing: ["unavailable", "unavailable", "unavailable"], reportedModel: null },
+		];
+		for (const sample of cases) {
+			const { fx, writer } = await openWithStartupBarrier({ initialConfig: sample.input });
+			await fx.adapter.open(writer);
+			const { configuration, reportedModel } = fx.adapter.liveView();
+			expect(reportedModel).toBe(sample.reportedModel);
+			expect(Object.values(configuration!.selectors).map((selector) => selector.standing)).toEqual(sample.standing);
+			expect(configuration?.optionCount).toBe(sample.input.length);
+			expect(configuration?.options.length).toBeLessThanOrEqual(32);
+			expect(JSON.stringify(configuration)).not.toContain("SECRET-");
+			const broker = new AcpWorkbenchBrokerV0({
+				adapter: fx.adapter,
+				control: { mode: "strict", workspaceRoot: fx.projectScope },
+				approver: async () => ({ approved: false, reason: "fixture only observes authority" }),
+			});
+			cleanups.push(() => broker.dispose());
+			const { code } = broker.issuePairingCode({ control: true });
+			const pairing = await brokerReq(broker, "POST", ["pair"], { body: { code } });
+			expect(pairing.status).toBe(200);
+			const grant = (pairing.body as { grant: string }).grant;
+			const query = ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+			const wire = await brokerReq(broker, "GET", ["status"], { grant, query });
+			const present = (body: unknown) => {
+				const record = readWorkbenchStatus(body, true);
+				expect(record).not.toBeNull();
+				const state = reduceWorkbench(
+					{ ...initialWorkbench(), grant },
+					{
+						type: "reply",
+						at: new Date(),
+						reply: { kind: "status", record: record! },
+						informationRead: true,
+					},
+				);
+				return presentPairedSessionInformation(state, true);
+			};
+			expect(present(wire.body)).toMatchObject({
+				standing: "live",
+				configuration: {
+					model: sample.reportedModel,
+					effort: sample.standing[1] === "resolved" ? "low" : null,
+					configMode: sample.standing[2] === "resolved" ? "plan" : null,
+				},
+			});
+			const old = structuredClone(readWorkbenchStatus(wire.body, true)!);
+			const native = old.sessionInformation!.configuration.native!;
+			const { selectors, ...legacy } = native;
+			expect(
+				present({ ...old, sessionInformation: { ...old.sessionInformation, configuration: { native: legacy } } }),
+			).toMatchObject({ standing: "live", configuration: { model: null, effort: null, configMode: null } });
+			expect(
+				readWorkbenchStatus(
+					{
+						...old,
+						sessionInformation: {
+							...old.sessionInformation,
+							configuration: {
+								native: { ...legacy, selectors: { ...selectors, model: { standing: "resolved", option: 32 } } },
+							},
+						},
+					},
+					true,
+				),
+			).toBeNull();
+			await broker.dispose();
+			await fx.adapter.close();
+		}
+	});
+
+	it.each(["default", "manual", "auto"])(
+		"keeps a complete native %s mode snapshot separate from Strict authority",
+		async (mode) => {
+			const { fx, writer } = await openWithStartupBarrier({
+				initialConfig: [
+					{
+						id: "mode",
+						name: "mode",
+						category: "mode",
+						type: "select",
+						currentValue: mode,
+						options: [{ value: mode, name: mode }],
+					},
+					{ id: "speed", name: "speed", category: "speed", type: "boolean", currentValue: false },
+				],
+				initialModes: { currentModeId: "legacy", availableModes: [{ id: "legacy", name: "Legacy" }] },
+			});
+			const broker = new AcpWorkbenchBrokerV0({
+				adapter: fx.adapter,
+				control: { mode: "strict", workspaceRoot: fx.projectScope },
+				approver: async () => ({ approved: false, reason: "fixture only observes authority" }),
+			});
+			cleanups.push(() => broker.dispose());
+			await fx.adapter.open(writer);
+			expect(fx.adapter.liveView()).toMatchObject({
+				reportedModel: null,
+				currentModeId: "legacy",
+				configuration: {
+					coverage: "complete",
+					options: [
+						{ id: "mode", category: "mode", currentValue: mode, choices: [mode] },
+						{ id: "speed", category: "speed", currentValue: false, choices: null },
+					],
+				},
+			});
+			const { code, authority } = broker.issuePairingCode({ control: true });
+			expect(authority).toBeNull();
+			const pairing = await brokerReq(broker, "POST", ["pair"], { body: { code } });
+			expect(pairing.status).toBe(200);
+			const grant = (pairing.body as { grant: string }).grant;
+			const status = readWorkbenchStatus((await brokerReq(broker, "GET", ["status"], { grant })).body, true);
+			expect(status?.mode.effective).toBe("strict");
+			expect(status?.sessionControl).toMatchObject({ state: "none", holder: false });
+		},
+	);
+
+	it("marks clipped and filtered configuration partial and bounds offered identifiers", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [
+				{
+					id: "thinking",
+					name: "PRIVATE-CONFIG-LABEL",
+					category: "thought_level",
+					type: "select",
+					currentValue: "value0",
+					options: [
+						{
+							group: "g",
+							name: "Private group name",
+							options: Array.from({ length: 20 }, (_, n) => ({
+								value: `value${n}`,
+								name: "Private choice name",
+							})),
+						},
+					],
+				},
+				...Array.from({ length: 35 }, (_, n) => ({
+					id: `switch${n}`,
+					name: `switch${n}`,
+					type: "boolean",
+					currentValue: false,
+				})),
+			],
+		});
+		await fx.adapter.open(writer);
+		const config = fx.adapter.liveView().configuration;
+		expect(config).toMatchObject({ coverage: "partial", optionCount: 36, validity: "current" });
+		expect(config?.options).toHaveLength(32);
+		expect(config?.options[0]?.choices).toEqual(Array.from({ length: 16 }, (_, n) => `value${n}`));
+		expect(JSON.stringify(config)).not.toMatch(/private/i);
 	});
 
 	it("applies nonempty startup replacement over the older handshake snapshot", async () => {
@@ -1752,7 +2002,8 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("newer-model");
 		expect(lv.currentModeId).toBe("newer-mode");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "newer-model"]]);
+		expect(lv.configuration).toMatchObject({ source: "config_option_update", validity: "current" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "newer-model"]]);
 	});
 
 	it("treats an empty startup config_option_update ([]) as an authoritative replacement and clears reportedModel", async () => {
@@ -1766,7 +2017,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration).toMatchObject({ coverage: "complete", optionCount: 0, options: [] });
 		expect(lv.reportedModel).toBeNull();
 	});
 
@@ -1789,7 +2040,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration?.options).toEqual([]);
 		expect(lv.reportedModel).toBeNull();
 		// Attached lifecycle summary must also not assert the superseded initial or newer model.
 		expect(observations).toHaveLength(1);
@@ -1811,7 +2062,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
 		expect(lv.reportedModel).toBe("restored-model");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "restored-model"]]);
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "restored-model"]]);
 	});
 
 	it("clears reportedModel truthfully when a startup or post-connect replacement removes the model selector", async () => {
@@ -1825,7 +2076,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await startup.fx.adapter.open(startup.writer);
 		expect(startup.fx.adapter.liveView().reportedModel).toBeNull();
-		expect(startup.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(startup.fx.adapter.liveView().configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["thinking", "high"],
 		]);
 
@@ -1844,28 +2095,71 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(dropRes.status).toBe("accepted");
 		await waitForIdle(post.fx.adapter);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
-		expect(post.fx.adapter.liveView().configOptions.map((c) => [c.id, c.currentValue])).toEqual([
+		expect(post.fx.adapter.liveView().configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
 			["thinking", "high"],
 		]);
 
 		const clearRes = await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT");
 		expect(clearRes.status).toBe("accepted");
 		await waitForIdle(post.fx.adapter);
-		expect(post.fx.adapter.liveView().configOptions).toEqual([]);
+		expect(post.fx.adapter.liveView().configuration?.options).toEqual([]);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
 	});
 
 	it("rejects malformed startup config_option_update via pinned schema without establishing replacement standing", async () => {
 		const { fx, writer } = await openWithStartupBarrier({
 			initialConfig: [modelOption("initial-model")],
-			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: "not-an-array" }],
+			startupUpdates: [
+				{
+					sessionUpdate: "config_option_update",
+					configOptions: [modelOption("must-not-apply"), { id: "future", name: "Future", type: "slider" }],
+				},
+			],
 			waitForDurableCount: (ev) => ev.kind === "runtime.malformed-event",
 			expectedDurableCount: 1,
 		});
 		await fx.adapter.open(writer);
 		const lv = fx.adapter.liveView();
-		expect(lv.reportedModel).toBe("initial-model");
-		expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+		expect(lv.reportedModel).toBeNull();
+		expect(lv.configuration).toMatchObject({ source: "session/new", validity: "last-known" });
+		expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+	});
+
+	it("does not republish an earlier instance's startup configuration after rotation", async () => {
+		const { fx, writer } = await openWithStartupBarrier({
+			initialConfig: [modelOption("before-rotation")],
+			initialModes: { currentModeId: "before-rotation", availableModes: [] },
+			startupUpdates: [{ sessionUpdate: "config_option_update", configOptions: "malformed" }],
+			waitForDurableCount: (event) => event.kind === "runtime.malformed-event",
+			expectedDurableCount: 1,
+			rotateDuringFingerprint: true,
+		});
+		await fx.adapter.open(writer);
+		expect(fx.adapter.liveView()).toMatchObject({ configuration: null, reportedModel: null, currentModeId: null });
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		expect((await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().configuration).toMatchObject({
+			validity: "current",
+			source: "config_option_update",
+			options: [{ id: "thinking", currentValue: "high" }],
+		});
+		expect((await ctrl.requestPrompt("Report current mode")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().currentModeId).toBe("code");
+		fx.adapter.rotateInstance();
+		expect(fx.adapter.liveView()).toMatchObject({
+			configuration: null,
+			reportedModel: null,
+			currentModeId: null,
+			contextUsage: null,
+		});
+		expect((await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT")).status).toBe("accepted");
+		await waitForIdle(fx.adapter);
+		expect(fx.adapter.liveView().configuration).toMatchObject({ validity: "current", options: [] });
 	});
 
 	it("clears startup metadata and update-presence state on failed open() and starts fresh successor attachments clean", async () => {
@@ -1886,7 +2180,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 		await expect(failed.fx.adapter.open(failed.writer)).rejects.toThrow("Injected runtime fingerprint failure");
 		const failedView = failed.fx.adapter.liveView();
-		expect(failedView.configOptions).toEqual([]);
+		expect(failedView.configuration).toBeNull();
 		expect(failedView.reportedModel).toBeNull();
 		expect(failedView.currentModeId).toBeNull();
 		expect(failedView.contextUsage).toBeNull();
@@ -1901,7 +2195,9 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		expect(successorView.reportedModel).toBe("successor-model");
 		expect(successorView.currentModeId).toBeNull();
 		expect(successorView.contextUsage).toBeNull();
-		expect(successorView.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "successor-model"]]);
+		expect(successorView.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
+			["model", "successor-model"],
+		]);
 	});
 });
 
@@ -2074,7 +2370,7 @@ rl.on("line", (line) => {
 				(ev.kind === "session.update-observed" && eventPayloadString(ev, "update") === "usage_update"),
 		);
 		const lv = adapter.liveView();
-		expect(lv.configOptions).toEqual([]);
+		expect(lv.configuration?.options).toEqual([]);
 		expect(lv.reportedModel).toBeNull();
 		expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
 		expect(observedEvents.filter((e) => e.kind === "runtime.malformed-event")).toHaveLength(0);
@@ -2116,7 +2412,7 @@ rl.on("line", (line) => {
 			const lv = adapter.liveView();
 			// The unsolicited pre-reply update must fail closed (`session-id-mismatch`) instead of stalling or mutating state.
 			expect(lv.reportedModel).toBe("initial-model");
-			expect(lv.configOptions.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
+			expect(lv.configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([["model", "initial-model"]]);
 			expect(lv.contextUsage).toEqual({ used: 0, size: 1048576, cost: null });
 			const mismatches = observedEvents.filter(
 				(e) => e.kind === "runtime.malformed-event" && eventPayloadString(e, "problem") === "session-id-mismatch",

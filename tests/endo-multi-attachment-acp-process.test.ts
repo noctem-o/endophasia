@@ -17,7 +17,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, expect, it } from "vitest";
 import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
-import type { EndoWorkbenchPromptTargetV0 } from "../protocol/workbench-http.ts";
+import {
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
+	type EndoWorkbenchPromptTargetV0,
+} from "../protocol/workbench-http.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 import { installFakePi } from "./fixtures/fake-pi/install.ts";
@@ -264,6 +267,24 @@ it("ACP-L08 & ACP-L09: joins independent Pi, Codex, and ACP CLI processes to one
 	const pa = await pair(piRow.selector, piCode);
 	const ca = await pair(codexRow.selector, codexCode);
 	const aa = await pair(acpRow.selector, acpCode);
+	const informationPath = `status?${ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0}`;
+	const information = async (selector: string, grant: string) => {
+		const result = await send(selector, informationPath, { grant });
+		expect(result.status).toBe(200);
+		const status = readWorkbenchStatus(await result.json(), true);
+		expect(status).not.toBeNull();
+		return status!;
+	};
+	expect((await information(acpRow.selector, aa.grant)).sessionInformation?.configuration.native).toMatchObject({
+		coverage: "partial",
+		optionCount: 3,
+	});
+	expect((await information(acpRow.selector, pa.grant)).sessionInformation).toBeUndefined();
+	expect((await information(piRow.selector, pa.grant)).sessionInformation?.configuration.piState).toMatchObject({
+		modelId: "fake-1",
+		effort: "off",
+	});
+	expect((await information(codexRow.selector, ca.grant)).sessionInformation?.configuration).toEqual({});
 
 	// Cross-attachment isolation: Pi's grant/cookie cannot access ACP, and ACP's target cannot dispatch to Pi.
 	expect((await send(acpRow.selector, "transcript", { grant: pa.grant })).status).toBe(401);
@@ -296,6 +317,8 @@ it("ACP-L08 & ACP-L09: joins independent Pi, Codex, and ACP CLI processes to one
 		true,
 	);
 	expect(acpPairedStatus?.acp?.pendingNativePermissions).toHaveLength(1);
+	expect((await information(acpRow.selector, aa.grant)).acp?.pendingNativePermissions).toHaveLength(1);
+	expect((await information(piRow.selector, pa.grant)).acp).toBeUndefined();
 	const acpUnpairedStatus = readWorkbenchStatus(await (await send(acpRow.selector, "status")).json(), true);
 	expect(acpUnpairedStatus?.acp?.pendingNativePermissions).toEqual([]);
 
@@ -330,6 +353,13 @@ it("ACP-L08 & ACP-L09: joins independent Pi, Codex, and ACP CLI processes to one
 			{ timeout: 10_000 },
 		)
 		.toBe(true);
+	expect((await information(piRow.selector, pa.grant)).sessionInformation?.resources.lastMessage?.usage).toMatchObject(
+		{
+			inputTokens: 11,
+			cachedInputTokens: 0,
+			costUsd: 0.001,
+		},
+	);
 
 	// Resolve ACP native permission on its own controlling terminal.
 	acp.type("ALLOW ONCE");

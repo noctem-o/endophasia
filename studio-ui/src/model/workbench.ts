@@ -34,6 +34,7 @@ export interface WorkbenchState {
 	/** What a workspace host last said (only when `availability` is `workspace`). It has no session, run or offer to report. */
 	host: WorkspaceHostStatus | null;
 	statusAt: Date | null;
+	information: "unrequested" | "acquiring" | "unsupported" | "received";
 	launchId: string | null;
 	/** The operator grant: held in memory only, dropped when the broker says the page is no longer paired. */
 	grant: string | null;
@@ -90,6 +91,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	status: null,
 	host: null,
 	statusAt: null,
+	information: "unrequested",
 	launchId: null,
 	grant: null,
 	items: [],
@@ -165,7 +167,8 @@ export class WorkbenchReadGeneration {
 				held.launchId !== reply.record.launchId) ||
 			(reply.kind === "status" &&
 				(reply.record.connection === "disconnected" ||
-					(held.status !== null && held.status.session !== reply.record.session)))
+					(held.status !== null &&
+						(held.status.session !== reply.record.session || held.status.target !== reply.record.target))))
 		)
 			this.invalidate();
 		else if (grantLost) this.current += 1;
@@ -176,8 +179,9 @@ export class WorkbenchReadGeneration {
 export type WorkbenchAction =
 	| { type: "started" }
 	| { type: "finished" }
+	| { type: "information-started" }
 	| { type: "notice"; notice: WorkbenchState["notice"] }
-	| { type: "reply"; reply: WorkbenchReply; at: Date }
+	| { type: "reply"; reply: WorkbenchReply; at: Date; statusRead?: boolean; informationRead?: boolean }
 	| { type: "interrupt-started" }
 	| { type: "interrupt-failed"; targetTurnId: string; unknown: boolean }
 	| { type: "interrupt-dismissed" }
@@ -252,12 +256,20 @@ const emptyTranscript = {
 	reasoning: null,
 };
 
+function withoutSessionInformation(status: WorkbenchStatus | null): WorkbenchStatus | null {
+	if (status?.sessionInformation === undefined) return status;
+	const { sessionInformation: _, ...ordinary } = status;
+	return ordinary;
+}
+
 export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
 	switch (action.type) {
 		case "started":
 			return { ...state, busy: true };
 		case "finished":
 			return { ...state, busy: false };
+		case "information-started":
+			return state.information === "unrequested" ? { ...state, information: "acquiring" } : state;
 		case "notice":
 			return { ...state, notice: action.notice };
 		case "interrupt-started":
@@ -291,6 +303,8 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 			return {
 				...state,
 				grant: null,
+				status: withoutSessionInformation(state.status),
+				information: "unrequested",
 				authority: null,
 				interruptTarget: null,
 				promptGeneration: null,
@@ -298,16 +312,33 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 				...emptyTranscript,
 			};
 		case "reply":
-			return apply(state, action.reply, action.at);
+			return apply(state, action.reply, action.at, action.statusRead, action.informationRead);
 	}
 }
 
-function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): WorkbenchState {
+export function shouldReadSessionInformation(state: WorkbenchState): boolean {
+	return (
+		state.information !== "unsupported" &&
+		!state.unreachable &&
+		state.status?.connection === "connected" &&
+		state.status.paired &&
+		state.grant !== null
+	);
+}
+
+function apply(
+	state: WorkbenchState,
+	reply: WorkbenchReply,
+	at: Date,
+	statusRead = false,
+	informationRead = false,
+): WorkbenchState {
 	switch (reply.kind) {
 		case "absent":
 			return { ...initialWorkbench(), availability: "absent", view: "recorded" };
 		case "status": {
-			const status = reply.record;
+			const { sessionInformation, ...ordinary } = reply.record;
+			const status = ordinary;
 			// A different launch is a different process: nothing held from the old one (grant, text, a prompt) belongs to it.
 			const fresh =
 				(state.launchId !== null && state.launchId !== status.launchId) ||
@@ -317,13 +348,22 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 			// The broker says the session is DISCONNECTED (its answer, not a failure to reach it): the private text it held is gone, so the
 			// page forgets its copy too. An unreachable broker is a different thing and clears nothing.
 			const gone = status.connection === "disconnected" || !status.paired;
+			const eligible = status.connection === "connected" && status.paired && base.grant !== null;
+			const information = !eligible
+				? "unrequested"
+				: sessionInformation !== undefined
+					? "received"
+					: informationRead || base.information === "unsupported"
+						? "unsupported"
+						: "unrequested";
 			return {
 				...base,
 				...(gone ? emptyTranscript : {}),
 				availability: "available",
-				status,
+				status: eligible && sessionInformation !== undefined ? { ...status, sessionInformation } : status,
 				host: null,
 				statusAt: at,
+				information,
 				launchId: status.launchId,
 				// The broker holds one grant: if it says this page is not paired, the grant we hold is no longer one.
 				grant: gone ? null : base.grant,
@@ -389,6 +429,7 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				status: null,
 				host,
 				statusAt: at,
+				information: "unrequested",
 				launchId: host.launchId,
 				// The host holds one grant: if it says this page is not paired, the grant we hold is no longer one.
 				grant: host.paired ? base.grant : null,
@@ -488,6 +529,8 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 				...state,
 				...emptyTranscript,
 				grant: reply.record.grant,
+				status: withoutSessionInformation(state.status),
+				information: "unrequested",
 				promptGeneration: null,
 				runPin: null,
 				problem: null,
@@ -505,18 +548,22 @@ function apply(state: WorkbenchState, reply: WorkbenchReply, at: Date): Workbenc
 		case "failure": {
 			// 401 on a grant-gated route: the page is not (or no longer) paired. Say so; do not keep a grant the broker refused.
 			const unpaired = reply.status === 401 && reply.code === "grant-required";
+			const unreachable =
+				statusRead ||
+				(reply.status === 0 && reply.code === "") ||
+				reply.code === "attachment-unavailable" ||
+				reply.code === "attachment-gone" ||
+				reply.code === "attachment-not-found";
 			return {
 				...state,
 				...(unpaired ? emptyTranscript : {}),
 				grant: unpaired ? null : state.grant,
+				status: unpaired || unreachable ? withoutSessionInformation(state.status) : state.status,
+				information: unpaired || unreachable ? "unrequested" : state.information,
 				promptGeneration: unpaired ? null : state.promptGeneration,
 				runPin: unpaired || reply.code === "stale-run-target" ? null : state.runPin,
 				problem: reply.message,
-				unreachable:
-					(reply.status === 0 && reply.code === "") ||
-					reply.code === "attachment-unavailable" ||
-					reply.code === "attachment-gone" ||
-					reply.code === "attachment-not-found",
+				unreachable,
 			};
 		}
 	}

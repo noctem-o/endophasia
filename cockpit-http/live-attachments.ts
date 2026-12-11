@@ -205,12 +205,18 @@ export class EndoLiveAttachmentRegistryV0 {
 					if (typeof offered === "boolean") capabilities[operation] = offered;
 				}
 				const connected = status.connection === "connected";
-				const effectiveModel = record(status.codex)?.model ?? record(status.acp)?.model;
+				const native = entry.row.harness === "pi" ? null : record(status[entry.row.harness]);
+				const effectiveModel = native?.model;
+				const model =
+					!connected || native === null || !Object.hasOwn(native, "model")
+						? entry.row.model
+						: typeof effectiveModel === "string" && MODEL.test(effectiveModel)
+							? effectiveModel
+							: null;
 				const awaiting = record(status.command)?.state === "awaiting-approval";
 				return {
 					...entry.row,
-					model:
-						typeof effectiveModel === "string" && MODEL.test(effectiveModel) ? effectiveModel : entry.row.model,
+					model,
 					broker: connected ? "available" : "unavailable",
 					lifecycle: !connected
 						? "unknown"

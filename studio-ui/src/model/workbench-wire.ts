@@ -2,7 +2,11 @@
 // nothing of it runs here. These checks cover every field the workbench renderers read. A body that does not match is refused whole,
 // and a failure becomes fixed text: no response body, grant or transcript text ever reaches a message.
 import type { ActivityDescriptor, PrivateActivity } from "../../../protocol/private-activity.ts";
-import type { EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 } from "../../../protocol/workbench-http.ts";
+import type {
+	EndoWorkbenchPromptTargetV0,
+	EndoWorkbenchRunTargetV0,
+	EndoWorkbenchSessionInformationV0,
+} from "../../../protocol/workbench-http.ts";
 import { type Check, count, eitherNull, list, obj, one, shape } from "./compare-wire.ts";
 
 import { isPrivateActivity, validActivityDescriptor } from "./private-activity-wire.ts";
@@ -256,6 +260,7 @@ export interface WorkbenchStatus {
 	transcript: { watermark: number; firstSeq: number };
 	codex?: CodexStatusInfo;
 	acp?: AcpStatusInfo;
+	sessionInformation?: EndoWorkbenchSessionInformationV0;
 }
 /**
  * What a workspace host (`endo workspace open`, protocol/workspace-host.ts) answers on the status route: no harness, so no connection, run,
@@ -614,12 +619,123 @@ const statusBase = {
 	transcript: (t: unknown) => shape(t, { watermark: count, firstSeq: count }),
 };
 
+const timestamp: Check = (x) => count(x) && (x as number) <= 8_640_000_000_000_000;
+const configurationId =
+	(limit: number): Check =>
+	(x) =>
+		typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/.test(x);
+const configOption: Check = (x) =>
+	obj(x) &&
+	shape(x, {
+		id: configurationId(128),
+		category: eitherNull(configurationId(64)),
+		type: one("boolean", "select"),
+		currentValue: eitherNull(x.type === "boolean" ? bool : configurationId(128)),
+		choices:
+			x.type === "boolean"
+				? (choices) => choices === null
+				: (choices) => Array.isArray(choices) && choices.length <= 16 && list(configurationId(128))(choices),
+	});
+const nativeSelector =
+	(options: unknown[], kind: "model" | "effort" | "mode"): Check =>
+	(x) => {
+		if (!obj(x) || x.standing !== "resolved") return shape(x, { standing: one("ambiguous", "unavailable") });
+		if (!shape(x, { standing: one("resolved"), option: count })) return false;
+		const option = options[x.option as number];
+		if (!obj(option)) return false;
+		if (kind === "mode") return option.category === "mode" && option.currentValue !== null;
+		if (typeof option.currentValue !== "string") return false;
+		return kind === "effort"
+			? option.category === "thought_level"
+			: option.category === "model" || (option.category === null && option.id === "model");
+	};
+const nativeConfiguration: Check = (x) =>
+	shape(x, {
+		source: one("session/new", "config_option_update"),
+		observedAtMs: timestamp,
+		optionCount: count,
+		coverage: one("complete", "partial"),
+		validity: one("current", "last-known"),
+		options: (options) => Array.isArray(options) && options.length <= 32 && list(configOption)(options),
+		...(obj(x) && "selectors" in x
+			? {
+					selectors: (selectors: unknown) =>
+						Array.isArray(x.options) &&
+						shape(selectors, {
+							model: nativeSelector(x.options, "model"),
+							effort: nativeSelector(x.options, "effort"),
+							mode: nativeSelector(x.options, "mode"),
+						}),
+				}
+			: {}),
+	}) &&
+	(x.optionCount as number) >= (x.options as unknown[]).length &&
+	(x.coverage !== "complete" ||
+		(x.optionCount === (x.options as unknown[]).length &&
+			(x.options as Record<string, unknown>[]).every((option) => option.currentValue !== null)));
+
+const sessionInformation =
+	(harness: unknown): Check =>
+	(value) => {
+		const sampled = eitherNull(timestamp);
+		if (harness === "acp")
+			return shape(value, {
+				configuration: (x) => shape(x, { native: eitherNull(nativeConfiguration) }),
+				resources: (x) => shape(x, { contextReportedAtMs: sampled }),
+				authority: (x) =>
+					shape(x, {
+						promptAdmitted: eitherNull(bool),
+						nativeSessionMethods: (m) => shape(m, { list: bool, resume: bool, close: bool }),
+					}),
+			});
+		if (harness === "codex")
+			return shape(value, {
+				configuration: (x) => shape(x, {}),
+				resources: (x) =>
+					shape(x, {
+						contextReportedAtMs: sampled,
+						lastTurnReportedAtMs: sampled,
+						cumulativeReportedAtMs: sampled,
+					}),
+				authority: (x) => shape(x, { promptAdmitted: eitherNull(bool) }),
+			});
+		return shape(value, {
+			configuration: (x) =>
+				shape(x, {
+					runtimeVersion: eitherNull(text(64)),
+					piState: eitherNull((s) =>
+						shape(s, {
+							reportedAtMs: timestamp,
+							modelId: eitherNull(text(128)),
+							displayName: eitherNull(text(128)),
+							effort: eitherNull(text(32)),
+							effortReportedAtMs: timestamp,
+						}),
+					),
+				}),
+			resources: (x) =>
+				shape(x, {
+					lastMessage: eitherNull((s) =>
+						shape(s, {
+							reportedAtMs: timestamp,
+							usage: codexUsage,
+						}),
+					),
+				}),
+			authority: (x) => shape(x, { promptAdmitted: eitherNull(bool) }),
+		});
+	};
+
 export function readWorkbenchStatus(v: unknown, scoped = false): WorkbenchStatus | null {
 	const base = { ...statusBase, command: eitherNull((x) => readCommandShape(x, scoped)) };
-	const fields =
+	const ordinary =
 		obj(v) && "target" in v
 			? { ...base, target: eitherNull((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) }
 			: base;
+	const fields =
+		obj(v) && "sessionInformation" in v && v.paired === true && v.connection === "connected"
+			? { ...ordinary, sessionInformation: sessionInformation(v.harness) }
+			: ordinary;
 	return shape(v, { ...fields, harness: one("pi") }) ||
 		shape(v, { ...fields, harness: one("codex"), codex: codexInfo }) ||
 		shape(v, { ...fields, harness: one("acp"), acp: acpInfo })
@@ -715,7 +831,7 @@ export const readWorkbenchIntervention = (v: unknown): WorkbenchIntervention | n
 	intervention(v) && obj(v) ? (v as unknown as WorkbenchIntervention) : null;
 
 export type WorkbenchRequest =
-	| { kind: "status" }
+	| { kind: "status"; information?: boolean }
 	| { kind: "transcript"; after: number }
 	| { kind: "pair"; code: string }
 	| { kind: "resume-pairing" }

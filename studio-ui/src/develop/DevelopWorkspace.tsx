@@ -554,6 +554,11 @@ export function DevelopWorkspace({
 	const liveContext = (
 		<LiveContext
 			wb={workbench}
+			viewAvailable={
+				routed === null ||
+				(readRegistration?.broker === "available" &&
+					readWorkbench?.state.status?.attachment === readRegistration.attachmentId)
+			}
 			project={chosen}
 			workspace={workspace}
 			onObserve={() =>

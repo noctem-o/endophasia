@@ -1,4 +1,8 @@
-import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, type EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";
+import {
+	ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0,
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
+	type EndoCockpitWorkbenchRequestV0,
+} from "./workbench-http.ts";
 
 export const ENDO_LIVE_ATTACHMENTS_SCHEMA_V0 = "endo.live-attachments.v0";
 export const ENDO_LIVE_ATTACHMENT_SELECTOR_V0 = /^a1-[a-f0-9]{32}-[a-f0-9]{8}$/;
@@ -77,7 +81,9 @@ export function endoLiveAttachmentRequestClassV0(
 	if (!get.test(path)) return "not-found";
 	if (path === "project/diff")
 		return /^snapshot=[a-f0-9]{16}&file=(0|[1-9][0-9]{0,5})$/.test(query) ? "read" : "bad-request";
-	return query === "" || (path === "transcript" && /^after=(0|[1-9][0-9]{0,15})$/.test(query))
+	return query === "" ||
+		(path === "status" && query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0) ||
+		(path === "transcript" && /^after=(0|[1-9][0-9]{0,15})$/.test(query))
 		? "read"
 		: "bad-request";
 }

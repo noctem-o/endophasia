@@ -153,6 +153,46 @@ afterAll(async () => {
 });
 
 describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench (headless Chromium)", () => {
+	it.each([
+		{ scenario: "last-usage-only", last: "120", cumulative: "unavailable" },
+		{ scenario: "missing-usage", last: "unavailable", cumulative: "unavailable" },
+		{ scenario: "both-usage", last: "120", cumulative: "240" },
+	])("keeps Codex last-turn and cumulative usage separate ($scenario)", async (fixture) => {
+		const studio = await launchCodexStudio({ scenario: fixture.scenario, mode: "everyday" });
+		const page = await browser!.open(1440, 900);
+		cleanups.push(() => page.close());
+		await page.goto(studio.url);
+		await page.waitFor('document.querySelector("[data-testid=pair-code]")');
+		await fillInput(page, "[data-testid=pair-code]", studio.broker.issuePairingCode({ control: true }).code);
+		await page.click("[data-testid=pair-submit]");
+		await page.waitFor('document.querySelector("[data-testid=authority]")?.dataset.control === "held"');
+		await fillInput(page, "[data-testid=composer]", "Read the synthetic fixture.");
+		await page.click("[data-testid=send]");
+		await expect
+			.poll(() => studio.adapter.liveView().transcript.some((item) => item.role === "assistant"))
+			.toBe(true);
+		await expect.poll(() => studio.adapter.liveView().activeTurnId).toBeNull();
+		const reported = fixture.cumulative === "unavailable" ? fixture.last : fixture.cumulative;
+		await page.waitFor(
+			`document.querySelector("[data-testid=context-codex-usage]")?.textContent?.toLowerCase().includes(${JSON.stringify(reported)})`,
+		);
+		const usage = await page.text("[data-testid=context-codex-usage]");
+		expect(usage).toContain("Last-turn token usage");
+		expect(usage).toContain("Cumulative thread token usage");
+		expect((await page.text("[data-testid=codex-last-usage]")).toLowerCase()).toContain(fixture.last);
+		expect((await page.text("[data-testid=codex-usage]")).toLowerCase()).toContain(fixture.cumulative);
+		if (process.env.ENDO_CAPTURE_SESSION_INFORMATION && fixture.scenario !== "missing-usage") {
+			await page.resize(1700, 1200);
+			await page.click("[data-testid=session-information] > summary");
+			await page.eval(
+				'document.querySelector("[data-testid=context-codex-usage]").scrollIntoView({ block: "center" })',
+			);
+			const dir = process.env.ENDO_CAPTURE_SESSION_INFORMATION;
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `codex-${fixture.scenario}.png`), await page.screenshot());
+		}
+	});
+
 	it("reports Everyday Codex scope and shows the terminal path after the page gives it up", async () => {
 		let asked = 0;
 		const studio = await launchCodexStudio({
@@ -254,7 +294,7 @@ describe.skipIf(browserBin === null)("Endophasia Studio DEVELOP Codex workbench 
 		await page.waitFor(
 			'Array.from(document.querySelectorAll("[data-testid=turn-assistant]")).some((el) => el.textContent?.includes("Streaming reply part 2."))',
 		);
-		await page.waitFor('document.querySelector("[data-testid=codex-usage]")');
+		await page.waitFor('document.querySelector("[data-testid=codex-usage]")?.textContent?.includes("210")');
 
 		// Expand reasoning summary disclosure and verify honest provenance ("Reasoning summary", NOT "Raw reasoning").
 		await page.waitFor('document.querySelector("[data-testid=reasoning-toggle]")');

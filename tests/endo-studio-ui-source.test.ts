@@ -164,15 +164,25 @@ describe("the frontend's source", () => {
 		expect(operationsProtocol).not.toMatch(
 			/\b(import\(|require\(|fetch\(|process\.\w|Date\.now\(|Math\.random\()|from "node:/,
 		);
-		for (const [file, directImport] of [
-			["live-attachments.ts", { typeOnly: false, specifier: "./workbench-http.ts" }],
-			["workbench-http.ts", { typeOnly: true, specifier: "./workbench.ts" }],
+		for (const [file, directImports] of [
+			["live-attachments.ts", [{ typeOnly: false, specifier: "./workbench-http.ts" }]],
+			[
+				"workbench-http.ts",
+				[
+					{ typeOnly: true, specifier: "./develop-adapter.ts" },
+					{ typeOnly: true, specifier: "./workbench.ts" },
+				],
+			],
 		] as const) {
 			const protocol = code(readFileSync(new URL(`../protocol/${file}`, import.meta.url), "utf8"));
-			expect(specifiers(protocol), file).toEqual([directImport]);
+			expect(specifiers(protocol), file).toEqual(directImports);
 			if (file === "live-attachments.ts")
+				expect(protocol.replace(/\s+/g, " ")).toContain(
+					'import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0, type EndoCockpitWorkbenchRequestV0, } from "./workbench-http.ts";',
+				);
+			else
 				expect(protocol).toContain(
-					'import { ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, type EndoCockpitWorkbenchRequestV0 } from "./workbench-http.ts";',
+					'export const ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 = "include=session-information";',
 				);
 			expect(protocol, file).not.toMatch(
 				/\b(?:import\s*\(|require\s*\(|fetch\b|process\b|Date\.now\b|Math\.random\b|setTimeout\b|setInterval\b|requestAnimationFrame\b|window\b|document\b|crypto\b)|from "node:/,
@@ -192,10 +202,10 @@ describe("the frontend's source", () => {
 		);
 		expect(liveImports).toEqual([
 			"api.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
-			"api.ts: ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0 from ../../protocol/workbench-http.ts",
+			"api.ts: ENDO_WORKBENCH_PROMPT_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_HEADER_V0, ENDO_WORKBENCH_RUN_TARGET_PATTERN_V0, ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 from ../../protocol/workbench-http.ts",
 			"model/attachment-routing.ts: ENDO_LIVE_ATTACHMENT_OPERATIONS_V0, ENDO_LIVE_ATTACHMENT_SELECTOR_V0, ENDO_LIVE_ATTACHMENTS_SCHEMA_V0, type EndoLiveAttachmentSelectorV0, type EndoLiveAttachmentV0 from ../../../protocol/live-attachments.ts",
 			"model/attachment-routing.ts: ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0, ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0, type EndoWorkbenchPromptTargetV0, type EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
-			"model/workbench-wire.ts: type EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0 from ../../../protocol/workbench-http.ts",
+			"model/workbench-wire.ts: type EndoWorkbenchPromptTargetV0, EndoWorkbenchRunTargetV0, EndoWorkbenchSessionInformationV0 from ../../../protocol/workbench-http.ts",
 			"model/workbench.ts: endoWorkbenchRunPinV0 from ../../../protocol/workbench-http.ts",
 			"use-workbench.ts: type EndoLiveAttachmentSelectorV0 from ../../protocol/live-attachments.ts",
 		]);
@@ -391,6 +401,7 @@ describe("the frontend's source", () => {
 				.map((line) => line.trim()),
 		).toEqual([
 			'let route = "status";',
+			`if (request.kind === "status" && request.information) route += \`?\${ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0}\`;`,
 			`route = \`transcript\${request.after === 0 ? "" : \`?after=\${request.after}\`}\`;`,
 			'route = "pair";',
 			'route = "pair/resume";',

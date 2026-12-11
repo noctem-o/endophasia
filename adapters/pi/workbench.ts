@@ -79,10 +79,12 @@ import {
 	ENDO_WORKBENCH_INTERRUPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_PROMPT_TARGET_SCHEMA_V0,
 	ENDO_WORKBENCH_RUN_TARGET_SCHEMA_V0,
+	ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0,
 	type EndoCockpitWorkbenchRequestV0,
 	type EndoCockpitWorkbenchV0,
 	type EndoScopedWorkbenchPromptRefusalV0,
 	type EndoWorkbenchRunTargetV0,
+	type EndoWorkbenchSessionInformationV0,
 	endoWorkbenchRunPinV0,
 	readEndoWorkbenchInterruptRequestV0,
 } from "../../protocol/workbench-http.ts";
@@ -143,6 +145,7 @@ export const ENDO_WORKBENCH_STATUS_SCHEMA_V0 = "endo.workbench-status.v0";
 /** What the broker needs of the attached session (PiSessionAttachmentV0 satisfies it). */
 export interface WorkbenchSessionV0 {
 	readonly piSessionId: string | null;
+	readonly sessionInformation?: EndoWorkbenchSessionInformationV0;
 	readonly fingerprint?: import("../../protocol/harness.ts").EndoHarnessFingerprintRecordV0;
 	readonly capabilityState?: import("../../protocol/harness.ts").EndoCapabilityStateV0;
 	readonly controlRunner: EndoRunnerAuthorityV0 | null;
@@ -688,7 +691,24 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	 * `paired`: the request carried the grant. Status needs no grant, so what it says of the prompt in flight is only its state: which work
 	 * attempt and task it carries is told to the paired page alone (as the attempts themselves are, behind the grant).
 	 */
-	#status(paired: boolean, grant: string | null) {
+	#sessionInformation(): EndoWorkbenchSessionInformationV0 {
+		const info = this.#o.session.sessionInformation;
+		const d = this.adapter.describe();
+		const prompt = d.operations.prompt.capability.standing;
+		return {
+			configuration: {
+				piState: info?.configuration.piState ?? null,
+				runtimeVersion: d.harness.observedVersion?.slice(0, 64) ?? null,
+			},
+			resources: { lastMessage: info?.resources.lastMessage ?? null },
+			authority: {
+				promptAdmitted:
+					d.evidenceFreshness.status === "current" && (prompt === "admitted" || prompt === "admitted-partial"),
+			},
+		};
+	}
+
+	#status(paired: boolean, grant: string | null, information = false) {
 		const session = this.#o.session;
 		// The grant is consulted for the holder only: a request without the pairing token is told no scope.
 		const holder = paired ? grant : null;
@@ -701,6 +721,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			schemaVersion: ENDO_WORKBENCH_STATUS_SCHEMA_V0,
 			launchId: this.launchId,
 			harness: "pi",
+			...(information && paired && connected ? { sessionInformation: this.#sessionInformation() } : {}),
 			connection: connected ? "connected" : "disconnected",
 			run: connected ? (session.runActive ? "active" : "idle") : "unknown",
 			session: sessionId === null ? null : (this.#o.aliasOf?.(sessionId) ?? sessionId),
@@ -841,8 +862,9 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			return resumed === null ? reply(204, null) : reply(200, resumed);
 		}
 		if (this.#o.session.piSessionId !== this.#transcriptSession) this.transcript.clear();
-		if (a === "status" && b === undefined && request.method === "GET" && request.query === "")
-			return reply(200, this.#status(this.#granted(request.grant), request.grant));
+		const information = request.query === ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0;
+		if (a === "status" && b === undefined && request.method === "GET" && (request.query === "" || information))
+			return reply(200, this.#status(this.#granted(request.grant), request.grant, information));
 		if (a === "pair" && b === undefined && request.method === "POST" && request.query === "") {
 			const current = this.#target();
 			if (this.#codeTarget !== current || this.#runner() === null) return refuse(401, "pairing-refused");

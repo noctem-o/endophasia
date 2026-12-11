@@ -7,6 +7,7 @@
 // before the response to the steer that caused it). Session events carry no command ID and are delivered as they arrive.
 
 import { randomBytes } from "node:crypto";
+import type { EndoAdapterUsageReportV0 } from "../../protocol/develop-adapter.ts";
 import type { ProcessScopeV0 } from "../rpc-jsonl/process-group.ts";
 import {
 	RpcConnectionV0,
@@ -42,6 +43,7 @@ export class PiRpcProtocolErrorV0 extends Error {
 export interface PiModelRefV0 {
 	provider: string;
 	id: string;
+	name?: string;
 }
 
 /** The fields of Pi's RpcSessionState this adapter uses. */
@@ -153,6 +155,21 @@ function isCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+export function parsePiMessageUsageV0(message: Record<string, unknown>): EndoAdapterUsageReportV0 | null {
+	const u = message.usage;
+	const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+	if (!isRecord(u) || !count(u.input) || !count(u.output) || !count(u.totalTokens)) return null;
+	return {
+		inputTokens: u.input,
+		outputTokens: u.output,
+		cachedInputTokens: count(u.cacheRead) ? u.cacheRead : null,
+		cacheWriteTokens: count(u.cacheWrite) ? u.cacheWrite : null,
+		reasoningTokens: null,
+		totalTokens: u.totalTokens,
+		costUsd: isRecord(u.cost) && isCount(u.cost.total) ? u.cost.total : null,
+	};
+}
+
 function parseState(data: unknown): PiSessionStateV0 {
 	if (!isRecord(data)) throw new PiRpcProtocolErrorV0("get_state", "data is not an object");
 	const { model, thinkingLevel, isStreaming, isCompacting, sessionId, sessionFile, messageCount } = data;
@@ -171,7 +188,7 @@ function parseState(data: unknown): PiSessionStateV0 {
 	if (model !== undefined) {
 		if (!isRecord(model) || typeof model.provider !== "string" || typeof model.id !== "string")
 			throw new PiRpcProtocolErrorV0("get_state", "model");
-		ref = { provider: model.provider, id: model.id };
+		ref = { provider: model.provider, id: model.id, ...(typeof model.name === "string" ? { name: model.name } : {}) };
 	}
 	return {
 		model: ref,

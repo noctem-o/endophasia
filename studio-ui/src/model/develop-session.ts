@@ -16,6 +16,7 @@ import type {
 	EndoDevelopSurfaceV0,
 } from "../../../protocol/develop-session.ts";
 import type { EndoOmpSessionRowV0 } from "../../../protocol/omp-observation.ts";
+import type { WorkbenchState } from "./workbench.ts";
 import type { Offer, WorkbenchStatus } from "./workbench-wire.ts";
 
 const supported = (via: string): EndoDevelopCapabilityV0 => ({ status: "supported", via, reason: null });
@@ -583,6 +584,110 @@ export function presentLiveWorkbenchSession(status: WorkbenchStatus | null, unre
 		);
 	}
 	return presentLivePi(status, unreachable);
+}
+
+export function presentPairedSessionInformation(
+	state: Pick<WorkbenchState, "status" | "statusAt" | "unreachable" | "grant" | "authority" | "information">,
+	viewAvailable: boolean,
+) {
+	const { status, statusAt } = state;
+	if (!viewAvailable || state.unreachable || status?.connection !== "connected")
+		return {
+			standing: "unavailable",
+			reason: "The viewed attachment is not available for live observation.",
+		} as const;
+	if (!status.paired || state.grant === null)
+		return { standing: "unavailable", reason: "Pair the viewed attachment to see its session information." } as const;
+
+	const info = status.sessionInformation;
+	if (info === undefined || state.information !== "received")
+		return {
+			standing: state.information === "received" ? "unrequested" : state.information,
+			reason:
+				state.information === "unsupported"
+					? "This broker did not provide optional session information."
+					: state.information === "acquiring"
+						? "Reading session information from the viewed attachment."
+						: "Session information has not been requested yet.",
+		} as const;
+	const acp = status.acp;
+	const codex = status.codex;
+	const piState = info?.configuration.piState;
+	const native = info?.configuration.native ?? null;
+	const selected = (kind: "model" | "effort" | "mode") => {
+		const selector = native?.validity === "current" ? native.selectors?.[kind] : undefined;
+		return selector?.standing === "resolved" ? (native?.options[selector.option] ?? null) : null;
+	};
+	const acpModel = selected("model")?.currentValue;
+	const thought = selected("effort");
+	const context = acp?.contextUsage;
+	const used = context?.used ?? null;
+	const capacity = context?.size ?? codex?.usage?.modelContextWindow ?? null;
+	const authority =
+		state.authority?.launchId === status.launchId && state.authority.harness === status.harness
+			? state.authority
+			: null;
+	return {
+		standing: "live" as const,
+		statusAt,
+		attachment: status.attachment,
+		configuration: {
+			harness: status.harness,
+			runtimeName: acp?.agentTitle ?? acp?.agentName ?? null,
+			runtimeVersion: acp?.agentVersion ?? codex?.version ?? info?.configuration.runtimeVersion ?? null,
+			model:
+				status.harness === "acp"
+					? typeof acpModel === "string"
+						? acpModel
+						: null
+					: (codex?.model ?? piState?.modelId ?? null),
+			modelKind: acp !== undefined ? ("native-alias" as const) : ("model-id" as const),
+			displayName: piState?.displayName ?? null,
+			effort:
+				typeof thought?.currentValue === "string"
+					? thought.currentValue
+					: (codex?.reasoningEffort ?? piState?.effort ?? null),
+			effortChoices: thought?.choices ?? null,
+			effortAtMs: thought === null ? (piState?.effortReportedAtMs ?? null) : (native?.observedAtMs ?? null),
+			modelAtMs: acp !== undefined ? (native?.observedAtMs ?? null) : (piState?.reportedAtMs ?? null),
+			legacyMode: acp?.currentModeId ?? null,
+			configMode: selected("mode")?.currentValue ?? null,
+			native,
+		},
+		resources: {
+			run: status.run,
+			context: {
+				used,
+				capacity,
+				utilization: used !== null && capacity !== null && capacity > 0 ? used / capacity : null,
+				atMs: info?.resources.contextReportedAtMs ?? null,
+				source:
+					context != null
+						? "ACP usage_update"
+						: codex?.usage?.modelContextWindow != null
+							? "Codex model context window"
+							: null,
+			},
+			cumulativeCost: context?.cost ?? null,
+			lastTurn: codex?.usage?.last ?? null,
+			lastTurnAtMs: info?.resources.lastTurnReportedAtMs ?? null,
+			cumulative: codex?.usage?.total ?? null,
+			cumulativeAtMs: info?.resources.cumulativeReportedAtMs ?? null,
+			lastMessage: info?.resources.lastMessage ?? null,
+			nativePending: acp?.pendingNativePermissions.length ?? codex?.pendingNativeApprovals.length ?? null,
+			brokerPending:
+				Number(status.command?.state === "awaiting-approval") +
+				status.interventions.filter((intervention) => intervention.state === "awaiting-approval").length,
+		},
+		authority: {
+			mode: authority?.mode.effective ?? status.mode.effective,
+			grant: authority?.authority ?? null,
+			nativePermissionPolicy: codex?.approvalPolicy ?? null,
+			nativeAdvertised: info?.authority?.nativeSessionMethods ?? null,
+			promptAdmitted: info?.authority?.promptAdmitted ?? null,
+			brokerOffers: status.offers,
+		},
+	};
 }
 
 /** Everything DEVELOP shows, as one surface: no relation is derived, because nothing here establishes one. */

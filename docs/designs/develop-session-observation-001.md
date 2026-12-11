@@ -5,6 +5,10 @@ The Coordinator projection stays recorded-only and unchanged. [The preserved des
 unchanged input study, not a restatement of this implementation. The separate
 [Coordinator live observation proposal](coordinator-live-observation-001.md) is **design only**.
 
+This records the original implementation and its author verification. The independent audit of `46764ccd45` found three
+gaps in SO-02, SO-07 and SO-08. See the [closure report](develop-session-observation-001-closure.md) for the subsequent
+remediation and its separate red/green verification; neither author report is independent closure.
+
 Evidence labels: **runtime-reported** means the harness supplied a value; **live** describes an admitted paired broker read,
 not necessarily a newly collected sample or real provider inference; **recorded** describes existing scoped store evidence;
 **independently verified** here means a directly inspected source or tool result, not independent acceptance of this change;
@@ -25,7 +29,8 @@ self-verification using synthetic runtimes unless explicitly stated otherwise.
   is a full ordered replacement, not a patch. A valid empty list clears; omission is unavailable; removing a selector
   clears its derived value. The pre-existing startup update ordering stays intact. A recognized invalid update, including
   a mixed valid/unsupported-type list, fails the pinned schema as a whole on the raw update path; it cannot make a retained
-  sample current. The view labels such a sample last-known and withholds its effective model/effort/config-mode claims.
+  sample current. At the audited head, Session Information withheld the effective claims after rejection, but adapter
+  `reportedModel`, the CLI consumers of that value, and the joined rail could still present the old alias (F-01).
   `current_mode_update` is independent of the option snapshot. `default`, `manual`, and `auto` mean no Endophasia grant.
   The pin supports `select` and `boolean` shapes; unknown categories on those shapes remain native identifiers (`speed`
   is not a named category in 1.7.0). No new client capability is advertised and no mutation method is called.
@@ -46,15 +51,18 @@ wire gate. The existing reducer and paired DEVELOP presentation compose the thre
 
 Source receipt times are shown when available. A browser status read time only dates the read and never refreshes an older
 source sample. The panel follows the **Viewed** attachment while the composer retains its independent **Controlling** selection.
-Retired, disconnected, invalidated or unpaired views cannot render private information as live. Exact registry selectors,
-instance/target checks and the existing reducer generation fence late reads. Durable streams, E4 integrity classifications,
-recorded S1 freshness, app authority and project admission are not changed.
+Retirement, loss of connectivity or loss of pairing are not live private views. At the audited head the panel could
+nevertheless claim a live observation before it had asked for the optional detail after a cookie resume (F-02).
+Exact registry selectors, instance/target checks and the reducer generation fence late reads. Durable streams, E4 integrity
+classifications, recorded S1 freshness, app authority and project admission are not changed.
 
 ACP's bounded summary retains safe identifiers and current values, at most 32 options and 16 observed choice IDs per option.
 It omits descriptions, extension metadata, and free-form option/choice labels; grouped choices are a flattened observation.
 An observation that drops or changes information is partial, even when its native source was a full snapshot. Only a
 fully representable projection (including explicit empty) is labelled complete. Existing durable ACP `session.config-observed`
 is an identifier/count **summary**, not the new live detail or a complete catalog. Nothing is newly persisted for the panel.
+At the audited head, resolving effective selectors from this projection could miss a filtered or truncated competitor (F-03).
+The remediation resolves standing from the full validated snapshot before projecting it.
 
 ### Native coverage
 
@@ -82,13 +90,13 @@ Engineering uses `openai/gpt-6.2-sol` at high on George's connected ChatGPT/Code
 | Gate | Author self-verification |
 | --- | --- |
 | SO-01 Codex accounting | Real Chromium over the synthetic App Server: last only, both with unequal totals (120 and 240), and neither. Before the fix the last-only and neither fixtures hit the wrong heading; with both, the last value was not rendered. All three now pass. |
-| SO-02 ACP completeness | Pinned schema and raw transport tests cover full/empty replacements, removed options, ordered opening-window updates, mixed unsupported-type rejection, unknown categories, bounded grouped choices, and unavailable vs last-known. |
+| SO-02 ACP completeness | Pinned schema and raw transport tests covered full/empty replacements, removal, opening order, rejection, unknown categories and bounds. The audit found stale identity and false uniqueness beyond the projection (F-01/F-03). |
 | SO-03 Mode vs authority | Regression cases for `default`, `manual`, and `auto` with a separate legacy mode and Strict standing; no grant granted or inferred. |
 | SO-04 Native fidelity | Real local fixture processes and browsers: Pi last-message usage differs from a last turn; Codex capacity is not occupancy; ACP occupancy/cost have a coherent sample and native scope. The separate-process joined test reads all three through the existing scoped listener. |
 | SO-05 Invalid/absent | Negative and missing values, malformed private status, missing buckets, reported zero, and malformed ACP config have distinct results; malformed status cannot keep private data live. |
 | SO-06 Attachment isolation | Browser switches Viewed from paired ACP to unpaired Pi while control stays on ACP; no ACP private facts follow. Scoped transport retires an in-flight observation and refuses its retired selector; reducer rejects a late status from a replaced target even when its session alias is unchanged. |
-| SO-07 Freshness | Native sample and browser-read times remain separate. Disconnection, lost read, lost pairing, or retirement no longer presents the old private values as live; invalid ACP replacement can only leave an explicitly last-known configuration. |
-| SO-08 Studio acceptance | Local Arch Chromium on the built Studio, not an installed provider: three synthetic captures accompany the handoff (`acp-paired-develop.png`, `codex-both-usage.png`, `codex-last-usage-only.png`). Codex's capture uses the 0.171.0 **fixture**, not the pinned interface specimen or a provider session. |
+| SO-07 Freshness | The source/browser clocks and terminal lifecycle invalidation were covered. The audit found stale rail identity and a missing initial read after restored pairing, persistent with Follow off (F-01/F-02). |
+| SO-08 Studio acceptance | The original Arch Chromium runs used synthetic runtimes; the Codex capture used the 0.171.0 fixture. The independent Chromium audit separately reproduced F-01 and F-02. See the closure report for new captures. |
 | SO-09 Coordinator boundary | A paired Coordinator reading its own store does not call a foreign registered broker, does not include its canary or use a supplied foreign project, and its workspace grant cannot read the broker's private status detail. No Coordinator code or UI changed. |
 | SO-10 No authority expansion | Verified against existing Everyday, Strict, protected and terminal permissions assertions in the covered fixtures. The only new selector is a fixed query on a status GET. Nothing reads session information to admit an operation. |
 | SO-11 Privacy and bounds | Configuration labels and raw values outside the safe projection never reach it. The ACP durable read asserted zero matches for `SECRET-OPTION-NAME` and the existing private prompt/thought/plan/tool canaries. Unpaired and wrong-grant status omit private details. |

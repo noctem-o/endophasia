@@ -18,6 +18,12 @@ import {
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+	ENDO_FORMAT_TEMP_V0,
+	ENDO_WITNESS_TEMP_V0,
+	endoStoreFormatPathsV0,
+	inspectEndoStoreBarrierV0,
+} from "./store-format.ts";
+import {
 	decodeEndoStoreIdentityV0,
 	ENDO_STORE_IDENTITY_MAX_BYTES_V0,
 	type EndoStoreIdentityReceiptV0,
@@ -25,13 +31,7 @@ import {
 	encodeEndoStoreIdentityV0,
 	endoStoreIdentityReceiptV0,
 	readEndoStoreIdentityReceiptV0,
-} from "../protocol/store-identity.ts";
-import {
-	ENDO_FORMAT_TEMP_V0,
-	ENDO_WITNESS_TEMP_V0,
-	endoStoreFormatPathsV0,
-	inspectEndoStoreBarrierV0,
-} from "./store-format.ts";
+} from "./store-identity-encoding.ts";
 
 export const ENDO_STORE_IDENTITY_NAME_V0 = "STORE-IDENTITY";
 const RESIDUE_PREFIX = `.${ENDO_STORE_IDENTITY_NAME_V0}.`;

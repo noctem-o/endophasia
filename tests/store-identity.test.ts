@@ -21,11 +21,6 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
-import {
-	encodeEndoStoreIdentityV0,
-	endoStoreIdentityReceiptV0,
-	readEndoStoreIdentityReceiptV0,
-} from "../protocol/store-identity.ts";
 import { readEndoEventStoreV0 } from "../storage/event-store-read.ts";
 import { endoStoreFormatPathsV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import {
@@ -38,6 +33,11 @@ import {
 	inspectEndoStoreIdentityV0,
 	ENDO_STORE_IDENTITY_NAME_V0 as NAME,
 } from "../storage/store-identity.ts";
+import {
+	encodeEndoStoreIdentityV0,
+	endoStoreIdentityReceiptV0,
+	readEndoStoreIdentityReceiptV0,
+} from "../storage/store-identity-encoding.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
 import { openTestLegacyStoreV0 } from "./helpers/legacy-store.ts";
 

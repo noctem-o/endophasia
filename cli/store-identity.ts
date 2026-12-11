@@ -1,6 +1,6 @@
-import { encodeEndoStoreIdentityReceiptV0 } from "../protocol/store-identity.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { enrollEndoStoreIdentityV0, inspectEndoStoreIdentityV0 } from "../storage/store-identity.ts";
+import { encodeEndoStoreIdentityReceiptV0 } from "../storage/store-identity-encoding.ts";
 import { endoIsHelpV0 } from "./help.ts";
 import { resolveEndoStoreRootV0 } from "./store-root.ts";
 

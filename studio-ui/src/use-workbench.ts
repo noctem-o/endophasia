@@ -10,6 +10,7 @@ import {
 	initialWorkbench,
 	interruptReceiptToRead,
 	reduceWorkbench,
+	shouldReadSessionInformation,
 	WorkbenchReadGeneration,
 	type WorkbenchState,
 } from "./model/workbench.ts";
@@ -83,6 +84,7 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 	// Bumped when a grant is issued. A read that began before it carries an older status (paired: false) that must not be applied over the
 	// new grant, which no later status can bring back: the broker never repeats the token.
 	const generation = useRef(new WorkbenchReadGeneration());
+	const resumeAttempt = useRef<number | null>(null);
 
 	const send = useCallback(
 		async (request: WorkbenchRequest, pinned?: string | null): Promise<WorkbenchReply> => {
@@ -99,10 +101,16 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 				return reply;
 			}
 			const observed = request.kind === "status" || request.kind === "transcript";
+			const informationRead = request.kind === "status" && request.information === true;
 			const epoch = observed ? mutationEpoch.current : ++mutationEpoch.current;
 			const since = request.kind === "pair" ? generation.current.beginPair() : generation.current.beginRead();
 			const abort = controller.current ?? new AbortController();
 			controller.current = abort;
+			if (informationRead) {
+				const action = { type: "information-started" } as const;
+				latest.current = reduceWorkbench(latest.current, action);
+				dispatch(action);
+			}
 			const reply = await fetchWorkbench(request, latest.current.grant, abort.signal, pinned, selector);
 			if (!observed) mutationEpoch.current += 1;
 			if (
@@ -113,7 +121,7 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 			)
 				return { kind: "failure", status: 0, code: "", message: "Request superseded", retrySeconds: null };
 			const at = new Date();
-			const action = { type: "reply", reply, at, statusRead: request.kind === "status" } as const;
+			const action = { type: "reply", reply, at, statusRead: request.kind === "status", informationRead } as const;
 			latest.current = reduceWorkbench(latest.current, action);
 			dispatch(action);
 			if (selector !== undefined && !observed && epoch >= noticeEpoch.current) {
@@ -205,24 +213,26 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 		let since = generation.current.current;
 		dispatch({ type: "started" });
 		try {
-			const status = await send({
-				kind: "status",
-				information:
-					shown.current &&
-					!discoverHost &&
-					latest.current.status?.connection === "connected" &&
-					(latest.current.status.paired || latest.current.grant !== null),
-			});
+			const information = shown.current && !discoverHost && shouldReadSessionInformation(latest.current);
+			let status = await send({ kind: "status", information });
 			if (shown.current && latest.current.availability === "available" && since === generation.current.current) {
-				if (
-					status.kind === "status" &&
-					status.record.paired &&
-					latest.current.grant === null &&
-					(await readSupplement({ kind: "resume-pairing" }))
-				) {
-					since = generation.current.current;
+				if (status.kind === "status" && status.record.paired && status.record.connection === "connected") {
+					if (latest.current.grant === null && resumeAttempt.current !== since) {
+						resumeAttempt.current = since;
+						if (await readSupplement({ kind: "resume-pairing" })) since = generation.current.current;
+					}
+					if (
+						shown.current &&
+						!discoverHost &&
+						!information &&
+						since === generation.current.current &&
+						shouldReadSessionInformation(latest.current)
+					)
+						status = await send({ kind: "status", information: true });
+				} else {
+					resumeAttempt.current = null;
 				}
-				await readSupplement({ kind: "authority" });
+				if (shown.current && since === generation.current.current) await readSupplement({ kind: "authority" });
 			}
 			if (
 				shown.current &&

@@ -963,11 +963,14 @@ function reportTime(at: number | null): string {
 
 function SessionInformation({ wb, available }: { wb: Workbench; available: boolean }): ReactElement {
 	const information = presentPairedSessionInformation(wb.state, available);
-	if (information.standing === "unavailable")
+	if (information.standing !== "live")
 		return (
-			<details className="more block" data-testid="session-information" data-standing="unavailable">
+			<details className="more block" data-testid="session-information" data-standing={information.standing}>
 				<summary>Session Information</summary>
-				<p className="dim small">Unavailable. {information.reason}</p>
+				<p className="dim small">
+					{information.standing === "unavailable" ? "Unavailable. " : ""}
+					{information.reason}
+				</p>
 			</details>
 		);
 	const { configuration: c, resources: t, authority: a } = information;

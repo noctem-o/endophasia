@@ -10,6 +10,7 @@ import {
 	interventionWords,
 	MAX_ITEMS,
 	reduceWorkbench,
+	shouldReadSessionInformation,
 	stopInFlight,
 	WorkbenchReadGeneration,
 	type WorkbenchState,
@@ -140,7 +141,7 @@ describe("paired session information", () => {
 	it("keeps Pi per-message usage and reported zero separate from missing turn, cumulative, and context meters", () => {
 		const record = readWorkbenchStatus(status({ sessionInformation: information }));
 		expect(record).not.toBeNull();
-		const state = { ...withStatus(), status: record };
+		const state = reduceWorkbench(withStatus(), { type: "reply", at, reply: { kind: "status", record: record! } });
 		expect(presentPairedSessionInformation(state, true)).toMatchObject({
 			standing: "live",
 			configuration: { model: "fixture-id", displayName: "Fixture name", effort: "low", effortAtMs: 11 },
@@ -155,6 +156,32 @@ describe("paired session information", () => {
 		});
 		expect(presentPairedSessionInformation(state, false).standing).toBe("unavailable");
 		expect(presentPairedSessionInformation({ ...state, grant: null }, true).standing).toBe("unavailable");
+	});
+
+	it("separates initial acquisition, unsupported detail, and loss of pairing with Follow off", () => {
+		const paired = { ...withStatus(), follow: false };
+		expect(shouldReadSessionInformation(paired)).toBe(true);
+		expect(presentPairedSessionInformation(paired, true)).toMatchObject({ standing: "unrequested" });
+		const acquiring = reduceWorkbench(paired, { type: "information-started" });
+		expect(presentPairedSessionInformation(acquiring, true)).toMatchObject({ standing: "acquiring" });
+		const unsupported = reduceWorkbench(acquiring, {
+			type: "reply",
+			at,
+			statusRead: true,
+			informationRead: true,
+			reply: { kind: "status", record: status() },
+		});
+		expect(presentPairedSessionInformation(unsupported, true)).toMatchObject({ standing: "unsupported" });
+		const ordinary = reduceWorkbench(unsupported, { type: "reply", at, reply: { kind: "status", record: status() } });
+		expect(shouldReadSessionInformation(ordinary)).toBe(false);
+		const disconnected = reduceWorkbench(ordinary, {
+			type: "reply",
+			at,
+			reply: { kind: "status", record: status({ connection: "disconnected", paired: false }) },
+		});
+		expect(presentPairedSessionInformation(disconnected, true)).toMatchObject({ standing: "unavailable" });
+		expect(disconnected.information).toBe("unrequested");
+		expect(disconnected.follow).toBe(false);
 	});
 
 	it("fails closed on malformed, disconnected, or unpaired information and does not label history live", () => {

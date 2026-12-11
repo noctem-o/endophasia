@@ -587,7 +587,7 @@ export function presentLiveWorkbenchSession(status: WorkbenchStatus | null, unre
 }
 
 export function presentPairedSessionInformation(
-	state: Pick<WorkbenchState, "status" | "statusAt" | "unreachable" | "grant" | "authority">,
+	state: Pick<WorkbenchState, "status" | "statusAt" | "unreachable" | "grant" | "authority" | "information">,
 	viewAvailable: boolean,
 ) {
 	const { status, statusAt } = state;
@@ -600,6 +600,16 @@ export function presentPairedSessionInformation(
 		return { standing: "unavailable", reason: "Pair the viewed attachment to see its session information." } as const;
 
 	const info = status.sessionInformation;
+	if (info === undefined || state.information !== "received")
+		return {
+			standing: state.information === "received" ? "unrequested" : state.information,
+			reason:
+				state.information === "unsupported"
+					? "This broker did not provide optional session information."
+					: state.information === "acquiring"
+						? "Reading session information from the viewed attachment."
+						: "Session information has not been requested yet.",
+		} as const;
 	const acp = status.acp;
 	const codex = status.codex;
 	const piState = info?.configuration.piState;

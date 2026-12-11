@@ -309,6 +309,10 @@ export class Page {
 		await this.browser.send("Page.navigate", { url }, this.sessionId);
 	}
 
+	async onDocument(source: string): Promise<void> {
+		await this.browser.send("Page.addScriptToEvaluateOnNewDocument", { source }, this.sessionId);
+	}
+
 	/** Evaluate an expression in the page (awaiting a promise) and return its JSON value. */
 	async eval<T = unknown>(expression: string): Promise<T> {
 		const result = (await this.browser.send(

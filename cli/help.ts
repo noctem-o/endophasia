@@ -86,6 +86,8 @@ Commands that write to a store:
   store status [--root dir]         inspect store format and legacy seal (read-only)
   store migrate --root dir --to per-attachment-v1 [--commit]
   store init --root dir --format per-attachment-v1
+  store identity <inspect|adopt|recover|enroll> --root dir ...
+                                     inspect or explicitly enroll post-sentinel E4 store identity (mutations default to dry-run)
   dsh import [<root> | --root dir] <session-directory> [--attachment id]
                                      cold-import one explicit DSH session directory; never starts or controls DSH
                                      Prints a canonical-JSON import report: imported/unchanged exit 0; refused exit 1.

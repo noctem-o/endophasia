@@ -79,7 +79,7 @@ function family(
 
 /** The closed command table: name to command function. */
 const COMMANDS_V0: Record<string, (argv: readonly string[]) => void | Promise<void>> = {
-	store: family(STORE_FORMAT_COMMANDS_V0, STORE_FORMAT_USAGE_V0),
+	store: family(STORE_FORMAT_COMMANDS_V0, STORE_FORMAT_USAGE_V0, "identity"),
 	status: statusCommand,
 	events: eventsCommand,
 	ingest: ingestCommand,

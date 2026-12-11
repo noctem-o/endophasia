@@ -9,9 +9,10 @@ import {
 	recoverEndoAttachmentTailV0,
 } from "../storage/store-format-write.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
+import { endoStoreIdentityCommandV0 } from "./store-identity.ts";
 import { resolveEndoStoreRootV0 } from "./store-root.ts";
 
-export const STORE_FORMAT_USAGE_V0 = "usage: endo store <status|migrate|init|recover> [--root dir] ...";
+export const STORE_FORMAT_USAGE_V0 = "usage: endo store <status|migrate|init|recover|identity> [--root dir] ...";
 const PRECONDITIONS =
 	"Back up the root and the installation key separately; stop every process using this root and retire pre-E4 writers. The #182 lock floors only lock-taking writers; older unlocked ingest and DSH imports are not fenced. Never remove the sentinel. See docs/designs/event-store-concurrent.md.";
 
@@ -93,4 +94,4 @@ function recover(argv: readonly string[]): void {
 	console.log(canonicalEndoJsonV0({ root, attachment: argv[3], recovery }));
 }
 
-export const STORE_FORMAT_COMMANDS_V0 = { status, init, migrate, recover };
+export const STORE_FORMAT_COMMANDS_V0 = { status, init, migrate, recover, identity: endoStoreIdentityCommandV0 };

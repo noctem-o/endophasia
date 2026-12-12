@@ -3545,10 +3545,8 @@ body:has(.develop[data-appearance="field"]) .topbar {
 	--f-veil: rgba(3, 4, 5, 0.84);
 }
 
-.develop[data-atmosphere="tempest"] .arrival::before {
-	inset: 0 -12%;
-	background: linear-gradient(90deg, transparent, rgba(5, 7, 10, 0.8) 11%, rgba(5, 7, 10, 0.8) 89%, transparent);
-	mask-image: linear-gradient(transparent, black 24px, black calc(100% - 38px), transparent);
+.develop[data-atmosphere="tempest"] .field-layer::after {
+	background: radial-gradient(60% 58% at 50% 52%, rgba(3, 5, 9, 0.4), rgba(3, 5, 9, 0.15) 60%, transparent);
 }
 
 .develop[data-atmosphere="tempest"] .field-legend,
@@ -3558,18 +3556,65 @@ body:has(.develop[data-appearance="field"]) .topbar {
 	background: rgba(3, 4, 5, 0.84);
 }
 
-.develop[data-appearance="field"][data-atmosphere="tempest"][data-surface="conversation"] .develop-live {
+.develop[data-appearance="field"][data-atmosphere="tempest"][data-surface="conversation"] .develop-live,
+.develop[data-atmosphere="tempest"] .arrival::before {
+	--shoulder: max(0px, 50% - var(--f-measure) / 2 - 1.5rem);
+	--feather: clamp(9rem, var(--shoulder) * 0.86, 34rem);
+	box-shadow: none;
+	border-color: transparent;
 	background: linear-gradient(
 		90deg,
-		rgba(4, 5, 6, 0.06) 0%,
-		rgba(4, 5, 6, 0.15) max(0%, calc(50% - var(--f-measure) / 2 - 16rem)),
-		rgba(4, 5, 6, 0.92) max(2%, calc(50% - var(--f-measure) / 2 - 3rem)),
-		rgba(4, 5, 6, 0.92) min(98%, calc(50% + var(--f-measure) / 2 + 3rem)),
-		rgba(4, 5, 6, 0.15) min(100%, calc(50% + var(--f-measure) / 2 + 16rem)),
-		rgba(4, 5, 6, 0.06) 100%
+		transparent calc(var(--shoulder) - var(--feather)),
+		rgba(4, 6, 9, 0.04) calc(var(--shoulder) - var(--feather) * 0.84),
+		rgba(4, 6, 9, 0.17) calc(var(--shoulder) - var(--feather) * 0.68),
+		rgba(4, 6, 9, 0.38) calc(var(--shoulder) - var(--feather) * 0.5),
+		rgba(4, 6, 9, 0.59) calc(var(--shoulder) - var(--feather) * 0.32),
+		rgba(4, 6, 9, 0.72) calc(var(--shoulder) - var(--feather) * 0.16),
+		rgba(4, 6, 9, 0.76) var(--shoulder),
+		rgba(4, 6, 9, 0.76) calc(100% - var(--shoulder)),
+		rgba(4, 6, 9, 0.72) calc(100% - var(--shoulder) + var(--feather) * 0.16),
+		rgba(4, 6, 9, 0.59) calc(100% - var(--shoulder) + var(--feather) * 0.32),
+		rgba(4, 6, 9, 0.38) calc(100% - var(--shoulder) + var(--feather) * 0.5),
+		rgba(4, 6, 9, 0.17) calc(100% - var(--shoulder) + var(--feather) * 0.68),
+		rgba(4, 6, 9, 0.04) calc(100% - var(--shoulder) + var(--feather) * 0.84),
+		transparent calc(100% - var(--shoulder) + var(--feather))
 	);
 }
 
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-arrival.panel,
+.develop[data-atmosphere="tempest"] .arrival-frame {
+	box-shadow: none;
+	overflow-clip-margin: 12rem;
+}
+
+.develop[data-atmosphere="tempest"] .arrival::before {
+	--shoulder: max(clamp(1rem, 4vw, 3rem), 50% - 35rem);
+	--feather: min(var(--shoulder), 23rem);
+	inset: -3rem calc(50% - 50cqw - 0.75rem) -12rem;
+	mask-image: linear-gradient(
+		transparent,
+		black 4rem,
+		black calc(100% - 14rem),
+		rgba(0, 0, 0, 0.9) calc(100% - 11rem),
+		rgba(0, 0, 0, 0.5) calc(100% - 7rem),
+		rgba(0, 0, 0, 0.1) calc(100% - 3rem),
+		transparent
+	);
+}
+
+@media (max-width: 1023px) {
+	.develop[data-atmosphere="tempest"] .arrival::before {
+		bottom: 0;
+		mask-image: linear-gradient(transparent, black 4rem, black calc(100% - 2rem), transparent);
+	}
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-nav-wrap .panel,
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-course,
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-inspector.panel {
+	background: rgba(5, 8, 12, 0.78);
+	box-shadow: none;
+}
 body:has(.develop[data-atmosphere="none"]) {
 	background: #030405;
 }

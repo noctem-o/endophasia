@@ -138,21 +138,41 @@ vec4 filtered(sampler2D sky) {
     return .25 * (texture(sky,uv+d) + texture(sky,uv-d)
                 + texture(sky,uv+vec2(-d.x,d.y)) + texture(sky,uv+vec2(d.x,-d.y)));
 }
+vec3 linearise(vec3 c) {
+    return mix(pow((c+.055)/1.055,vec3(2.4)),c/12.92,lessThanEqual(c,vec3(.04045)));
+}
+vec3 display(vec3 c) {
+    return mix(1.055*pow(c,vec3(1./2.4))-.055,12.92*c,lessThanEqual(c,vec3(.0031308)));
+}
+vec3 expose(vec3 moon, vec3 pulse) {
+    const vec3 Y = vec3(.2126,.7152,.0722);
+    vec3 base = linearise(moon);
+    float gain = 1. - .2*smoothstep(.008,.092,dot(base,Y));
+    vec3 lit = base*gain;
+    if (flash.w > 0.) lit += linearise(moon+pulse)-base;
+    float y = dot(lit,Y);
+    float excess = max(0.,y-.165);
+    float shoulder = y - excess*excess/(.325+excess);
+    vec3 balanced = lit * (shoulder/max(y,1.e-7));
+    float peak = max(balanced.r,max(balanced.g,balanced.b));
+    float chroma = min(1.,(.535-shoulder)/max(peak-shoulder,.00001));
+    return display(mix(vec3(shoulder),balanced,chroma));
+}
 void main() {
     vec4 f = mix(filtered(a),filtered(b),blend);
     vec2 q = (uv - flash.xy) * vec2(min(aspect,2.),1.18);
     float dist = dot(q,q) / (flash.z * flash.z);
     float light = flash.w * (.5 * exp(-dist * .65) + .84 * exp(-dist * 4.));
     float glow = smoothstep(-.04,1.,f.r);
-    vec3 rgb = vec3(.004,.009,.018) + mix(vec3(.3,.53,.77),vec3(1.04,1.09,1.),glow) * f.r;
-    rgb += vec3(.115,.061,.029)*f.b;
-    rgb += (.095 + 1.56 * f.g) * vec3(.66,.69,1.) * light;
+    vec3 moon = vec3(.004,.009,.018) + mix(vec3(.3,.53,.77),vec3(1.04,1.09,1.),glow) * f.r;
+    moon += vec3(.115,.061,.029)*f.b;
+    vec3 pulse = (.095 + 1.56 * f.g) * vec3(.66,.69,1.) * light;
     if (flash.w > .36 && abs(q.x)<.19 && abs(q.y)<.2) {
         float arc = channel(q, floor(flash.x * 137.));
-        rgb += vec3(.84,.87,1.) * arc * smoothstep(.36,.78,flash.w) * (.25 + .57 * f.a + .43 * f.g);
+        pulse += vec3(.84,.87,1.) * arc * smoothstep(.36,.78,flash.w) * (.25 + .57 * f.a + .43 * f.g);
     }
-    rgb *= (.12 + .88 * smoothstep(-.06,.29,uv.y)) * (1. - .92 * dot(uv-.5,uv-.5));
-    rgb = min(rgb, vec3(.49)) + .277 * (1. - exp(-max(rgb-.49,vec3(0.))*3.61));
+    float horizon = (.12 + .88 * smoothstep(-.06,.29,uv.y)) * (1. - .92 * dot(uv-.5,uv-.5));
+    vec3 rgb = expose(moon*horizon,pulse*horizon);
     float grain = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
     colour = vec4(rgb + (grain-.5) / 185., 1.);
 }`;

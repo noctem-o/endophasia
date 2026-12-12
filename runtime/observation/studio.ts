@@ -25,6 +25,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 			terminal = createInterface({ input: process.stdin, terminal: false });
 			terminal.on("line", (line) => {
 				const allowed = /^observe allow ([a-f0-9]{16})$/.exec(line);
+				const closed = /^observe close-view ([a-f0-9]{16})$/.exec(line);
 				const revoked = /^observe revoke ([a-f0-9-]{36})$/.exec(line);
 				if (allowed !== null)
 					process.stderr.write(
@@ -33,7 +34,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 							: "observation: view authorization unavailable\n",
 					);
 				else if (revoked !== null) book?.revoke(revoked[1]!);
-				else if (line === "observe close-views") ingress.presentations.revokeAll();
+				else if (closed !== null) ingress.presentations.revokeCode(closed[1]!);
 			});
 		}
 		return {

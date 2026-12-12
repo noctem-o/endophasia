@@ -22,7 +22,15 @@ import {
 const LOCAL_FILESYSTEMS = new Set([0x58465342, 0xef53, 0x9123683e, 0x01021994]);
 const unavailable = { state: "unavailable" } as const;
 
-function verify({ root, rootObject, projectId, expectedMount, attachment }: VerifyRequest): Verification {
+function verify({
+	root,
+	rootObject,
+	projectId,
+	expectedMount,
+	expectedProject,
+	expectedBinding,
+	attachment,
+}: VerifyRequest): Verification {
 	const checks: Check[] = [];
 	const capture = (path: string, kind: Check["kind"] = "stamp") => {
 		if (Buffer.byteLength(path) > MAX_OBSERVATION_PATH_BYTES) throw new Error("path budget");
@@ -100,7 +108,9 @@ function verify({ root, rootObject, projectId, expectedMount, attachment }: Veri
 				return refuseMount();
 			const pins = [primary, common];
 			const projectBinding = JSON.stringify([projectId, ...pins.map(({ path, value }) => [path, value])]);
+			if (expectedProject !== undefined && projectBinding !== expectedProject) return refuseMount();
 			let sibling: string | null = null;
+			let siblingVerified = true;
 			if (attachment !== undefined) {
 				if (attachment.launchPath === project.path) {
 					if (pin(project.path, attachment.launchObject) === null) return refuse();
@@ -122,14 +132,24 @@ function verify({ root, rootObject, projectId, expectedMount, attachment }: Veri
 						capture(join(gitDir.path, "commondir")),
 					];
 					if (pointers.some((pointer) => pointer.value === null)) return refuse();
-					if (!revalidateRegisteredSiblingPointerSyncV0(worktree, commonPath).ok) return unavailable;
+					siblingVerified = revalidateRegisteredSiblingPointerSyncV0(worktree, commonPath).ok;
 					pins.push(checkout, gitDir);
 					sibling = JSON.stringify([worktree.worktreeId, ...pointers.map(({ path, value }) => [path, value])]);
 				}
 			}
 			const binding = JSON.stringify([projectId, ...pins.map(({ path, value }) => [path, value]), sibling]);
+			if (expectedBinding !== undefined && binding !== expectedBinding) return refuse();
+			if (!siblingVerified) return unavailable;
 			if (!checkpoint(checks)) return unavailable;
-			return { state: "verified", mount, project: projectBinding, binding, pins, checks };
+			return {
+				state: "verified",
+				mount,
+				storeUuid: identity.identity.storeUuid,
+				project: projectBinding,
+				binding,
+				pins,
+				checks,
+			};
 		} finally {
 			closeSync(rootFd);
 		}

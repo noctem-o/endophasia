@@ -39,15 +39,21 @@ bind("confirm", async () => {
 });
 bind("read", async () => {
   if (!credential || !rows.length) throw new Error();
+  const current = credential;
   const value = await post("/read/lifecycle", {row:rows[0]});
-  status.textContent = "Synthetic sample: " + value.lifecycle;
+  if (current === credential) status.textContent = "Synthetic sample: " + value.lifecycle;
 });
+const clear = () => {
+  credential = secret = code = undefined;
+  rows = [];
+  status.textContent = "";
+};
 bind("close", async () => {
-  try { if (credential) await post("/view/close"); } finally {
-    credential = secret = code = undefined;
-    rows = [];
-  }
-});`;
+  const closing = credential ? post("/view/close") : Promise.resolve();
+  clear();
+  await closing;
+});
+addEventListener("pagehide", clear);`;
 
 function header(req: IncomingMessage, name: string): string | undefined {
 	const values = req.headersDistinct[name];

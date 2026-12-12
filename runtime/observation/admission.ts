@@ -157,13 +157,9 @@ export class ObservationAdmissionsV0 {
 	}
 
 	async #association(entry: Admission): Promise<(() => boolean) | null> {
-		const result = await this.#mount.verify(entry.fixture.evidence);
-		if (
-			result.state === "changed" ||
-			(result.state === "verified" && result.binding !== entry.binding && result.final())
-		)
-			this.revoke(entry.offer.id);
-		return result.state === "verified" && result.binding === entry.binding ? result.final : null;
+		const result = await this.#mount.verify(entry.fixture.evidence, entry.binding);
+		if (result.state === "changed") this.revoke(entry.offer.id);
+		return result.state === "verified" ? result.final : null;
 	}
 
 	async beginInstall(offer: ObservationOffer): Promise<FixtureInstall | null> {

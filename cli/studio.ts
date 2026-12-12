@@ -1,7 +1,7 @@
 /**
  * `endo studio`: Endophasia Studio, a read-only browser interface over a recorded store. A thin command: it validates its arguments,
  * finds the page packaged beside it, and hands both to the shared host (cockpit-http/host.ts), which starts the unchanged cockpit
- * server on the loopback interface. It adds no route, header or policy and reads no store itself.
+ * server on the loopback interface. The explicit --project/--join composition can also own a separate observation listener.
  *
  *   endo studio [<root>] [--root dir] [--port n] [--key-file path]     serve until interrupted
  *   endo studio --help | -h

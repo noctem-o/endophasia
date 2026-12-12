@@ -27,6 +27,7 @@ type Challenge = {
 };
 
 type View = {
+	readonly code: string;
 	readonly anchor: ObservationTime;
 	readonly deadline: number;
 	readonly rows: Map<string, string>;
@@ -123,7 +124,12 @@ export class ObservationPresentationsV0 {
 			return null;
 		const rows = new Map(approval.ids.map((id) => [token(), id] as const));
 		const credential = token();
-		this.#views.set(hash(credential).toString("hex"), { anchor: pending.anchor, deadline: approval.deadline, rows });
+		this.#views.set(hash(credential).toString("hex"), {
+			code,
+			anchor: pending.anchor,
+			deadline: approval.deadline,
+			rows,
+		});
 		return { credential, rows: [...rows.keys()] };
 	}
 
@@ -140,6 +146,11 @@ export class ObservationPresentationsV0 {
 
 	revoke(credential: string): boolean {
 		return secretPattern.test(credential) && this.#views.delete(hash(credential).toString("hex"));
+	}
+
+	revokeCode(code: string): void {
+		this.#pending.delete(code);
+		for (const [key, view] of this.#views) if (view.code === code) this.#views.delete(key);
 	}
 
 	revokeAll(): void {

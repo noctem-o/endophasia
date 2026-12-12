@@ -95,6 +95,7 @@ export async function pinProofDirectories(pins: readonly Check[]): Promise<() =>
 
 export class ObservationMountV0 {
 	readonly incarnation = randomUUID();
+	readonly storeUuid: string;
 	readonly projectId: string;
 	readonly #request: VerifyRequest;
 	readonly #lane: VerificationLane;
@@ -113,6 +114,7 @@ export class ObservationMountV0 {
 		releaseProject: () => void,
 	) {
 		this.projectId = request.projectId;
+		this.storeUuid = standing.storeUuid;
 		this.#request = request;
 		this.#lane = lane;
 		this.#root = root;
@@ -122,6 +124,21 @@ export class ObservationMountV0 {
 	}
 
 	static async open(input: string, projectId: string): Promise<ObservationMountV0 | null> {
+		const until = performance.now() + startBudgetMs;
+		let deadline: NodeJS.Timeout | undefined;
+		try {
+			return await Promise.race([
+				ObservationMountV0.#establish(input, projectId, until),
+				new Promise<null>((resolve) => {
+					deadline = setTimeout(() => resolve(null), Math.max(0, until - performance.now()));
+				}),
+			]);
+		} finally {
+			clearTimeout(deadline);
+		}
+	}
+
+	static async #establish(input: string, projectId: string, until: number): Promise<ObservationMountV0 | null> {
 		const root = resolve(input);
 		if (
 			process.platform !== "linux" ||
@@ -132,10 +149,10 @@ export class ObservationMountV0 {
 		let handle: FileHandle | undefined;
 		let lane: VerificationLane | undefined;
 		let releaseProject: (() => void) | undefined;
-		const until = performance.now() + startBudgetMs;
 		try {
 			handle = await pinDirectory(root);
 			const request = { root, rootObject: fileIdentity(await handle.stat({ bigint: true })), projectId };
+			if (performance.now() >= until) return null;
 			lane = new VerificationLane();
 			const standing = await lane.run(request, until);
 			if (standing.state !== "verified") return null;
@@ -164,17 +181,29 @@ export class ObservationMountV0 {
 		else this.#onRetire.add(notify);
 	}
 
-	async verify(attachment: FixtureCheckoutEvidence): Promise<AssociationStanding> {
+	async verify(attachment: FixtureCheckoutEvidence, expectedBinding?: string): Promise<AssociationStanding> {
 		if (this.#retired) return { state: "changed" };
 		const until = performance.now() + verifyBudgetMs;
-		const result = await this.#lane.run({ ...this.#request, expectedMount: this.#mount, attachment }, until);
+		const result = await this.#lane.run(
+			{
+				...this.#request,
+				expectedMount: this.#mount,
+				expectedProject: this.#project,
+				attachment,
+				...(expectedBinding === undefined ? {} : { expectedBinding }),
+			},
+			until,
+		);
 		const final = () =>
 			!this.#retired &&
 			performance.now() < until &&
 			result.state !== "unavailable" &&
 			checkpoint(result.checks) &&
 			performance.now() < until;
-		if (result.state === "mount-changed" || (result.state === "verified" && result.project !== this.#project)) {
+		if (
+			result.state === "mount-changed" ||
+			(result.state === "verified" && (result.project !== this.#project || result.storeUuid !== this.storeUuid))
+		) {
 			if (!final()) return unavailable;
 			this.close();
 			return { state: "changed" };

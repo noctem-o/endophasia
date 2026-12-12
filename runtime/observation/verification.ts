@@ -50,6 +50,8 @@ export type VerifyRequest = {
 	readonly rootObject: string;
 	readonly projectId: string;
 	readonly expectedMount?: string;
+	readonly expectedProject?: string;
+	readonly expectedBinding?: string;
 	readonly attachment?: FixtureCheckoutEvidence;
 };
 
@@ -59,6 +61,7 @@ export type Verification =
 	| {
 			readonly state: "verified";
 			readonly mount: string;
+			readonly storeUuid: string;
 			readonly project: string;
 			readonly binding: string;
 			readonly pins: readonly Check[];

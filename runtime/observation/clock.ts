@@ -96,7 +96,8 @@ export function openObservationClock(): { clock: ObservationClock; close: () => 
 		}
 	};
 	try {
-		if (!fstatSync(fd).isFile()) throw new Error("invalid uptime source");
+		if (!fstatSync(fd).isFile() || statfsSync(`/proc/self/fd/${fd}`).type !== 0x9fa0)
+			throw new Error("invalid uptime source");
 		const bytes = Buffer.alloc(129);
 		const clock = new ObservationClock({
 			bootLowerMs: () => {

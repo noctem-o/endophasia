@@ -141,7 +141,7 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				if (buffer.at !== at || lastCover !== cover) buffer.columns = 0;
 				buffer.at = at;
 				if (offset === 2 && still) continue;
-				const end = offset === 2 ? Math.ceil(w * Math.min(1, frame - index + CLOUD_HZ / 30)) : w;
+				const end = offset === 2 ? Math.ceil(w * (frame - index)) : w;
 				if (end <= buffer.columns) continue;
 				gl.bindFramebuffer(gl.FRAMEBUFFER, buffer.target);
 				gl.scissor(buffer.columns, 0, end - buffer.columns, h);

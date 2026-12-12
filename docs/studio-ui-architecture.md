@@ -188,12 +188,13 @@ Chromium):
 **What the source may contain** (`tests/endo-studio-ui-source.test.ts`, carried over from the earlier page's rules and extended): no HTML
 sink (`dangerouslySetInnerHTML`, `innerHTML`, ...), no dynamic code, no request channel but `fetch`, no storage, no navigation, no
 logging, no absolute address, no telemetry or hosted service; `fetch` in exactly one module, to the one relative endpoint, with no
-credentials, no referrer and no redirect; one `setTimeout` (the pause) and no interval or idle callback; animation frames in the
-Field's **two** renderers only: the contours (`develop/FieldCanvas.tsx`), which imports React and the signal's type and nothing else,
-and the night weather (`develop/WeatherCanvas.tsx`), which is given no signal at all; both are never imported statically, and fetch and
-time nothing ([develop-field.md](develop-field.md), [develop-atmospheres.md](develop-atmospheres.md)); only the
-hook starts a read; the protocol is imported as types only; `model/` has no DOM, clock or randomness; three dynamic imports (the
-placeholder workspaces and the Field's two renderers); one file
+credentials, no referrer and no redirect; one `setTimeout` (the pause) and no interval or idle callback; animation frames only for
+text reveal and Field's three lazy renderers: the contours (`develop/FieldCanvas.tsx`), which imports React and the signal's type
+and nothing else, and two independent weather renderers (`develop/WeatherCanvas.tsx`, `develop/TempestCanvas.tsx`), which receive
+no signal at all. The latter can report its own failure; its shaders sample only generated textures. No renderer fetches anything
+([develop-field.md](develop-field.md), [develop-atmospheres.md](develop-atmospheres.md)); only the
+hook starts a read; the protocol is imported as types only; `model/` has no DOM, clock or randomness; four dynamic imports (the
+placeholder workspaces and the Field's three renderers); one file
 (the overview) sets a style prop, in two places (the tooltip and the log-extent bracket), through the CSS object model; the style sheet's only `url()` are the three bundled fonts and ivory is
 never a provenance or status colour.
 
@@ -334,7 +335,7 @@ fidelity and an evidentiary claim conflicted, the claim won and the presentation
 
 The Capabilities and Evolve workspaces; the full declared-versus-observed capability matrix; any new data projection or HTTP
 route; any steering or mutation endpoint; trajectory verdicts in the browser; authentication, hosted backends, analytics or
-telemetry; WebGL or WebGPU (the optional Field appearance of DEVELOP draws with Canvas 2D and runs with the GPU off); automatic
+telemetry; WebGPU or mandatory hardware acceleration (only [Tempest](develop-tempest.md) opts into WebGL2); automatic
 monitoring or polling; any release, tag or version change (`0.1.0-alpha.2` is published and
 untouched); a second HTTP security implementation; a development-server proxy.
 
@@ -415,7 +416,7 @@ named older artifact to that layout and holds a build from the checkout to the n
   states are a new square family (`LifecycleGlyph`) kept apart from provenance and source marks, neutral in hue: a recorded `running`
   is never drawn as health or liveness. The navigator stays reachable at every width (one stage at a time under 1024 px, with a dialog for
   an event), and nothing is animated in the default appearance (Instrument). The optional Field appearance animates one background layer
-  from a typed signal, and only there: [develop-field.md](develop-field.md).
+  with either contours from a typed signal or independent scenery: [develop-field.md](develop-field.md).
 
 Hand-offs are explicit actions of the shell: *Open in Observe* sets Observe's session filter and starts **one** explicit read from just
 before the session's first event; *Open in Compare as Recording A* preselects the recording only if Compare's own inventory lists it as

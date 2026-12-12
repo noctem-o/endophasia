@@ -323,6 +323,19 @@ async function captureMatrix(
 			mkdirSync(output, { recursive: true });
 			const fieldPng = await page.screenshot();
 			writeFileSync(join(output, `${scene}-field-storm-1440x900.png`), fieldPng);
+			if (process.env.ENDO_TEMPEST_GPU === "1") {
+				await page.eval(`(() => {
+					document.documentElement.dataset.weather = "seed:13,clock:manual";
+					const e = document.querySelector('[data-testid=atmosphere]');
+					e.value="tempest";
+					e.dispatchEvent(new Event("change",{bubbles:true}));
+				})()`);
+				await page.waitFor(`document.querySelector(".tempest-sky")?.dataset.state === "manual"`);
+				await page.eval(
+					`document.querySelector(".tempest-sky").dispatchEvent(new CustomEvent("weather-step",{detail:5.114}))`,
+				);
+				writeFileSync(join(output, `${scene}-field-tempest-1440x900.png`), await page.screenshot());
+			}
 			await page.click("[data-testid=appearance-instrument]");
 			await page.waitFor(`document.querySelector('#develop-workspace')?.dataset.appearance === 'instrument'`);
 		}

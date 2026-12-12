@@ -6,7 +6,14 @@
 import { Component, lazy, type ReactElement, type ReactNode, Suspense, useEffect, useState } from "react";
 import type { FieldSignal } from "../model/field.ts";
 import type { Ledger, LedgerBasis, LedgerLine } from "../model/ledger.ts";
-import { ATMOSPHERE_LABEL, ATMOSPHERES, type Atmosphere, isAtmosphere, legendWords } from "../model/weather.ts";
+import {
+	ATMOSPHERE_LABEL,
+	ATMOSPHERES,
+	type Atmosphere,
+	isAtmosphere,
+	legendWords,
+	SHARED_ATMOSPHERES,
+} from "../model/weather.ts";
 import { ProvGlyph } from "../ui/marks.tsx";
 
 // The renderer is its own file in the bundle, requested only when the Field appearance is first shown. If that file cannot be loaded, the
@@ -21,6 +28,15 @@ const FieldCanvas = lazy(
 type Weather = { default: (props: { atmosphere: "rain" | "storm"; paused: boolean }) => ReactElement | null };
 const WeatherCanvas = lazy(
 	(): Promise<Weather> => import("./WeatherCanvas.tsx").catch((): Weather => ({ default: Absent })),
+);
+type Failure = (failed: true) => void;
+function Unavailable({ onUnavailable }: { onUnavailable: Failure }): null {
+	useEffect(() => onUnavailable(true), [onUnavailable]);
+	return null;
+}
+type Tempest = { default: (props: { paused: boolean; onUnavailable: Failure }) => ReactElement | null };
+const TempestCanvas = lazy(
+	(): Promise<Tempest> => import("./TempestCanvas.tsx").catch((): Tempest => ({ default: Unavailable })),
 );
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -42,13 +58,13 @@ export function useReducedMotion(): boolean {
  * The renderer is decoration: if its file cannot be loaded or it fails, it is left out and the layer's own background stays. Its failure
  * never reaches the workspace's boundary, which would take the conversation, the composer and STOP with it.
  */
-class Optional extends Component<{ children: ReactNode }, { failed: boolean }> {
+class Optional extends Component<{ children: ReactNode; onFailure?: Failure | undefined }, { failed: boolean }> {
 	override state = { failed: false };
 	static getDerivedStateFromError(): { failed: boolean } {
 		return { failed: true };
 	}
 	override componentDidCatch(): void {
-		// Nothing is logged: the page sends nothing anywhere.
+		this.props.onFailure?.(true);
 	}
 	override render(): ReactNode {
 		return this.state.failed ? null : this.props.children;
@@ -63,9 +79,11 @@ export function FieldLayer({
 	signal,
 	atmosphere,
 	paused,
+	onTempestFailure,
 }: {
 	signal: FieldSignal;
 	atmosphere: Atmosphere;
+	onTempestFailure?: Failure;
 	/** The operator paused motion. (The contours are told through their signal; the weather is told here.) */
 	paused: boolean;
 }): ReactElement {
@@ -81,10 +99,15 @@ export function FieldLayer({
 		>
 			{atmosphere === "none" ? null : (
 				// Rain and Storm are one renderer, kept while switching between them: the same sky, with or without lightning.
-				<Optional key={weather ? "weather" : "contours"}>
+				<Optional
+					key={weather ? "weather" : atmosphere}
+					onFailure={atmosphere === "tempest" ? onTempestFailure : undefined}
+				>
 					<Suspense fallback={null}>
 						{weather ? (
 							<WeatherCanvas atmosphere={atmosphere} paused={paused} />
+						) : atmosphere === "tempest" && onTempestFailure ? (
+							<TempestCanvas paused={paused} onUnavailable={onTempestFailure} />
 						) : (
 							<FieldCanvas signal={signal} />
 						)}
@@ -103,6 +126,7 @@ export function FieldLegend({
 	reduced,
 	onPause,
 	onAtmosphere,
+	tempestFailed,
 }: {
 	signal: FieldSignal;
 	atmosphere: Atmosphere;
@@ -110,8 +134,11 @@ export function FieldLegend({
 	reduced: boolean;
 	onPause(paused: boolean): void;
 	onAtmosphere(atmosphere: Atmosphere): void;
+	tempestFailed?: boolean;
 }): ReactElement {
 	const none = atmosphere === "none";
+	const fallback = atmosphere === "tempest" && tempestFailed;
+	const choices = tempestFailed === undefined ? SHARED_ATMOSPHERES : ATMOSPHERES;
 	return (
 		<footer
 			className="field-legend"
@@ -127,8 +154,8 @@ export function FieldLegend({
 				data-atmosphere={atmosphere}
 			/>
 			<span className="field-words" data-testid="field-words">
-				<span className="field-label">Field</span>{" "}
-				{legendWords(atmosphere, signal, reduced ? "reduced" : paused ? "paused" : "no")}
+				<span className="field-label">Field</span> {fallback ? "Tempest unavailable. Showing " : ""}
+				{legendWords(fallback ? "storm" : atmosphere, signal, reduced ? "reduced" : paused ? "paused" : "no")}
 			</span>
 			<label
 				className="field-atmosphere"
@@ -140,10 +167,14 @@ export function FieldLegend({
 					data-testid="atmosphere"
 					value={atmosphere}
 					onChange={(event) => {
-						if (isAtmosphere(event.target.value)) onAtmosphere(event.target.value);
+						if (
+							isAtmosphere(event.target.value) &&
+							(tempestFailed !== undefined || event.target.value !== "tempest")
+						)
+							onAtmosphere(event.target.value);
 					}}
 				>
-					{ATMOSPHERES.map((a) => (
+					{choices.map((a) => (
 						<option key={a} value={a}>
 							{ATMOSPHERE_LABEL[a]}
 						</option>

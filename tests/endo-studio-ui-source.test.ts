@@ -95,6 +95,11 @@ describe("the frontend's source", () => {
 				"develop/Field.tsx",
 				"develop/FieldCanvas.tsx",
 				"develop/WeatherCanvas.tsx",
+				"develop/TempestCanvas.tsx",
+				"develop/tempest/climate.ts",
+				"develop/tempest/renderer.ts",
+				"develop/tempest/sky.ts",
+				"develop/tempest/rain.ts",
 				"model/weather.ts",
 				"develop/Reasoning.tsx",
 				"model/reasoning.ts",
@@ -264,9 +269,9 @@ describe("the frontend's source", () => {
 			}
 			expect(text, name).not.toMatch(/from "node:|require\(/);
 		}
-		// Three dynamic imports, each a module of this directory: the placeholder workspaces, the Field appearance's renderer, which is
+		// Four dynamic imports, each a module of this directory: the placeholder workspaces, the Field appearance's renderer, which is
 		// requested only when DEVELOP is drawn as Field (docs/develop-field.md), so Instrument never loads it, and the night weather, which
-		// is requested only when Rain or Storm is chosen there (docs/develop-atmospheres.md).
+		// is requested only for Rain and Storm, and Tempest's separate renderer (docs/develop-atmospheres.md).
 		const dynamic = Object.entries(sources).flatMap(([name, text]) =>
 			[...text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map((m) => `${name}: ${m[1]}`),
 		);
@@ -274,6 +279,7 @@ describe("the frontend's source", () => {
 			"App.tsx: ./observe/Unavailable.tsx",
 			"develop/Field.tsx: ./FieldCanvas.tsx",
 			"develop/Field.tsx: ./WeatherCanvas.tsx",
+			"develop/Field.tsx: ./TempestCanvas.tsx",
 		]);
 		for (const text of Object.values(sources)) expect(text).not.toMatch(/\bimport\(\s*[^"'\s]/);
 	});
@@ -310,13 +316,18 @@ describe("the frontend's source", () => {
 		];
 		for (const [name, text] of Object.entries(sources))
 			for (const [what, pattern] of forbidden) expect(text, `${name}: ${what}`).not.toMatch(pattern);
-		// Animation frames are drawn in three modules only: the Field's two renderers, the contours and the weather (see the tests below
+		// Animation frames are drawn in four modules only: the Field's three renderers (see the tests below
 		// for what each may touch), and the reveal of text still being written (ui/use-reveal.ts), which only changes how fast already-read
 		// text appears and honours reduced motion.
 		const animated = Object.entries(sources)
 			.filter(([, text]) => /\b(requestAnimationFrame|cancelAnimationFrame)\b/.test(text))
 			.map(([name]) => name);
-		expect(animated).toEqual(["develop/FieldCanvas.tsx", "develop/WeatherCanvas.tsx", "ui/use-reveal.ts"]);
+		expect(animated).toEqual([
+			"develop/FieldCanvas.tsx",
+			"develop/TempestCanvas.tsx",
+			"develop/WeatherCanvas.tsx",
+			"ui/use-reveal.ts",
+		]);
 		// A style prop is set through the CSS object model, which the page policy allows. It is used in two places and no others.
 		const styled = Object.entries(sources)
 			.filter(([, text]) => /\bstyle=\{/.test(text))
@@ -811,6 +822,43 @@ describe("the frontend's source", () => {
 		expect(weather).not.toMatch(/textContent|innerText|\.value\b|nodeValue/);
 		// The rules of the weather are pure and import nothing: the seed and the clock are the caller's.
 		expect(specifiers(sources["model/weather.ts"]!)).toEqual([]);
+	});
+
+	it("keeps Tempest optional and sealed off from the instrument and its contents", () => {
+		const entry = sources["develop/TempestCanvas.tsx"]!;
+		const render = sources["develop/tempest/renderer.ts"]!;
+		expect(specifiers(entry).map(({ specifier }) => specifier)).toEqual(["react", "./tempest/renderer.ts"]);
+		expect(specifiers(render).map(({ specifier }) => specifier)).toEqual([
+			"../../model/weather.ts",
+			"./climate.ts",
+			"./rain.ts",
+			"./sky.ts",
+		]);
+		expect(specifiers(sources["develop/tempest/climate.ts"]!)).toEqual([
+			{ typeOnly: false, specifier: "../../model/weather.ts" },
+		]);
+		expect(render).toContain("const lightningTime = stormTime(time)");
+		expect(render).toContain("strokeLevel(s, lightningTime)");
+		expect(specifiers(sources["develop/tempest/rain.ts"]!)).toEqual([]);
+		expect(specifiers(sources["develop/tempest/sky.ts"]!)).toEqual([]);
+		for (const [name, text] of Object.entries(sources)) {
+			for (const { specifier } of specifiers(text)) {
+				expect(specifier, name).not.toMatch(/TempestCanvas/);
+				if (text !== entry) expect(specifier, name).not.toMatch(/tempest\//);
+			}
+			if (text !== entry && text !== render) expect(text, name).not.toMatch(/getContext\(\s*["']webgl|webgpu/i);
+			if (text !== entry && !name.startsWith("develop/tempest/")) continue;
+			expect(text, name).not.toMatch(
+				/FieldSignal|signal\b|workbench|transcript|reasoning|session|authority|coordinator|querySelector|\.closest\(|textContent|innerText|\.value\b|\bfetch\(|setTimeout|readPixels|drawImage|captureStream/i,
+			);
+		}
+		expect(sources["develop/Field.tsx"]!.match(/<TempestCanvas [^>]*\/>/g)).toEqual([
+			"<TempestCanvas paused={paused} onUnavailable={onTempestFailure} />",
+		]);
+		expect(entry).toContain('document.addEventListener("visibilitychange", update)');
+		expect(entry).toContain('canvas.addEventListener("webglcontextlost", fail)');
+		expect(entry).toContain("cancelAnimationFrame(frame)");
+		expect(entry).toContain("scene?.dispose()");
 	});
 
 	it("makes text a React child only: no component builds an element from a record's string", () => {

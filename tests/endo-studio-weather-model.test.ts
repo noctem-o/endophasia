@@ -3,6 +3,7 @@
 // stepped by hand, so every claim docs/develop-atmospheres.md makes about it (irregular, clustered, never periodic, never a strobe,
 // bounded) is checked over hours of simulated storm.
 import { describe, expect, it } from "vitest";
+import { airflow, stormTime } from "../studio-ui/src/develop/tempest/climate.ts";
 import {
 	ATMOSPHERES,
 	advanceStorm,
@@ -49,11 +50,47 @@ const eventsOf = (strokes: Stroke[]): Stroke[][] => {
 const SEEDS = [1, 7, 42, 20261114, 0xdeadbeef];
 const HOURS = 2 * 3600;
 
+describe("Tempest's slow weather", () => {
+	it("stretches quiet intervals without ever accelerating the bounded storm clock", () => {
+		expect(stormTime(5.114)).toBe(5.114);
+		let slowest = 1;
+		let fastest = 0;
+		for (let frame = 1; frame <= (4 * HOURS) / FRAME; frame++) {
+			const rate = (stormTime(frame * FRAME) - stormTime((frame - 1) * FRAME)) / FRAME;
+			slowest = Math.min(slowest, rate);
+			fastest = Math.max(fastest, rate);
+		}
+		expect(slowest).toBeGreaterThanOrEqual(0.6 - 1e-8);
+		expect(slowest).toBeLessThan(0.62);
+		expect(fastest).toBeLessThanOrEqual(1 + 1e-8);
+	});
+
+	it("keeps the cloud drift downwind while rain can gust independently", () => {
+		for (const seed of SEEDS) {
+			const wind = createWind(mulberry32(seed));
+			let previous = airflow(wind, 0);
+			let least = 1;
+			let most = 0;
+			for (let t = 1; t <= HOURS; t++) {
+				const next = airflow(wind, t);
+				const travel = (previous.shift - next.shift) * Math.sign(wind.bias);
+				least = Math.min(least, travel);
+				most = Math.max(most, travel);
+				previous = next;
+			}
+			expect(least).toBeGreaterThan(0.007);
+			expect(most).toBeLessThan(0.013);
+			expect(most - least).toBeGreaterThan(0.003);
+		}
+	});
+});
+
 describe("the atmospheres", () => {
 	it("are none, the contours, rain and a storm; the contours are what Field opens with", () => {
-		expect([...ATMOSPHERES]).toEqual(["none", "contours", "rain", "storm"]);
+		expect([...ATMOSPHERES]).toEqual(["none", "contours", "rain", "storm", "tempest"]);
 		expect(DEFAULT_ATMOSPHERE).toBe("contours");
 		expect(isAtmosphere("storm")).toBe(true);
+		expect(isAtmosphere("tempest")).toBe(true);
 		expect(isAtmosphere("snow")).toBe(false);
 		expect(isAtmosphere("")).toBe(false);
 	});
@@ -67,7 +104,7 @@ describe("the atmospheres", () => {
 		expect(legendWords("none", signal, "no")).toBe(
 			"No atmosphere: nothing is drawn behind the work. Pi reports a run open, re-read every few seconds.",
 		);
-		for (const atmosphere of ["rain", "storm"] as const) {
+		for (const atmosphere of ["rain", "storm", "tempest"] as const) {
 			const words = legendWords(atmosphere, signal, "no");
 			expect(words).toContain("weather is scenery and shows nothing about the session");
 			expect(words).toContain(signal.state);

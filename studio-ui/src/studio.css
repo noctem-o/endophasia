@@ -3519,6 +3519,7 @@ body:has(.develop[data-appearance="field"]) .topbar {
 /* Atmospheres (docs/develop-atmospheres.md). The weather is two canvases filling the layer, the sky under the rain; the sky is computed
    small and stretched, which is the softness clouds want. They are the layer, so the dot grid is not drawn under them. With no
    atmosphere the layer is empty and the ground is plain: nothing behind the work, and no light moving along the horizon. */
+.tempest-sky,
 .weather-sky,
 .weather-rain {
 	position: absolute;
@@ -3529,6 +3530,7 @@ body:has(.develop[data-appearance="field"]) .topbar {
 }
 
 .field-layer[data-atmosphere="none"],
+.field-layer[data-atmosphere="tempest"],
 .field-layer[data-atmosphere="rain"],
 .field-layer[data-atmosphere="storm"] {
 	background-image: none;
@@ -3538,6 +3540,85 @@ body:has(.develop[data-appearance="field"]) .topbar {
 	content: none;
 }
 
+.develop[data-appearance="field"][data-atmosphere="tempest"] {
+	--f-ink-3: #aaa8a3;
+	--f-veil: rgba(3, 4, 5, 0.84);
+}
+
+.develop[data-atmosphere="tempest"] .field-layer::after {
+	background: radial-gradient(60% 58% at 50% 52%, rgba(3, 5, 9, 0.4), rgba(3, 5, 9, 0.15) 60%, transparent);
+}
+
+body:has(.develop[data-appearance="field"][data-atmosphere="tempest"]) .topbar {
+	background: rgba(3, 4, 5, 0.95);
+}
+
+.develop[data-atmosphere="tempest"] .field-legend,
+.develop[data-atmosphere="tempest"] .develop-crumb,
+.develop[data-atmosphere="tempest"] .develop-live > .live-head,
+.develop[data-atmosphere="tempest"] .develop-live > .session-head {
+	background: rgba(3, 4, 5, 0.84);
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"][data-surface="conversation"] .develop-live,
+.develop[data-atmosphere="tempest"] .arrival::before {
+	--shoulder: max(0px, 50% - var(--f-measure) / 2 - 0.5rem);
+	--feather: clamp(11.5rem, var(--shoulder) * 0.86, 34rem);
+	box-shadow: none;
+	border-color: transparent;
+	background: linear-gradient(
+		90deg,
+		transparent calc(var(--shoulder) - var(--feather)),
+		rgba(4, 6, 9, 0.04) calc(var(--shoulder) - var(--feather) * 0.84),
+		rgba(4, 6, 9, 0.17) calc(var(--shoulder) - var(--feather) * 0.68),
+		rgba(4, 6, 9, 0.38) calc(var(--shoulder) - var(--feather) * 0.5),
+		rgba(4, 6, 9, 0.59) calc(var(--shoulder) - var(--feather) * 0.32),
+		rgba(4, 6, 9, 0.72) calc(var(--shoulder) - var(--feather) * 0.16),
+		rgba(4, 6, 9, 0.76) var(--shoulder),
+		rgba(4, 6, 9, 0.76) calc(100% - var(--shoulder)),
+		rgba(4, 6, 9, 0.72) calc(100% - var(--shoulder) + var(--feather) * 0.16),
+		rgba(4, 6, 9, 0.59) calc(100% - var(--shoulder) + var(--feather) * 0.32),
+		rgba(4, 6, 9, 0.38) calc(100% - var(--shoulder) + var(--feather) * 0.5),
+		rgba(4, 6, 9, 0.17) calc(100% - var(--shoulder) + var(--feather) * 0.68),
+		rgba(4, 6, 9, 0.04) calc(100% - var(--shoulder) + var(--feather) * 0.84),
+		transparent calc(100% - var(--shoulder) + var(--feather))
+	);
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-arrival.panel,
+.develop[data-atmosphere="tempest"] .arrival-frame {
+	box-shadow: none;
+	overflow-clip-margin: 12rem;
+}
+
+.develop[data-atmosphere="tempest"] .arrival::before {
+	--shoulder: max(clamp(1rem, 4vw, 3rem), 50% - 35rem);
+	--feather: min(var(--shoulder), 23rem);
+	inset: -3rem calc(50% - 50cqw - 0.75rem) -12rem;
+	mask-image: linear-gradient(
+		transparent,
+		black 4rem,
+		black calc(100% - 14rem),
+		rgba(0, 0, 0, 0.9) calc(100% - 11rem),
+		rgba(0, 0, 0, 0.5) calc(100% - 7rem),
+		rgba(0, 0, 0, 0.1) calc(100% - 3rem),
+		transparent
+	);
+}
+
+@media (max-width: 1023px) {
+	.develop[data-atmosphere="tempest"] .arrival::before {
+		bottom: 0;
+		mask-image: linear-gradient(transparent, black 4rem, black calc(100% - 2rem), transparent);
+	}
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-nav-wrap .panel,
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-course,
+.develop[data-appearance="field"][data-atmosphere="tempest"] .develop-inspector.panel {
+	background: rgba(5, 8, 12, 0.78);
+	box-shadow: none;
+}
 body:has(.develop[data-atmosphere="none"]) {
 	background: #030405;
 }
@@ -4557,6 +4638,7 @@ body:has(.develop[data-atmosphere="storm"]) .topbar {
 
 /* The key beside the legend's words: slanted strokes for weather, an empty frame for nothing. */
 .field-key[data-atmosphere="rain"],
+.field-key[data-atmosphere="tempest"],
 .field-key[data-atmosphere="storm"] {
 	background: repeating-linear-gradient(108deg, var(--f-ink-3) 0 1px, transparent 1px 5px);
 	opacity: 0.75;

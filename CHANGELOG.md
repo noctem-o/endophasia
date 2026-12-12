@@ -21,6 +21,9 @@
   and ACP v1.
 
 ### Added
+- **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a
+  labelled fallback to Canvas 2D Storm. Contours remains the default; Rain and Storm keep their renderer. See
+  [the rendering study and review procedure](docs/develop-tempest.md).
 - **DEVELOP-ACP-LIVE-001 (#210): live ACP v1 operational adapter, CLI and Studio workbench**
   ([design](docs/designs/develop-acp-live-001.md), [acceptance](docs/designs/develop-acp-live-001-acceptance.md)).
   - Added `endo acp session` and `endo develop --harness acp --agent-command <cmd>`, implementing `endo.develop-adapter.v0`

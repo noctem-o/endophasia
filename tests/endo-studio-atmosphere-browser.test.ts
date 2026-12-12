@@ -63,6 +63,13 @@ const fill = (page: Page, selector: string, value: string) =>
 	);
 const requested = (page: Page, name: string) =>
 	page.seen.requests.filter((url) => new RegExp(`/assets/${name}-[^/]+\\.js$`).test(url));
+const requestTempest = (page: Page) =>
+	page.eval(`(() => {
+		const selector = document.querySelector('[data-testid=atmosphere]');
+		selector.focus();
+		selector.value = "tempest";
+		selector.dispatchEvent(new Event("change", { bubbles:true }));
+	})()`);
 /** Choose an atmosphere as the operator does: the select's value, then its change event. */
 const choose = async (page: Page, atmosphere: string) => {
 	await page.eval(
@@ -183,6 +190,160 @@ const field = async (page: Page) => {
 };
 
 suite("the Field's atmospheres", () => {
+	it.each(["missing WebGL2", "blocked module"])(
+		"falls back to Storm for Tempest with %s, without losing work",
+		async (mode) => {
+			const { page } = await live(1440, 900);
+			await field(page);
+			await fill(page, "[data-testid=composer]", "uninterrupted");
+			await page.eval(`(() => {
+			window.attempts = 0;
+			const context = HTMLCanvasElement.prototype.getContext;
+			HTMLCanvasElement.prototype.getContext = function (type,...rest) {
+				if (type === "webgl2") { window.attempts++; return null; }
+				return context.call(this,type,...rest);
+			};
+		})()`);
+			if (mode === "blocked module") await page.block(["*TempestCanvas-*"]);
+			for (const name of ["none", "contours", "rain", "storm", "none"]) await choose(page, name);
+			expect(requested(page, "TempestCanvas")).toHaveLength(0);
+			expect(await page.eval("window.attempts")).toBe(0);
+			await requestTempest(page);
+			await page.waitFor("document.querySelector('.weather-rain')?.dataset.atmosphere === 'storm'");
+			expect(await page.eval("window.attempts")).toBe(mode === "blocked module" ? 0 : 1);
+			expect(await page.text("[data-testid=field-words]")).toContain("Tempest unavailable. Showing Storm:");
+			expect(await page.eval("document.activeElement.value")).toBe("tempest");
+			expect(await page.eval("document.querySelector('[data-testid=composer]').value")).toBe("uninterrupted");
+			expect(await page.eval("document.querySelector('[data-testid=stop]').disabled")).toBe(false);
+			await choose(page, "rain");
+			expect(await page.text("[data-testid=field-words]")).not.toContain("unavailable");
+			if (mode === "missing WebGL2") expect(page.seen.problems).toEqual([]);
+		},
+	);
+
+	it.runIf(process.env.ENDO_TEMPEST_GPU === "1")(
+		"keeps the seeded Tempest stroke local, below the SDR ceiling and out of the still frame",
+		async () => {
+			const { page } = await readOnly(1280, 800);
+			await field(page);
+			await control(page, "seed:13,clock:manual");
+			await requestTempest(page);
+			await page.waitFor("document.querySelector('.tempest-sky')?.dataset.state === 'manual'");
+			const result = await page.eval<{ peak: number; area: number; level: number; rise: number }>(`(() => {
+				const c = document.querySelector('.tempest-sky');
+				const gl = c.getContext('webgl2');
+				const pixels = c.width * c.height;
+				const sample = detail => {
+					c.dispatchEvent(new CustomEvent('weather-step', {detail}));
+					const rgb = new Uint8Array(pixels * 4);
+					gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, rgb);
+					return rgb;
+				};
+				const before = sample(5.05);
+				const during = sample(.064);
+				const linear = Array.from({length:256}, (_,i) => i/255 <= .04045 ? i/3294.6 : ((i/255+.055)/1.055)**2.4);
+				let peak=0, area=0, rise=0;
+				for(let i=0;i<during.length;i+=4) {
+					let delta=0;
+					for(let j=0;j<3;j++) {
+						const weight = j===0 ? .2126 : j===1 ? .7152 : .0722;
+						peak=Math.max(peak,during[i+j]);
+						delta+=weight*(linear[during[i+j]]-linear[before[i+j]]);
+						rise+=weight*(during[i+j]-before[i+j]);
+					}
+					if(delta>=.1) area++;
+				}
+				return {peak,area:area/pixels,level:Number(c.dataset.level),rise:rise/pixels};
+			})()`);
+			expect(result.level).toBeGreaterThan(0.7);
+			expect(result.peak).toBeLessThanOrEqual(200);
+			expect(result.rise).toBeGreaterThan(1);
+			expect(result.rise).toBeLessThan(18);
+			expect(result.area).toBeLessThan(0.1);
+			await page.reducedMotion();
+			await page.waitFor("document.querySelector('.tempest-sky')?.dataset.state === 'still'");
+			expect(await page.eval("document.querySelector('.tempest-sky').dataset.level")).toBe("0.000");
+			expect(await page.eval("document.querySelector('.field-layer').getAttribute('aria-hidden')")).toBe("true");
+			expect(await page.eval("getComputedStyle(document.querySelector('.tempest-sky')).pointerEvents")).toBe("none");
+		},
+	);
+
+	it.runIf(process.env.ENDO_TEMPEST_GPU === "1")(
+		"suspends, releases and recovers from lost Tempest contexts",
+		async () => {
+			const { page } = await live(1440, 900);
+			await field(page);
+			await fill(page, "[data-testid=composer]", "not weather");
+			await control(page, "seed:13");
+			await page.eval(`(() => {
+			window.draws=0;
+			window.owned=0;
+			const prototype = WebGL2RenderingContext.prototype;
+			const draw = prototype.drawArrays;
+			prototype.drawArrays = function(...args) {window.draws++; return draw.apply(this,args)};
+			for (const kind of ["Program","Texture","Framebuffer","Shader"]) {
+				const create = prototype["create"+kind];
+				const release = prototype["delete"+kind];
+				prototype["create"+kind] = function(...args) {window.owned++;return create.apply(this,args)};
+				prototype["delete"+kind] = function(...args) {window.owned--;return release.apply(this,args)};
+			}
+		})()`);
+			const state = (name: string) =>
+				page.waitFor(`document.querySelector(".tempest-sky")?.dataset.state === "${name}"`);
+			const freeze = async () => {
+				const before = await page.eval("window.draws");
+				await wait(250);
+				expect(await page.eval("window.draws")).toBe(before);
+			};
+			await requestTempest(page);
+			await state("moving");
+			await page.waitFor("window.draws>15");
+			expect(requested(page, "WeatherCanvas")).toHaveLength(0);
+			expect(await page.eval("window.owned")).toBe(10);
+			await page.click("[data-testid=field-pause]");
+			await state("still");
+			await freeze();
+			await page.click("[data-testid=field-pause]");
+			await state("moving");
+			await page.eval(
+				`Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'))`,
+			);
+			await state("hidden");
+			await freeze();
+			await page.eval("delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))");
+			await state("moving");
+			await page.resize(2560, 1440, 1.5);
+			await page.waitFor("document.querySelector('.tempest-sky').width>2400");
+			expect(
+				await page.eval(
+					"document.querySelector('.tempest-sky').width*document.querySelector('.tempest-sky').height",
+				),
+			).toBeLessThanOrEqual(4_000_000);
+			await page.eval(
+				`document.querySelector(".tempest-sky").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext()`,
+			);
+			await page.waitFor("document.querySelector('.weather-rain')?.dataset.atmosphere === 'storm'");
+			expect(await page.text("[data-testid=field-words]")).toContain("Tempest unavailable");
+			expect(await page.eval("document.querySelector('[data-testid=composer]').value")).toBe("not weather");
+			expect(await page.eval("document.querySelector('[data-testid=stop]').disabled")).toBe(false);
+			await page.resize(800, 600);
+			await choose(page, "none");
+			await page.reducedMotion();
+			for (let i = 0; i < 4; i++) {
+				await requestTempest(page);
+				await state("still");
+				expect(await page.eval("document.querySelector('.tempest-sky').dataset.level")).toBe("0.000");
+				expect(await page.eval("window.owned")).toBe(10);
+				await freeze();
+				await choose(page, "none");
+				await page.waitFor("window.owned===0");
+			}
+			expect(requested(page, "TempestCanvas")).toHaveLength(1);
+			expect(page.seen.problems).toEqual([]);
+		},
+		30_000,
+	);
+
 	it("opens with the contours, exactly as before; the selector is Field's alone, a labelled native select the keyboard can use", async () => {
 		const { page, server } = await readOnly(1440, 900);
 		// Instrument has no atmosphere and no selector, and asks for neither renderer.
@@ -201,7 +362,7 @@ suite("the Field's atmospheres", () => {
 			await page.eval<string[]>(
 				"[...document.querySelectorAll('[data-testid=atmosphere] option')].map(o => o.textContent)",
 			),
-		).toEqual(["None", "Contours", "Rain", "Storm"]);
+		).toEqual(["None", "Contours", "Rain", "Storm", "Tempest"]);
 		// The contours are the renderer they were: drifting on the read-only arrival, with the legend's own words, and no weather loaded.
 		await page.waitFor("document.querySelector('.field-canvas').dataset.running === 'true'");
 		expect(await page.text("[data-testid=field-words]")).toContain("Read-only: the field drifts on its own");

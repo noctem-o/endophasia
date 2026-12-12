@@ -675,6 +675,8 @@ export function DevelopWorkspace({
 	// Field: what the field and the ledger are built from. Typed state and counts only; no text reaches the renderer.
 	const field = appearance === "field";
 	const reduced = useReducedMotion();
+	const [tempestFailed, setTempestFailed] = useState(false);
+	const drawing = atmosphere === "tempest" && tempestFailed ? "storm" : atmosphere;
 	const wbs = workbench.state;
 	const clockOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour12: false });
 	const pendingIntervention = wbs.interventions.find((i) => i.state === "awaiting-approval") ?? null;
@@ -774,10 +776,12 @@ export function DevelopWorkspace({
 			data-texture={field ? signal.texture : undefined}
 			data-attention={field ? signal.attention : undefined}
 			data-dock={dock ? "open" : "closed"}
-			data-atmosphere={field ? atmosphere : undefined}
+			data-atmosphere={field ? drawing : undefined}
 			data-multi-attachment={routed !== null ? "true" : undefined}
 		>
-			{field ? <FieldLayer signal={signal} atmosphere={atmosphere} paused={paused} /> : null}
+			{field ? (
+				<FieldLayer signal={signal} atmosphere={drawing} paused={paused} onTempestFailure={setTempestFailed} />
+			) : null}
 			{streamProblem === null ? null : (
 				<div className="develop-stream-problem">
 					<Note tone="warn">{streamProblem}</Note>
@@ -995,7 +999,11 @@ export function DevelopWorkspace({
 					paused={paused}
 					reduced={reduced}
 					onPause={onPause}
-					onAtmosphere={onAtmosphere}
+					tempestFailed={tempestFailed}
+					onAtmosphere={(choice) => {
+						setTempestFailed(false);
+						onAtmosphere(choice);
+					}}
 				/>
 			) : null}
 		</div>

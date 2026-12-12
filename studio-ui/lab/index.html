@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tempest · Atmosphere laboratory</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#030507;color:#ecedec;font:14px system-ui;color-scheme:dark}
+canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+aside{position:fixed;bottom:4vh;left:4vw;right:4vw;display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+header{margin-right:auto}
+h1{font:400 28px Georgia,serif;letter-spacing:.02em;margin:4px 0}
+small,label{color:#abb9c8;font:11px monospace;letter-spacing:.11em;text-transform:uppercase}
+label{display:grid;gap:7px}
+button,select,input{font:14px monospace;border:1px solid #364453;border-radius:3px;background:#080f17;color:#dae3ec;height:36px;padding:0 10px}
+button,select{cursor:pointer}
+button:hover,select:hover{border-color:#b2c9db}
+input{width:110px}
+input[type=range]{accent-color:#bdd4de;padding:0}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid ivory}
+nav{display:flex;gap:8px;align-self:flex-end}
+[hidden]{display:none}
+output{display:block;color:#e1e9ee;margin-top:5px;font:12px monospace}
+#restore{position:fixed;bottom:12px;right:12px;opacity:0}
+#restore:focus-visible,#restore:hover{opacity:1}
+@media(max-width:800px){aside{padding:14px;gap:12px;background:#040910e8}header{width:100%}input{width:90px}}
+@media(forced-colors:active){canvas{display:none}}
+</style>
+<canvas aria-hidden="true"></canvas>
+<aside>
+<header><small>Develop &nbsp; / &nbsp; Atmosphere lab</small><h1>Tempest</h1><output></output></header>
+<label>Clouds<select id="mode"><option>Volume</option><option>Layers</option></select></label>
+<label>Seed<input type="number" id="seed" value="20261114" min="1" max="4294967295"></label>
+<label>Seconds<input type="number" id="clock" value="0" min="0" max="3600" step=".033"></label>
+<label>Cover<input type="range" id="cover" min="-20" max="20" value="0"></label>
+<label>Rain<input type="range" id="rain" min="0" max="160" value="100"></label>
+<nav><button id="play">Pause</button><button id="peak" title="Hold a test light in the cloud, not a replay">Hold light</button><button id="hide">Hide · H</button></nav>
+</aside>
+<button id="restore" hidden>Show · H</button>
+<script>/*scene*/</script>
+</html>

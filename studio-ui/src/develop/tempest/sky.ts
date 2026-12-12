@@ -134,7 +134,7 @@ float channel(vec2 p, float key) {
     return (arc + arm * (1.-smoothstep(.01,.094,abs(p.x)))) * (1.-smoothstep(.03,.19,abs(p.x)));
 }
 vec4 filtered(sampler2D sky) {
-    vec2 d = .42 / vec2(textureSize(sky,0));
+    vec2 d = .35 / vec2(textureSize(sky,0));
     return .25 * (texture(sky,uv+d) + texture(sky,uv-d)
                 + texture(sky,uv+vec2(-d.x,d.y)) + texture(sky,uv+vec2(d.x,-d.y)));
 }

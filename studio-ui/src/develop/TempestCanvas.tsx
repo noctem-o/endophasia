@@ -80,6 +80,7 @@ export default function TempestCanvas({
 			if (closed) return;
 			stop();
 			if (hidden()) {
+				scene?.quench();
 				canvas.dataset.state = "hidden";
 				return;
 			}

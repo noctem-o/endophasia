@@ -12,6 +12,8 @@ import {
 import { drops, streaks } from "./rain.ts";
 import { bank, composition, screen } from "./sky.ts";
 
+const CLOUD_HZ = 2.5;
+
 function surface(canvas: HTMLCanvasElement) {
 	const gl = canvas.getContext("webgl2", {
 		antialias: false,
@@ -89,8 +91,9 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				Math.min(1, 4096 / width, 4096 / height, Math.sqrt(4_000_000 / (width * height))) * (economy ? 0.65 : 1);
 			canvas.width = Math.max(1, Math.min(4096, Math.floor(width * ratio)));
 			canvas.height = Math.max(1, Math.min(4096, Math.floor(height * ratio)));
-			w = Math.ceil(canvas.width * 0.42);
-			h = Math.ceil(canvas.height * 0.42);
+			const cloudRatio = Math.min(0.5, Math.sqrt((economy ? 170_000 : 420_000) / (canvas.width * canvas.height)));
+			w = Math.ceil(canvas.width * cloudRatio);
+			h = Math.ceil(canvas.height * cloudRatio);
 			if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height)
 				throw new Error("Drawing surface unavailable");
 			for (const buffer of buffers) {
@@ -115,10 +118,15 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				storm = createStorm(random);
 				strokes = [];
 			}
-			while (time - storm.t > 1e-8) strokes.push(...advanceStorm(storm, Math.min(1 / 30, time - storm.t), random));
+			while (time - storm.t > 1e-8) {
+				for (const next of advanceStorm(storm, Math.min(1 / 30, time - storm.t), random)) {
+					next.flicker = 0;
+					strokes.push(next);
+				}
+			}
 			strokes = strokes.filter((s) => strokeEnd(s) > time);
 			if (still) strokes.length = 0;
-			const frame = time * 4;
+			const frame = time * CLOUD_HZ;
 			const index = Math.floor(frame);
 			const first = index % buffers.length;
 			const second = (index + 1) % buffers.length;
@@ -133,12 +141,13 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				if (buffer.at !== at || lastCover !== cover) buffer.columns = 0;
 				buffer.at = at;
 				if (offset === 2 && still) continue;
-				const end = offset === 2 ? Math.ceil(w * Math.min(1, frame - index + 0.15)) : w;
+				const end = offset === 2 ? Math.ceil(w * Math.min(1, frame - index + CLOUD_HZ / 30)) : w;
 				if (end <= buffer.columns) continue;
 				gl.bindFramebuffer(gl.FRAMEBUFFER, buffer.target);
 				gl.scissor(buffer.columns, 0, end - buffer.columns, h);
-				gl.uniform1f(cloud.loc("t"), at / 4);
-				gl.uniform1f(cloud.loc("cover"), cover + 0.078 * Math.sin(at / 508) + 0.046 * Math.sin(at / 223));
+				const sample = at / CLOUD_HZ;
+				gl.uniform1f(cloud.loc("t"), sample);
+				gl.uniform1f(cloud.loc("cover"), cover + 0.078 * Math.sin(sample / 127) + 0.046 * Math.sin(sample / 55.75));
 				gl.drawArrays(gl.TRIANGLES, 0, 3);
 				buffer.columns = end;
 			}
@@ -180,9 +189,17 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 			}
 			return level;
 		};
-		return { draw, resize, dispose };
+		return {
+			draw,
+			resize,
+			dispose,
+			quench: () => {
+				strokes.length = 0;
+			},
+		};
 	} catch (error) {
 		dispose();
+		if (!gl.isContextLost()) gl.getExtension("WEBGL_lose_context")?.loseContext();
 		throw error;
 	}
 }

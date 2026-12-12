@@ -88,7 +88,8 @@ function toggle() {
 }
 input("restore").onclick = input("hide").onclick = toggle;
 addEventListener("keydown", (event) => {
-	if (event.key === "h" && !(event.target instanceof HTMLInputElement)) toggle();
+	if (event.key === "h" && !event.repeat && !(event.target instanceof HTMLInputElement)) toggle();
+	if (event.key === "Escape" && aside.hidden) toggle();
 });
 addEventListener("resize", size);
 document.addEventListener("visibilitychange", refresh);

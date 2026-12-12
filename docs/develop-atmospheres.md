@@ -8,10 +8,15 @@ Field ([develop-field.md](develop-field.md)) draws something behind the work. **
 | **Contours** | The contour field Field has always drawn, unchanged. It is what Field opens with. |
 | **Rain** | A night sky: three layers of cloud drifting at different speeds, sparse dark rain, wind that slowly changes. Now and then a drop lands on a panel's upper edge. |
 | **Storm** | Rain, plus distant lightning at long irregular intervals. A stroke glows inside the clouds, and the panel edges that face it catch a hairline of light. |
+| **Tempest** | DEVELOP only. A deep storm front with volumetric clouds, rain curtains and light passing through the cloud. Requires WebGL2; if unavailable, the legend identifies Storm as the fallback. |
 
 Choose it with **Atmosphere** in the legend at the foot of the page (a native select: Tab to it, then the arrow keys). It is separate from
 the *Instrument | Field* switch. The choice lives in page memory, like the appearance: a reload is the contours again. Choosing changes
 the drawing and nothing else: the draft, the open file, the view, the conversation's place and the session stay as they were.
+
+**Tempest is a separate experiment.** See [its design, measurements and local review procedure](develop-tempest.md). Select another
+atmosphere to release its resources. After a lost context, reselect Tempest to try a fresh one. Below, the original design, costs,
+captures and limitations refer to the Canvas 2D Rain and Storm renderers, not Tempest.
 
 ![A storm behind the read-only arrival, held at a stroke (synthetic fixture)](images/atmosphere-arrival-storm-strike-1440.png)
 

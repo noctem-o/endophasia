@@ -96,6 +96,7 @@ describe("the frontend's source", () => {
 				"develop/FieldCanvas.tsx",
 				"develop/WeatherCanvas.tsx",
 				"develop/TempestCanvas.tsx",
+				"develop/tempest/climate.ts",
 				"develop/tempest/renderer.ts",
 				"develop/tempest/sky.ts",
 				"develop/tempest/rain.ts",
@@ -829,9 +830,15 @@ describe("the frontend's source", () => {
 		expect(specifiers(entry).map(({ specifier }) => specifier)).toEqual(["react", "./tempest/renderer.ts"]);
 		expect(specifiers(render).map(({ specifier }) => specifier)).toEqual([
 			"../../model/weather.ts",
+			"./climate.ts",
 			"./rain.ts",
 			"./sky.ts",
 		]);
+		expect(specifiers(sources["develop/tempest/climate.ts"]!)).toEqual([
+			{ typeOnly: false, specifier: "../../model/weather.ts" },
+		]);
+		expect(render).toContain("const lightningTime = stormTime(time)");
+		expect(render).toContain("strokeLevel(s, lightningTime)");
 		expect(specifiers(sources["develop/tempest/rain.ts"]!)).toEqual([]);
 		expect(specifiers(sources["develop/tempest/sky.ts"]!)).toEqual([]);
 		for (const [name, text] of Object.entries(sources)) {

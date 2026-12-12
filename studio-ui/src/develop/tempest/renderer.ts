@@ -3,16 +3,15 @@ import {
 	createStorm,
 	createWind,
 	mulberry32,
-	rainDensityAt,
 	type Stroke,
 	strokeEnd,
 	strokeLevel,
-	windAt,
 } from "../../model/weather.ts";
+import { airflow, stormTime } from "./climate.ts";
 import { drops, streaks } from "./rain.ts";
 import { bank, composition, screen } from "./sky.ts";
 
-const CLOUD_HZ = 2.5;
+const CLOUD_HZ = 30 / 16;
 
 function surface(canvas: HTMLCanvasElement) {
 	const gl = canvas.getContext("webgl2", {
@@ -113,18 +112,19 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 		let strokes: Stroke[] = [];
 		let lastCover = 0;
 		const draw = (time: number, still = false, cover = 0, rainScale = 1, peak = 0) => {
-			if (time < storm.t) {
+			const lightningTime = stormTime(time);
+			if (lightningTime < storm.t) {
 				random = mulberry32(seed);
 				storm = createStorm(random);
 				strokes = [];
 			}
-			while (time - storm.t > 1e-8) {
-				for (const next of advanceStorm(storm, Math.min(1 / 30, time - storm.t), random)) {
+			while (lightningTime - storm.t > 1e-8) {
+				for (const next of advanceStorm(storm, Math.min(1 / 30, lightningTime - storm.t), random)) {
 					next.flicker = 0;
 					strokes.push(next);
 				}
 			}
-			strokes = strokes.filter((s) => strokeEnd(s) > time);
+			strokes = strokes.filter((s) => strokeEnd(s) > lightningTime);
 			if (still) strokes.length = 0;
 			const frame = time * CLOUD_HZ;
 			const index = Math.floor(frame);
@@ -146,7 +146,9 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				gl.bindFramebuffer(gl.FRAMEBUFFER, buffer.target);
 				gl.scissor(buffer.columns, 0, end - buffer.columns, h);
 				const sample = at / CLOUD_HZ;
+				const flow = airflow(wind, sample);
 				gl.uniform1f(cloud.loc("t"), sample);
+				gl.uniform3f(cloud.loc("breeze"), flow.shift, flow.slope, flow.density);
 				gl.uniform1f(cloud.loc("cover"), cover + 0.078 * Math.sin(sample / 127) + 0.046 * Math.sin(sample / 55.75));
 				gl.drawArrays(gl.TRIANGLES, 0, 3);
 				buffer.columns = end;
@@ -160,7 +162,7 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				spread = 0.32,
 				level = peak;
 			for (const s of strokes) {
-				const k = strokeLevel(s, time);
+				const k = strokeLevel(s, lightningTime);
 				if (k <= level) continue;
 				level = k;
 				x = (s.ax + s.bx) * 0.5;
@@ -176,11 +178,12 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 			gl.uniform4f(show.loc("flash"), x, y, spread, level);
 			gl.drawArrays(gl.TRIANGLES, 0, 3);
 			if (!still && rainScale > 0) {
+				const flow = airflow(wind, time);
+				const epoch = Math.floor(time / 128) * 128;
 				rain.use();
-				gl.uniform1f(rain.loc("t"), time);
+				gl.uniform2f(rain.loc("clock"), time - epoch, epoch);
 				gl.uniform1f(rain.loc("aspect"), aspect);
-				gl.uniform1f(rain.loc("rain"), rainDensityAt(wind, time) * rainScale);
-				gl.uniform1f(rain.loc("wind"), windAt(wind, time));
+				gl.uniform3f(rain.loc("breeze"), flow.shift, flow.slope, flow.density * rainScale);
 				gl.uniform4f(rain.loc("flash"), x, y, spread, level);
 				gl.enable(gl.BLEND);
 				gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

@@ -12,6 +12,7 @@ in vec2 uv;
 out vec4 field;
 uniform sampler3D weather;
 uniform float t, aspect, cover;
+uniform vec3 breeze;
 float n(vec3 p) {
     return textureLod(weather, p / 64., 0.).r - .5;
 }
@@ -34,7 +35,7 @@ vec2 view() {
     return vec2((uv.x - .5) * min(2.4, aspect), uv.y - .24);
 }
 float showers(vec2 q) {
-    vec3 p = vec3((q.x - q.y * .18) * 4. + .012 * t, q.y * .9, t * .003 + 13.);
+    vec3 p = vec3((q.x + q.y * breeze.y) * 4. + breeze.x, q.y * .9, t * .0017 + 13.);
     return smoothstep(-.32,.43,fold(p) + .11 * n(p * vec3(38.,.5,1.)));
 }
 vec3 distanceLight(vec2 q) {
@@ -45,7 +46,7 @@ vec3 distanceLight(vec2 q) {
     float horizon = .02 + .17 * haze;
     float opening = exp(-6. * dot(vec2(gap,q.y-.23),vec2(gap,q.y-.23)));
     float light = .10 + .16 * pearl + .34 * opening;
-    vec3 v = vec3(q * vec2(5.,8.) + vec2(.005*t,0.),.002*t);
+    vec3 v = vec3(q * vec2(5.,8.) + vec2(.46*breeze.x,0.),.001*t);
     float cirrus = fold(v+vec3(n(v.yzx),n(v.zxy),0.));
     light *= .78 + .26 * smoothstep(-.26,.25,cirrus);
     light *= 1. - .7 * veil * (1. - smoothstep(-.05,.36,q.y));
@@ -55,14 +56,16 @@ vec3 distanceLight(vec2 q) {
 `;
 
 export const bank = `${air}
+float tower(float x) {
+    return .94 + .46 * cos(x*2.2 + breeze.x*.74) + .42*sin(.9*x+breeze.x*.49);
+}
 float shape(vec3 p) {
-    float roll = .24 * sin(p.z * 2.6 + .85 * p.x - t*.006 + .25);
+    float roll = .24 * sin(p.z * 2.6 + .85 * p.x + breeze.x*.36 + .25);
     float base = .92 + roll - .21 * p.x;
-    float tower = .94 + .46 * cos(p.x*2.2 + t*.006) + .42*sin(.9*p.x+t*.009);
     float slab = min(p.y-base,2.11-p.z);
-    float distant = min(min(p.y-.49,tower-p.y),p.z-3.72);
+    float distant = min(min(p.y-.49,tower(p.x)-p.y),p.z-3.72);
     float layer = max(slab, distant);
-    vec3 v = p * vec3(2.24,3.1,1.17) + vec3(t*.011,-t*.003,1. + t*.006);
+    vec3 v = p * vec3(2.24,3.1,1.17) + vec3(breeze.x,-t*.0014,1. + t*.0024);
     v += .98 * vec3(n(.82 * v.yzx), n(.88 * v.zxy), n(v * .9));
     v += .31 * vec3(n(3.1*v),n(3.2*v.zxy),n(3.3*v.yzx));
     return layer + .83 * fold(v) - .065 + cover;
@@ -73,9 +76,10 @@ void main() {
     vec3 sum = vec3(0.);
     float trans = 1.;
     float z = .78;
-    vec3 random = fract(gl_FragCoord.xyx * vec3(.1031,.11369,.13787));
+    vec2 pixel = floor(gl_FragCoord.xy);
+    vec3 random = fract(floor(pixel.xyx*.5) * vec3(.1031,.11369,.13787));
     random += dot(random,random.yzx+19.19);
-    float seed = fract((random.x+random.y)*random.z);
+    float seed = fract((random.x+random.y)*random.z + dot(mod(pixel,2.),vec2(.75,.5)));
     for (int i=0; i<80; ++i) {
         float dz = (fract(seed + float(i)*.618034)-.5) * .019;
         vec3 p = vec3(q,1.) * (z * (1.+dz));
@@ -99,7 +103,9 @@ void main() {
     }
     vec3 result = sum + trans * sky;
     float fall = showers(q + vec2(.44,.0));
-    float wet = (1. - smoothstep(-.11,.22+.15*fall,q.y)) * (.45+.55*fall);
+    float mass = smoothstep(.48,1.4,tower((q.x + (q.y-.15)*breeze.y)*4.2));
+    float curtain = mix(.35,.95,mass) * breeze.z;
+    float wet = (1. - smoothstep(-.11,.17+.12*fall+.13*curtain,q.y)) * (.36+.47*fall+.17*curtain);
     result = mix(result,vec3(.052+.19*fall,.1+.1*fall,.12+.16*fall),wet);
     field = vec4(result, trans);
 }`;

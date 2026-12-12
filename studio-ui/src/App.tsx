@@ -471,7 +471,7 @@ export function App(): ReactElement {
 							onHostRefresh={workbench.refresh}
 							onDevelop={() => setWorkspace("develop")}
 							appearance={appearance}
-							atmosphere={atmosphere}
+							atmosphere={atmosphere === "tempest" ? DEFAULT_ATMOSPHERE : atmosphere}
 							paused={fieldPaused}
 							onPause={setFieldPaused}
 							onAtmosphere={setAtmosphere}

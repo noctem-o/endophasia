@@ -1,4 +1,4 @@
-import { air } from "./sky.ts";
+import { air } from "../src/develop/tempest/sky.ts";
 
 export const layers = `${air}
 float sheet(vec2 p, float i) {

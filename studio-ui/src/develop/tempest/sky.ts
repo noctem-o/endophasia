@@ -39,18 +39,18 @@ float showers(vec2 q) {
 }
 vec3 distanceLight(vec2 q) {
     float veil = showers(q);
-    float gap = q.x + .38 + .13 * sin(t * .007);
+    float gap = q.x + .42 + .21 * sin(t * .007);
     float pearl = exp(-3.1 * gap * gap);
     float haze = exp(-9. * abs(q.y - .064));
     float horizon = .02 + .17 * haze;
     float opening = exp(-6. * dot(vec2(gap,q.y-.23),vec2(gap,q.y-.23)));
-    float light = .08 + .25 * pearl + .44 * opening;
+    float light = .10 + .16 * pearl + .34 * opening;
     vec3 v = vec3(q * vec2(5.,8.) + vec2(.005*t,0.),.002*t);
     float cirrus = fold(v+vec3(n(v.yzx),n(v.zxy),0.));
     light *= .78 + .26 * smoothstep(-.26,.25,cirrus);
     light *= 1. - .7 * veil * (1. - smoothstep(-.05,.36,q.y));
     light = mix(light,horizon,.84 * (1. - smoothstep(-.075,.10,q.y)));
-    return vec3(light, .045 + .14 * veil, haze * (.35 + .4 * (1. - veil)));
+    return vec3(light, .12 + .19 * veil, haze * (.35 + .4 * (1. - veil)));
 }
 `;
 
@@ -58,9 +58,9 @@ export const bank = `${air}
 float shape(vec3 p) {
     float roll = .24 * sin(p.z * 2.6 + .85 * p.x - t*.006 + .25);
     float base = .92 + roll - .21 * p.x;
-    float tower = .82 + .42 * cos(p.x*2.2 + t*.006) + .34*sin(.9*p.x+t*.009);
+    float tower = .94 + .46 * cos(p.x*2.2 + t*.006) + .42*sin(.9*p.x+t*.009);
     float slab = min(p.y-base,2.11-p.z);
-    float distant = min(min(p.y-.32,tower-p.y),p.z-3.72);
+    float distant = min(min(p.y-.49,tower-p.y),p.z-3.72);
     float layer = max(slab, distant);
     vec3 v = p * vec3(2.24,3.1,1.17) + vec3(t*.011,-t*.003,1. + t*.006);
     v += .98 * vec3(n(.82 * v.yzx), n(.88 * v.zxy), n(v * .9));
@@ -73,27 +73,35 @@ void main() {
     vec3 sum = vec3(0.);
     float trans = 1.;
     float z = .78;
-    for (int i=0; i<64; ++i) {
-        vec3 p = vec3(q*z,z);
+    vec3 random = fract(gl_FragCoord.xyx * vec3(.1031,.11369,.13787));
+    random += dot(random,random.yzx+19.19);
+    float seed = fract((random.x+random.y)*random.z);
+    for (int i=0; i<80; ++i) {
+        float dz = (fract(seed + float(i)*.618034)-.5) * .019;
+        vec3 p = vec3(q,1.) * (z * (1.+dz));
         if (p.y < -.16 || trans < .005) break;
         float d = shape(p);
         if (d > -.065) {
             float density = smoothstep(-.065,.135,d);
-            float stepAlpha = 1. - exp(-density * .51 * z);
+            float stepAlpha = 1. - exp(-density * .36 * z);
             vec3 sun = vec3(-.16-.14*q.x,.035-.15*q.y,.115);
             float facing = shape(p + sun * .55);
             float shadow = shape(p + sun * 2.15);
             float shade = exp(-5.6*max(0.,facing+.04) - 3.2 * max(0.,shadow) - 2.5 * max(0.,d));
             float diffuse = .04 + .62 * shade + .16 * clamp(d-facing,0.,.6);
             float distanceFog = smoothstep(.7,6.3,z);
-            float lit = diffuse * (.23 + .96 * sky.r) + .12 * distanceFog;
-            float leak = exp(-1.52 * abs(z - 2.16)) * (.21 + .84 * shade);
+            float lit = diffuse * (.24 + 1.12 * sky.r) + .13 * distanceFog;
+            float leak = exp(-1.18 * abs(z - 2.16)) * (.23 + .87 * shade);
             sum += trans * stepAlpha * vec3(lit,leak,.04 * distanceFog);
             trans *= 1. - stepAlpha;
         }
-        z *= 1.033;
+        z *= 1.026;
     }
-    field = vec4(sum + trans * sky, trans);
+    vec3 result = sum + trans * sky;
+    float fall = showers(q + vec2(.44,.0));
+    float wet = (1. - smoothstep(-.11,.22+.15*fall,q.y)) * (.45+.55*fall);
+    result = mix(result,vec3(.052+.19*fall,.1+.1*fall,.12+.16*fall),wet);
+    field = vec4(result, trans);
 }`;
 
 export const composition = `#version 300 es
@@ -103,15 +111,46 @@ out vec4 colour;
 uniform sampler2D a,b;
 uniform vec4 flash;
 uniform float blend,aspect;
+float hash(float x) {
+    vec3 v = fract(vec3(x) * vec3(.1031,.11369,.13787));
+    v += dot(v,v.yzx+19.19);
+    return fract((v.x+v.y)*v.z)-.5;
+}
+float split(float x, float seed) {
+    float f=0.;
+    float width=.076;
+    for(int i=0; i<7; ++i){
+        float k = x/width + seed;
+        f += width * mix(hash(floor(k)),hash(floor(k)+1.),fract(k));
+        width *= .48;
+    }
+    return f;
+}
+float channel(vec2 p, float key) {
+    float bend = split(p.x,key);
+    float d = abs(p.y - bend + p.x * .24);
+    float arc = exp(-d*970.) + .22 * exp(-d*112.);
+    float arm = .52 * exp(-abs(p.y+.82*p.x-.67*split(p.x,key+8.)-split(0.,key)+.67*split(0.,key+8.))*1200.);
+    return (arc + arm * (1.-smoothstep(.01,.094,abs(p.x)))) * (1.-smoothstep(.03,.19,abs(p.x)));
+}
+vec4 filtered(sampler2D sky) {
+    vec2 d = .42 / vec2(textureSize(sky,0));
+    return .25 * (texture(sky,uv+d) + texture(sky,uv-d)
+                + texture(sky,uv+vec2(-d.x,d.y)) + texture(sky,uv+vec2(d.x,-d.y)));
+}
 void main() {
-    vec4 f = mix(texture(a,uv),texture(b,uv),blend);
+    vec4 f = mix(filtered(a),filtered(b),blend);
     vec2 q = (uv - flash.xy) * vec2(min(aspect,2.),1.18);
     float dist = dot(q,q) / (flash.z * flash.z);
-    float light = flash.w * (.42 * exp(-dist * .65) + .8 * exp(-dist * 4.));
+    float light = flash.w * (.5 * exp(-dist * .65) + .84 * exp(-dist * 4.));
     float glow = smoothstep(-.04,1.,f.r);
-    vec3 rgb = vec3(.006,.012,.022) + mix(vec3(.38,.64,.81),vec3(1.,.99,.95),glow) * f.r;
-    rgb += vec3(.132,.068,.027)*f.b;
-    rgb += (.08 + 1.54 * f.g) * vec3(.61,.70,1.) * light;
+    vec3 rgb = vec3(.004,.009,.018) + mix(vec3(.3,.53,.77),vec3(1.04,1.09,1.),glow) * f.r;
+    rgb += vec3(.115,.061,.029)*f.b;
+    rgb += (.095 + 1.56 * f.g) * vec3(.66,.69,1.) * light;
+    if (flash.w > .36 && abs(q.x)<.19 && abs(q.y)<.2) {
+        float arc = channel(q, floor(flash.x * 137.));
+        rgb += vec3(.84,.87,1.) * arc * smoothstep(.36,.78,flash.w) * (.25 + .57 * f.a + .43 * f.g);
+    }
     rgb *= (.12 + .88 * smoothstep(-.06,.29,uv.y)) * (1. - .92 * dot(uv-.5,uv-.5));
     rgb = min(rgb, vec3(.49)) + .277 * (1. - exp(-max(rgb-.49,vec3(0.))*3.61));
     float grain = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));

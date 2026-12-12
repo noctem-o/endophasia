@@ -3519,6 +3519,7 @@ body:has(.develop[data-appearance="field"]) .topbar {
 /* Atmospheres (docs/develop-atmospheres.md). The weather is two canvases filling the layer, the sky under the rain; the sky is computed
    small and stretched, which is the softness clouds want. They are the layer, so the dot grid is not drawn under them. With no
    atmosphere the layer is empty and the ground is plain: nothing behind the work, and no light moving along the horizon. */
+.tempest-sky,
 .weather-sky,
 .weather-rain {
 	position: absolute;
@@ -3529,6 +3530,7 @@ body:has(.develop[data-appearance="field"]) .topbar {
 }
 
 .field-layer[data-atmosphere="none"],
+.field-layer[data-atmosphere="tempest"],
 .field-layer[data-atmosphere="rain"],
 .field-layer[data-atmosphere="storm"] {
 	background-image: none;
@@ -3536,6 +3538,19 @@ body:has(.develop[data-appearance="field"]) .topbar {
 
 .field-layer[data-atmosphere="none"]::after {
 	content: none;
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"] {
+	--f-ink-3: #aaa8a3;
+	--f-veil: rgba(3, 4, 5, 0.84);
+}
+
+.develop[data-atmosphere="tempest"] .arrival::before {
+	background: radial-gradient(72% 82% at 50% 51%, rgba(5, 7, 10, 0.88) 0%, rgba(5, 7, 10, 0.76) 66%, rgba(5, 7, 10, 0) 100%);
+}
+
+.develop[data-atmosphere="tempest"] .field-legend {
+	background: rgba(3, 4, 5, 0.84);
 }
 
 body:has(.develop[data-atmosphere="none"]) {
@@ -4557,6 +4572,7 @@ body:has(.develop[data-atmosphere="storm"]) .topbar {
 
 /* The key beside the legend's words: slanted strokes for weather, an empty frame for nothing. */
 .field-key[data-atmosphere="rain"],
+.field-key[data-atmosphere="tempest"],
 .field-key[data-atmosphere="storm"] {
 	background: repeating-linear-gradient(108deg, var(--f-ink-3) 0 1px, transparent 1px 5px);
 	opacity: 0.75;

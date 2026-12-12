@@ -220,5 +220,48 @@ describe.runIf(out !== "" && executable !== null && haveGit)(
 			await page.waitFor("document.querySelector('.weather-rain').dataset.state === 'still'");
 			await shot(page, "atmosphere-arrival-storm-reduced-1440");
 		});
+
+		it.runIf(process.env.ENDO_TEMPEST_GPU === "1")(
+			"Tempest on an accelerated browser",
+			async () => {
+				const advance = (page: Page, seconds: number) =>
+					page.eval(
+						`document.querySelector('.tempest-sky').dispatchEvent(new CustomEvent('weather-step', {detail:${seconds}}))`,
+					);
+				for (const layout of ["arrival", "conversation", "phone"]) {
+					const { page } =
+						layout === "arrival"
+							? await readOnly(2560, 1440)
+							: layout === "phone"
+								? await live(390, 844)
+								: await live(2560, 1440);
+					if (layout !== "phone") await page.resize(2560, 1440, 1.5);
+					await control(page, 13);
+					await choose(page, "storm");
+					await step(page, 5.114);
+					await shot(page, `storm-${layout}-strike`);
+					await choose(page, "tempest");
+					await page.waitFor("document.querySelector('.tempest-sky')?.dataset.state === 'manual'");
+					await advance(page, 3);
+					await shot(page, `tempest-${layout}-quiet`);
+					await advance(page, 2.114);
+					expect(
+						await page.eval<number>("Number(document.querySelector('.tempest-sky').dataset.level)"),
+					).toBeGreaterThan(0.7);
+					await shot(page, `tempest-${layout}-strike`);
+					if (layout === "conversation") {
+						await page.click("[data-testid=dock-toggle]");
+						await shot(page, "tempest-focus-strike");
+						await advance(page, 80);
+						await shot(page, "tempest-focus-rain");
+					}
+					if (layout === "arrival") {
+						await advance(page, 270);
+						await shot(page, "tempest-arrival-late");
+					}
+				}
+			},
+			90_000,
+		);
 	},
 );

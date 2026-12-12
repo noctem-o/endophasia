@@ -1,5 +1,5 @@
+import { skyRenderer } from "../src/develop/tempest/renderer.ts";
 import { layers } from "./layers.ts";
-import { skyRenderer } from "./renderer.ts";
 
 const canvas = document.querySelector("canvas")!;
 const output = document.querySelector("output")!;

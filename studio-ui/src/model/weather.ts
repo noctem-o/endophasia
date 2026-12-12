@@ -6,7 +6,8 @@
 // and lightning is not an event of the session. The only thing the page's state may still say in light is the horizon under the run
 // strip, and its meaning stays in the legend's words (legendWords below).
 
-export const ATMOSPHERES = ["none", "contours", "rain", "storm"] as const;
+export const SHARED_ATMOSPHERES = ["none", "contours", "rain", "storm"] as const;
+export const ATMOSPHERES = [...SHARED_ATMOSPHERES, "tempest"] as const;
 export type Atmosphere = (typeof ATMOSPHERES)[number];
 /** Contours is what Field has always drawn, so it is what Field opens with. */
 export const DEFAULT_ATMOSPHERE: Atmosphere = "contours";
@@ -15,6 +16,7 @@ export const ATMOSPHERE_LABEL: Readonly<Record<Atmosphere, string>> = {
 	contours: "Contours",
 	rain: "Rain",
 	storm: "Storm",
+	tempest: "Tempest",
 };
 export const isAtmosphere = (value: string): value is Atmosphere => (ATMOSPHERES as readonly string[]).includes(value);
 
@@ -30,7 +32,7 @@ export function legendWords(
 ): string {
 	if (atmosphere === "contours") return signal.words;
 	if (atmosphere === "none") return `No atmosphere: nothing is drawn behind the work. ${signal.state}`;
-	const what = atmosphere === "rain" ? "Rain" : "Storm";
+	const what = ATMOSPHERE_LABEL[atmosphere];
 	const how =
 		stopped === "paused"
 			? ", paused by you"

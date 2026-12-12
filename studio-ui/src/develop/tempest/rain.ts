@@ -19,16 +19,16 @@ void main() {
     uint fall = id + uint(floor(age)) * 7411u;
     float slope = wind + (roll(fall+4u)-.5)*.06;
     float y = 1.05 - 1.1 * fract(age);
-    float x = 1.6 * roll(fall+5u) - .3 + (.5-y) * slope / aspect;
+    float x = fract(roll(fall+5u) + (.5-y) * slope / aspect);
     vec2 p = vec2(x,y);
     vec2 q = (p - flash.xy) * vec2(aspect,1.);
     float gleam = flash.w * exp(-dot(q,q) * 7.);
     local = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1);
-    float length = speed * (.008 + .009 * roll(fall+6u));
-    float width = .00048 + .0007 * depth;
+    float length = speed * (.010 + .009 * roll(fall+6u));
+    float width = .00065 + .00075 * depth;
     vec2 delta = vec2((local.x * width - local.y * length * slope)/aspect,local.y * length);
-    light = (.12 + .22 * depth + .39 * gleam) * (.16 + .84 * roll(fall+7u));
-    light *= smoothstep(0.,.23,y) * smoothstep(-.09,.1,rain-roll(fall+8u));
+    light = (.18 + .25 * depth + .42 * gleam) * (.19 + .81 * roll(fall+7u));
+    light *= smoothstep(-.12,.2,y) * smoothstep(-.09,.1,rain-roll(fall+8u));
     gl_Position = vec4((p + delta)*2.-1.,0.,1.);
 }`;
 

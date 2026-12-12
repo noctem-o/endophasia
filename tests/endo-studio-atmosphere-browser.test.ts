@@ -201,7 +201,7 @@ suite("the Field's atmospheres", () => {
 			await page.eval<string[]>(
 				"[...document.querySelectorAll('[data-testid=atmosphere] option')].map(o => o.textContent)",
 			),
-		).toEqual(["None", "Contours", "Rain", "Storm"]);
+		).toEqual(["None", "Contours", "Rain", "Storm", "Tempest"]);
 		// The contours are the renderer they were: drifting on the read-only arrival, with the legend's own words, and no weather loaded.
 		await page.waitFor("document.querySelector('.field-canvas').dataset.running === 'true'");
 		expect(await page.text("[data-testid=field-words]")).toContain("Read-only: the field drifts on its own");

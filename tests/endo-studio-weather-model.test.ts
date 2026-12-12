@@ -51,9 +51,10 @@ const HOURS = 2 * 3600;
 
 describe("the atmospheres", () => {
 	it("are none, the contours, rain and a storm; the contours are what Field opens with", () => {
-		expect([...ATMOSPHERES]).toEqual(["none", "contours", "rain", "storm"]);
+		expect([...ATMOSPHERES]).toEqual(["none", "contours", "rain", "storm", "tempest"]);
 		expect(DEFAULT_ATMOSPHERE).toBe("contours");
 		expect(isAtmosphere("storm")).toBe(true);
+		expect(isAtmosphere("tempest")).toBe(true);
 		expect(isAtmosphere("snow")).toBe(false);
 		expect(isAtmosphere("")).toBe(false);
 	});
@@ -67,7 +68,7 @@ describe("the atmospheres", () => {
 		expect(legendWords("none", signal, "no")).toBe(
 			"No atmosphere: nothing is drawn behind the work. Pi reports a run open, re-read every few seconds.",
 		);
-		for (const atmosphere of ["rain", "storm"] as const) {
+		for (const atmosphere of ["rain", "storm", "tempest"] as const) {
 			const words = legendWords(atmosphere, signal, "no");
 			expect(words).toContain("weather is scenery and shows nothing about the session");
 			expect(words).toContain(signal.state);

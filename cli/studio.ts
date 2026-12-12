@@ -24,7 +24,7 @@ import { endoStudioHelpV0 } from "./help.ts";
 import { takeEndoRootV0 } from "./root-args.ts";
 
 export const ENDO_STUDIO_USAGE_V0 =
-	"usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir] [--protected-runs dir] [--join directory]";
+	"usage: endo studio [<root>] [--root dir] [--port n] [--key-file path] [--omp-sessions dir] [--representations dir] [--protected-runs dir] [--join directory [--project id]]";
 
 export interface EndoStudioArgsV0 {
 	readonly root: string;
@@ -40,6 +40,7 @@ export interface EndoStudioArgsV0 {
 	/** Optional directory of completed protected experiments named with `--protected-runs`, or null (explicit opt-in only). */
 	readonly protectedRuns: string | null;
 	readonly joinDirectory?: string;
+	readonly observationProject?: string;
 }
 
 /** A port as written without leading zeros, 0 to 65535: the range the server accepts, enforced before a key is created. */
@@ -61,7 +62,15 @@ export function parseEndoStudioArgsV0(
 	const taken = takeEndoRootV0(
 		argv,
 		0,
-		new Set(["--port", "--key-file", "--omp-sessions", "--representations", "--protected-runs", "--join"]),
+		new Set([
+			"--port",
+			"--key-file",
+			"--omp-sessions",
+			"--representations",
+			"--protected-runs",
+			"--join",
+			"--project",
+		]),
 		env,
 	);
 	let port: number | undefined;
@@ -70,6 +79,7 @@ export function parseEndoStudioArgsV0(
 	let representations: string | undefined;
 	let protectedRuns: string | undefined;
 	let joinDirectory: string | undefined;
+	let observationProject: string | undefined;
 	const value = (rest: readonly string[], index: number, flag: string): string => {
 		const given = rest[index + 1];
 		if (given === undefined || given.startsWith("--")) throw new TypeError(`the flag ${flag} needs a value`);
@@ -109,11 +119,18 @@ export function parseEndoStudioArgsV0(
 			joinDirectory = value(taken.rest, index, "--join");
 			if (joinDirectory.length === 0) throw new TypeError("--join needs a new directory");
 			index += 1;
+		} else if (arg === "--project") {
+			if (observationProject !== undefined) throw new TypeError("--project was given more than once");
+			observationProject = value(taken.rest, index, "--project");
+			if (observationProject.length === 0) throw new TypeError("--project needs a project ID");
+			index += 1;
 		} else if (arg.startsWith("-")) throw new TypeError(`unknown option: ${arg}`);
 		else throw new TypeError(`unexpected argument: ${arg} (a store is named first, or with --root)`);
 	}
 	if (joinDirectory !== undefined && keyFile !== undefined)
 		throw new TypeError("--join uses the default Studio digest key, shared by the joining terminals");
+	if (observationProject !== undefined && (joinDirectory === undefined || taken.defaultNote !== null))
+		throw new TypeError("Studio --project needs an explicit store root and --join");
 	return {
 		root: taken.root,
 		defaultNote: taken.defaultNote,
@@ -123,6 +140,7 @@ export function parseEndoStudioArgsV0(
 		representations: representations ?? null,
 		protectedRuns: protectedRuns ?? null,
 		...(joinDirectory === undefined ? {} : { joinDirectory }),
+		...(observationProject === undefined ? {} : { observationProject }),
 	};
 }
 
@@ -245,13 +263,26 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 		throw new Error(startupFailure(error, args.port));
 	}
 	const { server } = launched;
+	let observation:
+		| Awaited<ReturnType<typeof import("../runtime/observation/studio.ts").startStudioObservationV0>>
+		| undefined;
+	if (args.observationProject !== undefined) {
+		try {
+			const { startStudioObservationV0 } = await import("../runtime/observation/studio.ts");
+			observation = await startStudioObservationV0(args.root, args.observationProject);
+		} catch {
+			process.stderr.write(
+				"studio: observation unavailable; could not verify or start the selected observation mount\n",
+			);
+		}
+	}
 	// Stop handling is attached before the address is shown, so the address is never visible while Ctrl-C cannot stop Studio cleanly.
 	const stopped = serveUntilSignalV0(
-		relay === undefined
+		relay === undefined && observation === undefined
 			? server
 			: {
 					close: async () => {
-						await Promise.all([server.close(), relay.close()]);
+						await Promise.all([server.close(), relay?.close(), observation?.close()]);
 					},
 				},
 	);
@@ -269,6 +300,10 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 		);
 	if (relay !== undefined)
 		process.stderr.write("studio: terminals may explicitly join this window using the same --join directory\n");
+	if (observation !== undefined)
+		process.stderr.write(
+			`studio: independent Coordinator observation (no production transport): ${observation.origin}/\n`,
+		);
 	const modeWord = relay === undefined ? "read-only" : "joined attachments";
 	process.stdout.write(`Endophasia Studio (${modeWord}, loopback only): ${server.baseUrl}/\n`);
 	await stopped;

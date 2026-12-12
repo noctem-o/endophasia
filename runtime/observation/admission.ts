@@ -202,9 +202,12 @@ export class ObservationAdmissionsV0 {
 		return entry?.phase.state === "active" ? { offer: entry.offer, deadline: entry.phase.deadline } : null;
 	}
 
-	activeOffers(): readonly ObservationOffer[] {
-		this.time();
-		return [...this.#admissions.values()].flatMap(({ offer, phase }) => (phase.state === "active" ? [offer] : []));
+	presentationStanding() {
+		const now = this.time();
+		const active = new Map<string, { offer: ObservationOffer; deadline: number }>();
+		for (const [id, { offer, phase }] of this.#admissions)
+			if (phase.state === "active") active.set(id, { offer, deadline: phase.deadline });
+		return { now, active };
 	}
 
 	async read(id: string, permitted: () => boolean, deliver: (value: Lifecycle) => void): Promise<boolean> {

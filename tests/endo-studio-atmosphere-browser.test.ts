@@ -222,6 +222,53 @@ suite("the Field's atmospheres", () => {
 	);
 
 	it.runIf(process.env.ENDO_TEMPEST_GPU === "1")(
+		"keeps the seeded Tempest stroke local, below the SDR ceiling and out of the still frame",
+		async () => {
+			const { page } = await readOnly(1280, 800);
+			await field(page);
+			await control(page, "seed:13,clock:manual");
+			await requestTempest(page);
+			await page.waitFor("document.querySelector('.tempest-sky')?.dataset.state === 'manual'");
+			const result = await page.eval<{ peak: number; area: number; level: number; rise: number }>(`(() => {
+				const c = document.querySelector('.tempest-sky');
+				const gl = c.getContext('webgl2');
+				const pixels = c.width * c.height;
+				const sample = detail => {
+					c.dispatchEvent(new CustomEvent('weather-step', {detail}));
+					const rgb = new Uint8Array(pixels * 4);
+					gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, rgb);
+					return rgb;
+				};
+				const before = sample(5.05);
+				const during = sample(.064);
+				const linear = Array.from({length:256}, (_,i) => i/255 <= .04045 ? i/3294.6 : ((i/255+.055)/1.055)**2.4);
+				let peak=0, area=0, rise=0;
+				for(let i=0;i<during.length;i+=4) {
+					let delta=0;
+					for(let j=0;j<3;j++) {
+						const weight = j===0 ? .2126 : j===1 ? .7152 : .0722;
+						peak=Math.max(peak,during[i+j]);
+						delta+=weight*(linear[during[i+j]]-linear[before[i+j]]);
+						rise+=weight*(during[i+j]-before[i+j]);
+					}
+					if(delta>=.1) area++;
+				}
+				return {peak,area:area/pixels,level:Number(c.dataset.level),rise:rise/pixels};
+			})()`);
+			expect(result.level).toBeGreaterThan(0.7);
+			expect(result.peak).toBeLessThanOrEqual(200);
+			expect(result.rise).toBeGreaterThan(1);
+			expect(result.rise).toBeLessThan(18);
+			expect(result.area).toBeLessThan(0.1);
+			await page.reducedMotion();
+			await page.waitFor("document.querySelector('.tempest-sky')?.dataset.state === 'still'");
+			expect(await page.eval("document.querySelector('.tempest-sky').dataset.level")).toBe("0.000");
+			expect(await page.eval("document.querySelector('.field-layer').getAttribute('aria-hidden')")).toBe("true");
+			expect(await page.eval("getComputedStyle(document.querySelector('.tempest-sky')).pointerEvents")).toBe("none");
+		},
+	);
+
+	it.runIf(process.env.ENDO_TEMPEST_GPU === "1")(
 		"suspends, releases and recovers from lost Tempest contexts",
 		async () => {
 			const { page } = await live(1440, 900);

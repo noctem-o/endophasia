@@ -3549,6 +3549,10 @@ body:has(.develop[data-appearance="field"]) .topbar {
 	background: radial-gradient(60% 58% at 50% 52%, rgba(3, 5, 9, 0.4), rgba(3, 5, 9, 0.15) 60%, transparent);
 }
 
+body:has(.develop[data-appearance="field"][data-atmosphere="tempest"]) .topbar {
+	background: rgba(3, 4, 5, 0.95);
+}
+
 .develop[data-atmosphere="tempest"] .field-legend,
 .develop[data-atmosphere="tempest"] .develop-crumb,
 .develop[data-atmosphere="tempest"] .develop-live > .live-head,
@@ -3558,8 +3562,8 @@ body:has(.develop[data-appearance="field"]) .topbar {
 
 .develop[data-appearance="field"][data-atmosphere="tempest"][data-surface="conversation"] .develop-live,
 .develop[data-atmosphere="tempest"] .arrival::before {
-	--shoulder: max(0px, 50% - var(--f-measure) / 2 - 1.5rem);
-	--feather: clamp(9rem, var(--shoulder) * 0.86, 34rem);
+	--shoulder: max(0px, 50% - var(--f-measure) / 2 - 0.5rem);
+	--feather: clamp(11.5rem, var(--shoulder) * 0.86, 34rem);
 	box-shadow: none;
 	border-color: transparent;
 	background: linear-gradient(

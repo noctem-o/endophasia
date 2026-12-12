@@ -125,7 +125,8 @@ Authority comes from explicit operator acts, and interaction policy is separate 
 These are four ways of working with the same local records, not four products. Every screenshot is the real Studio rendering
 data from the repository's browser tests, with no model running. Session and run data are **synthetic fixtures**; the
 Representation Explorer shows a real offline capture of a small model, committed to the repository. Provenance and reproduction
-commands for every image are recorded in [docs/images/README.md](docs/images/README.md).
+commands for every image are recorded in [docs/images/README.md](docs/images/README.md). Select a Develop or Coordinator
+image to read its fine text at full size.
 
 ### Develop
 
@@ -133,8 +134,8 @@ Work with one or more coding agents through the harnesses you already use. Frame
 plan, supervise live sessions from a single Studio window with independent per-attachment authority, run your own checks, and
 read one ledger of what holds at `HEAD`.
 
-<img src="docs/images/readme-hero-field-storm-1440.png" width="100%" alt="Develop workbench in Field appearance with the Storm atmosphere: session and worktree header, folded model-provided reasoning, four Pi tool calls with the first opened to its reported arguments, a Strict mode caption above the composer, Course gauges, and a Context column with staged, unstaged and untracked counts.">
-<p><sub><strong>Pi live workbench, Field appearance, Storm atmosphere</strong> (synthetic fixture, Strict mode). Course gauges, folded model-provided reasoning, inspectable tool calls and Git changes. The weather is scenery: its renderer receives no session state.</sub></p>
+<a href="docs/images/readme-hero-field-tempest-2560.png"><img src="docs/images/readme-hero-field-tempest-2560.png" width="100%" alt="Develop workbench in Field appearance with Tempest clouds and rain behind a Pi conversation. Folded model-provided reasoning and a group of four tool calls sit above the Strict mode composer, alongside Course gauges and Git changes."></a>
+<p><sub><strong>Pi live workbench, Field appearance, Tempest atmosphere</strong> (synthetic fixture, Strict mode). Course gauges, folded model-provided reasoning, inspectable tool calls and Git changes. The weather renderer receives no session state.</sub></p>
 
 - **Three live harnesses behind `endo.develop-adapter.v0`.** [Pi](https://github.com/earendil-works/pi) (reference runtime),
   Codex (local App Server) and **ACP v1** (`--harness acp --agent-command <cmd>`, zero runtime npm dependencies with the pinned
@@ -159,18 +160,11 @@ read one ledger of what holds at `HEAD`.
 > ACP agent runs. Codex's `--sandbox` is native to Codex, `--protection none` explicitly reports no enforced boundary, and
 > `endo attempt check` runs your command with your permissions.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/develop-multi-attachment-stop-field-storm-1440.png" alt="Joined multi-attachment Studio in Field appearance with the Storm atmosphere showing Pi (Everyday, idle) and Codex (interrupted) in the attachment rail alongside recorded streams, a Targeted interruption observed Stop receipt for Codex, a Pi steer labelled accepted as a reply rather than proof of use, and the Everyday session authority bar.">
-      <br><sub><strong>Joined multi-attachment Studio, Everyday authority &amp; exact Stop</strong> (Field appearance, Storm atmosphere; synthetic Pi + Codex CLI processes). Attachment rail with independent states, targeted Stop receipt for Codex, honest acceptance tracking on Pi and revocable Everyday session authority.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/develop-multi-attachment-review-field-storm-1440.png" alt="Joined multi-attachment Studio in Field appearance with the Storm atmosphere and supervisory review surface open: attachment rail showing Reading pi.default while controls act on codex.default, a held Pi prompt with Release disabled because control is on Codex, and a read-only native Codex command-execution approval card with zero decision buttons.">
-      <br><sub><strong>Supervisory review surface &amp; read vs control separation</strong> (Field appearance, Storm atmosphere; synthetic joined Pi + Codex). Reading <code>pi.default</code> while controlling <code>codex.default</code>: held Pi prompt beside a read-only native Codex approval (zero browser approve buttons).</sub>
-    </td>
-  </tr>
-</table>
+<a href="docs/images/develop-multi-attachment-stop-field-tempest-2560.png"><img src="docs/images/develop-multi-attachment-stop-field-tempest-2560.png" width="100%" alt="Joined Studio in Field with Tempest. The rail shows Pi idle and Codex interrupted. The review surface shows a Targeted interruption observed Stop receipt for Codex. The Pi steer records an accepted reply with use unconfirmed, and the composer shows Everyday session authority."></a>
+<p><sub><strong>Joined multi-attachment Studio, Everyday authority &amp; exact Stop</strong> (Field appearance, Tempest atmosphere with synthetic Pi + Codex CLI processes). Independent attachment states, a targeted Stop receipt for Codex, and revocable Everyday session authority. Pi acknowledged the steer, and its use remains unconfirmed.</sub></p>
+
+<a href="docs/images/develop-multi-attachment-review-field-tempest-2560.png"><img src="docs/images/develop-multi-attachment-review-field-tempest-2560.png" width="100%" alt="Joined Studio in Field with Tempest. The rail shows Reading pi.default while controls act on codex.default. The open review surface shows a held Pi prompt with Release disabled and a read-only native Codex command-execution approval with no decision buttons."></a>
+<p><sub><strong>Supervisory review and separate read and control targets</strong> (Field appearance, Tempest atmosphere with synthetic joined Pi + Codex). While reading <code>pi.default</code> and controlling <code>codex.default</code>, the review surface shows the held Pi prompt beside a native Codex approval that can only be decided in the terminal.</sub></p>
 
 <a id="coordinator"></a>
 ### Coordinate
@@ -181,7 +175,7 @@ does not know. **Advisory intelligence second**: optionally, a local model can r
 demand, printed to stdout) or, under an S2 schedule, a stored briefing and at most one proposal, kept as untrusted
 interpretation that grants nothing.
 
-<img src="docs/images/coordinator-f1-attention-1440.png" width="100%" alt="Coordinator Mission Board, Attention view, synthetic fixture. A banner names the ruleset endo.coordinator-attention-rules.v1 and says it is deterministic rule ranking with zero language models, not a verified optimal plan. Tier counts read 2 hazards, 4 blockers, 5 verification and 2 observation. The first item is an unverified session termination hazard, with separate Observed, Rule consequence and Not established lines.">
+<a href="docs/images/coordinator-f1-attention-2560.png"><img src="docs/images/coordinator-f1-attention-2560.png" width="100%" alt="Coordinator Mission Board, Attention view, synthetic fixture. The endo.coordinator-attention-rules.v1 banner reports deterministic ranking with zero language models. Hazards include unverified session termination and unverified worktree liveness. Each item shows Observed, Rule consequence and Not established lines. The overview marks live sessions as unavailable and recorded sources as degraded."></a>
 <p><sub><strong>Mission Board → Attention</strong> (Studio F1, synthetic multi-agent fixture). Hazards, blockers, verification gaps and observations, each split into <em>Observed</em>, <em>Rule consequence</em> and <em>Not established</em>. Read-only, with zero inference calls.</sub></p>
 
 | Layer | What it does | Runs when | Model | Authority |
@@ -200,13 +194,12 @@ governed dispatcher for assignment-linked attempts exists as a library with a fu
 reaches it yet. **F2** (guided operator actions such as acknowledging a proposal from the page) is the next product milestone
 and is not delivered.
 
-<table>
-  <tr>
-    <td width="33%" valign="top"><img src="docs/images/coordinator-f1-resources-1440.png" alt="Resources view, synthetic fixture: recorded S1 observations with liveProbed false, a stale local endpoint marked capacity-unknown with a self-reported, unauthenticated model name and free capacity not established."><br><sub><strong>Resources.</strong> Recorded, never probed. <code>reachable ≠ ready</code>, <code>unknown ≠ zero</code>.</sub></td>
-    <td width="33%" valign="top"><img src="docs/images/coordinator-f1-schedules-1440.png" alt="Schedules view, synthetic fixture: read-only ledger with executesSchedules false, an enabled S1 observe-health schedule, one claimed-incomplete and one completed zero-token fire."><br><sub><strong>Schedules.</strong> <code>executesSchedules: false</code>. Claimed, dispatched, completed and published are kept apart.</sub></td>
-    <td width="33%" valign="top"><img src="docs/images/coordinator-f1-advisory-1440.png" alt="Advisory view, synthetic fixture: banner reading Untrusted model interpretation, advisory only, authority none; one recorded briefing refused with generation-limit, its model provenance and a full-reservation token charge because usage was incomplete."><br><sub><strong>Advisory.</strong> Untrusted, <code>authority: none</code>. A refusal and its full-reservation charge, because missing usage is not zero.</sub></td>
-  </tr>
-</table>
+<details>
+  <summary>Studio views for Resources, Schedules and Advisory</summary>
+  <p><a href="docs/images/coordinator-f1-resources-2560.png"><img src="docs/images/coordinator-f1-resources-2560.png" width="100%" alt="Resources view, synthetic fixture: recorded S1 observations with liveProbed false, a stale local endpoint marked capacity-unknown with a self-reported, unauthenticated model name and free capacity not established."></a><br><sub><strong>Resources.</strong> Recorded S1 observations show an endpoint whose capacity is unknown.</sub></p>
+  <p><a href="docs/images/coordinator-f1-schedules-2560.png"><img src="docs/images/coordinator-f1-schedules-2560.png" width="100%" alt="Schedules view, synthetic fixture: read-only ledger with executesSchedules false, an enabled S1 observe-health schedule, one claimed-incomplete and one completed zero-token fire."></a><br><sub><strong>Schedules.</strong> The read-only ledger keeps claimed, dispatched, completed and published states separate.</sub></p>
+  <p><a href="docs/images/coordinator-f1-advisory-2560.png"><img src="docs/images/coordinator-f1-advisory-2560.png" width="100%" alt="Advisory view, synthetic fixture: banner reading Untrusted model interpretation, advisory only, authority none; one recorded briefing refused with generation-limit, its model provenance and a full-reservation token charge because usage was incomplete."></a><br><sub><strong>Advisory.</strong> <code>authority: none</code>. Incomplete usage is recorded as a charge for the full reservation.</sub></p>
+</details>
 
 #### Independent agents, shared evidence
 
@@ -385,7 +378,7 @@ flowchart TB
 | **Ledger** | Each planned check at `HEAD` (`passed`, `failed`, `inconclusive`, `mixed`, `stale`, `not run`), with history | That a passing check proves the criterion |
 | **Provenance** | Git blob ids and modes before the send, at run end and now, never file contents | Authorship: a diff between two states doesn't say who wrote it |
 
-<img src="docs/images/readme-instrument-ledger-1440.png" width="100%" alt="Develop workbench in Instrument appearance showing the six-stage Course rail, the acceptance ledger against HEAD, the mode bar and Git changes.">
+<a href="docs/images/readme-instrument-ledger-2560.png"><img src="docs/images/readme-instrument-ledger-2560.png" width="100%" alt="Develop workbench in Instrument appearance showing the six-stage Course rail, the acceptance ledger against HEAD with passed, inconclusive, not shown and operator judgment states, the Strict mode bar and Git context."></a>
 <p><sub><strong>Instrument appearance and acceptance ledger</strong> (synthetic fixture). Six record-backed stages (<code>Brief · Assent · Send · Run · Check · Judge</code>) and a per-criterion ledger against <code>HEAD</code>. Checks are observed; acceptance stays yours.</sub></p>
 
 Design records: [work attempts](docs/designs/develop-work-attempts.md) · [receipts](docs/designs/develop-verification-receipts.md) · [plans and ledger](docs/designs/develop-verification-plans.md) · [behavioural checks](docs/designs/develop-behavioural-checks.md) · [provenance](docs/designs/develop-candidate-provenance.md) · [attempt execution](docs/designs/develop-attempt-execution.md) · [evidence bridge](docs/designs/develop-evidence-bridge.md).

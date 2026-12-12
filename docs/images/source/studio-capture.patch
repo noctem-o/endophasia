@@ -1,0 +1,108 @@
+diff --git a/tests/coordinator-studio-f1-browser.test.ts b/tests/coordinator-studio-f1-browser.test.ts
+index 6335d80548..6fdce9e4f0 100644
+--- a/tests/coordinator-studio-f1-browser.test.ts
++++ b/tests/coordinator-studio-f1-browser.test.ts
+@@ -25,0 +26 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
++import { captureStudio, HEIGHT, WIDTH } from "../docs/images/source/studio-capture.ts";
+@@ -458,0 +460,6 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
++					if (/^0[2-5]-desktop-/.test(name)) {
++						await page.resize(WIDTH, HEIGHT);
++						writeFileSync(join(shotDir, `${name}-2560.png`), await captureStudio(page, [pairingCode]));
++						await page.resize(1440, 900);
++						return;
++					}
+@@ -464,0 +472 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
++				const pairingCode = host.issuePairingCode().code;
+@@ -467 +475 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
+-					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(host.issuePairingCode().code)});
++					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(pairingCode)});
+diff --git a/tests/develop-multi-attachment-studio-browser.test.ts b/tests/develop-multi-attachment-studio-browser.test.ts
+index 1dfe7047df..63b49da196 100644
+--- a/tests/develop-multi-attachment-studio-browser.test.ts
++++ b/tests/develop-multi-attachment-studio-browser.test.ts
+@@ -8,0 +9 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
++import { captureStudio, HEIGHT, selectTempest, WIDTH } from "../docs/images/source/studio-capture.ts";
+@@ -97 +98 @@ async function openDevelop(base: string, page?: Page) {
+-		if (process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM !== "1") await page.reducedMotion();
++		if (output === undefined && process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM !== "1") await page.reducedMotion();
+@@ -1013,0 +1015 @@ suite("Studio over independently joined CLI processes", () => {
++			const pairingCodes = [pCode[1]!, unused[1]!, cCode[1]!];
+@@ -1019 +1021 @@ suite("Studio over independently joined CLI processes", () => {
+-					pairingCodes: [pCode[1]!, unused[1]!, cCode[1]!],
++					pairingCodes,
+@@ -1021,0 +1024,9 @@ suite("Studio over independently joined CLI processes", () => {
++			if (output && (scene === "03-held-pi-native-codex" || scene === "05-exact-stop-sibling-progress")) {
++				await page.resize(WIDTH, HEIGHT);
++				await page.click("[data-testid=appearance-field]");
++				await selectTempest(page);
++				await page.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
++				writeFileSync(join(output, `${scene}-field-tempest-2560.png`), await captureStudio(page, pairingCodes));
++				await page.click("[data-testid=appearance-instrument]");
++				await page.waitFor("document.querySelector('#develop-workspace')?.dataset.appearance === 'instrument'");
++			}
+diff --git a/tests/endo-studio-density-shots.test.ts b/tests/endo-studio-density-shots.test.ts
+index 3d19ab30a2..3df88633a0 100644
+--- a/tests/endo-studio-density-shots.test.ts
++++ b/tests/endo-studio-density-shots.test.ts
+@@ -14,0 +15 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
++import { captureStudio, HEIGHT, selectTempest, WIDTH } from "../docs/images/source/studio-capture.ts";
+@@ -19 +20 @@ import { OTHER_KEY } from "./cockpit-keyed.ts";
+-import { SYNTHETIC_CONVERSATION } from "./develop-reasoning-fixtures.ts";
++import { assistant, SYNTHETIC_CONVERSATION } from "./develop-reasoning-fixtures.ts";
+@@ -135 +136,2 @@ async function open(
+-	await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
++	const pairingCode = broker.issuePairingCode().code;
++	await fill(page, "[data-testid=pair-code]", pairingCode);
+@@ -144 +146 @@ async function open(
+-	return { session, broker, server, page, approval };
++	return { session, broker, server, page, approval, pairingCode };
+@@ -165,0 +168,4 @@ const HERO_CONVERSATION: RpcEventV0[] = [
++	assistant([
++		{ type: "thinking", thinking: "Remember the line when a string opens so the error points to its first line." },
++		{ type: "text", text: "The error now names the line where the string opens. All 15 parser tests pass." },
++	]),
+@@ -224,7 +230,5 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+-	// The README hero (docs/images/readme-hero-field-storm-1440.png): Field at 1440x900 with Storm chosen, a run open, the Course
+-	// gauges, folded reasoning, the last turn's tool calls unfolded with the first one opened, and the worktree's changes in Context.
+-	it("field: README hero, Storm, a run open, a tool call opened", async () => {
+-		const { page } = await open("field", 1440, 900, { conversation: HERO_CONVERSATION });
+-		await page.eval(
+-			"(() => { const e = document.querySelector('[data-testid=atmosphere]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, 'storm'); e.dispatchEvent(new Event('change', { bubbles: true })); })()",
+-		);
++	// The README hero: Field at 2560x1440 with Tempest chosen, a run open, the Course
++	// gauges, folded reasoning and tool calls, and the worktree's changes in Context.
++	it("field: README hero, Tempest, a run open", async () => {
++		const { page, pairingCode } = await open("field", WIDTH, HEIGHT, { conversation: HERO_CONVERSATION });
++		await selectTempest(page);
+@@ -232,4 +236 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+-			"document.querySelector('#develop-workspace').dataset.atmosphere === 'storm' && document.querySelector('.weather-rain') !== null && document.querySelector('.weather-rain').dataset.state !== 'loading'",
+-		);
+-		await page.eval(
+-			"(() => { const group = [...document.querySelectorAll('details.turn-body')].findLast((d) => /tool calls/.test(d.querySelector('summary')?.textContent ?? '')); group.querySelector('summary').click(); group.dataset.hero = 'tools'; })()",
++			"[...document.querySelectorAll('details.turn-body:not([open]) > summary')].some(e => e.textContent.includes('4 tool calls'))",
+@@ -237,3 +238 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+-		await page.waitFor("document.querySelector('[data-hero=tools] .tool-disclosure')");
+-		await page.eval("document.querySelector('[data-hero=tools] .tool-disclosure summary').click()");
+-		await page.waitFor("document.querySelector('[data-hero=tools] .tool-disclosure[open] dl')");
++		await page.waitFor("document.querySelector('.live-scroll').textContent.includes('All 15 parser tests pass.')");
+@@ -241,2 +240 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+-		await new Promise((r) => setTimeout(r, 2500));
+-		await shot(page, "readme-hero-field-storm-1440");
++		writeFileSync(join(out, "readme-hero-field-tempest-2560.png"), await captureStudio(page, [pairingCode]));
+diff --git a/tests/endo-studio-tasks-browser.test.ts b/tests/endo-studio-tasks-browser.test.ts
+index c4af901b38..1bfa4d9fa3 100644
+--- a/tests/endo-studio-tasks-browser.test.ts
++++ b/tests/endo-studio-tasks-browser.test.ts
+@@ -15,0 +16 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
++import { captureStudio, HEIGHT, WIDTH } from "../docs/images/source/studio-capture.ts";
+@@ -978,0 +980,10 @@ suite("an attempt with a verification plan: the acceptance ledger in the Task vi
++			const out = process.env.ENDO_SHOTS_DIR;
++			if (out && appearance === "instrument" && width === 1440) {
++				await page.resize(WIDTH, HEIGHT);
++				await page.waitFor("document.querySelector('#develop-workspace')?.dataset.appearance === 'instrument'");
++				await page.eval(
++					"document.querySelector('[data-testid=attempt-acceptance]').scrollIntoView({ block: 'center' })",
++				);
++				writeFileSync(join(out, "readme-instrument-ledger-2560.png"), await captureStudio(page));
++				await page.resize(width, height);
++			}

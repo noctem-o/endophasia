@@ -31,8 +31,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexAppServerClientV0, type CodexTransportFaultV0 } from "../adapters/codex/app-server-client.ts";
 import { CODEX_LOCAL_PROTOCOL_CHECK_DEF_V0, deriveCodexCapabilityStateV0 } from "../adapters/codex/capabilities.ts";
 import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
@@ -1660,20 +1661,43 @@ describe("DEVELOP-CODEX-LIVE-001: neutral DEVELOP presentation & source boundari
 		}
 
 		// 2. Timed-out turn/start reply after turn/started + turn/completed must not restore #promptUncertain.
-		const fxTimeout = await createCheckedFixture({
-			scenario: "turn-start-timeout-after-complete",
-			requestTimeoutMs: 350,
-		});
+		const fxTimeout = await createCheckedFixture({ scenario: "turn-start-timeout-after-complete" });
 		try {
 			await fxTimeout.adapter.open();
 			const ctrl = new CodexLiveControllerV0({
 				adapter: fxTimeout.adapter,
 				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 			});
-			const first = await ctrl.requestPrompt("first turn completes before turn/start timeout");
-			expect(first.status).toBe("unknown");
-			expect(fxTimeout.adapter.activeTurnId).toBeNull();
-			expect(fxTimeout.adapter.promptIdleEpoch).not.toBeNull();
+			const completed = Promise.withResolvers<"turn-completed">();
+			const unsubscribe = fxTimeout.adapter.subscribeObservations(({ body }) => {
+				if (body.kind === "lifecycle" && body.event === "turn-completed") completed.resolve(body.event);
+			});
+			const watchdog = new AbortController();
+			// Keep real startup and child I/O. Advance the transport timer only after the adapter has processed completion.
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const first = ctrl.requestPrompt("first turn completes before turn/start timeout");
+				const beforeTimeout = await Promise.race([
+					completed.promise,
+					first,
+					delay(10_000, "turn/completed was not observed", { signal: watchdog.signal }),
+				]);
+				expect(beforeTimeout).toBe("turn-completed");
+				expect(fxTimeout.adapter.activeTurnId).toBeNull();
+				const completedEpoch = fxTimeout.adapter.runEpoch;
+				expect(completedEpoch).not.toBeNull();
+
+				vi.runOnlyPendingTimers();
+				expect(await first).toMatchObject({
+					status: "unknown",
+					reason: expect.stringContaining("Codex request turn/start timed out"),
+				});
+				expect(fxTimeout.adapter.promptIdleEpoch).toBe(completedEpoch);
+			} finally {
+				watchdog.abort();
+				unsubscribe();
+				vi.useRealTimers();
+			}
 			const second = await ctrl.requestPrompt("second turn after timeout with completed lifecycle");
 			expect(second.status).toBe("accepted");
 		} finally {

@@ -206,10 +206,8 @@ code,
 	text-transform: uppercase;
 }
 
-/* The sigil: a ring, the word held inside it. Drawn in the text colour; it is a name, not a status. */
 .sigil {
 	flex: none;
-	color: var(--fg-2);
 }
 
 .workspaces {

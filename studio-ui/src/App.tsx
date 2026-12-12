@@ -239,17 +239,31 @@ export function App(): ReactElement {
 			</a>
 			<header className="topbar">
 				<span className="wordmark">
-					{/* The sigil: inner speech, a word held inside a ring. Decoration only, in the text colour. */}
-					<svg className="sigil" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-						<circle cx="10" cy="10" r="8.6" fill="none" stroke="currentColor" strokeWidth="1.1" />
-						<path
-							d="M4.6 10c1.5-2.6 3.3-3.9 5.4-3.9s3.9 1.3 5.4 3.9c-1.5 2.6-3.3 3.9-5.4 3.9S6.1 12.6 4.6 10Z"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.1"
-							strokeLinejoin="round"
-						/>
-						<path d="M7.4 10h5.2" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+					{/* Icon geometry from docs/images/logo-dark.svg. */}
+					<svg
+						className="sigil"
+						width="17"
+						height="17"
+						viewBox="166 102 568 568"
+						aria-hidden="true"
+						focusable="false"
+					>
+						<g fill="none" stroke="#E6E8EA">
+							<rect x="198" y="134" width="504" height="504" strokeWidth="14" />
+							<path
+								d="M303 298 L450 239 L597 386 L450 533 L303 474 L450 239 M303 298 L450 386 L597 386 M303 474 L450 386 M303 298 L450 533"
+								strokeWidth="7"
+								strokeLinejoin="round"
+							/>
+						</g>
+						<g fill="#E6E8EA">
+							<circle cx="303" cy="298" r="21" />
+							<circle cx="303" cy="474" r="21" />
+							<circle cx="450" cy="239" r="21" />
+							<circle cx="450" cy="386" r="21" />
+							<circle cx="450" cy="533" r="21" />
+							<circle cx="597" cy="386" r="21" />
+						</g>
 					</svg>
 					Endophasia
 				</span>

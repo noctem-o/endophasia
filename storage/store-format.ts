@@ -115,7 +115,7 @@ function everyEntry(directory: string, test: (name: string) => boolean): boolean
 	}
 }
 
-export function inspectEndoStoreBarrierV0(root: string): EndoStoreBarrierV0 {
+export function inspectEndoStoreBarrierV0(root: string, establishedOnly = false): EndoStoreBarrierV0 {
 	const { events, lock } = endoStoreFormatPathsV0(root);
 	const identity = (path: string) => {
 		try {
@@ -129,7 +129,7 @@ export function inspectEndoStoreBarrierV0(root: string): EndoStoreBarrierV0 {
 		const parent = identity(root);
 		const directory = identity(events);
 		const before = identity(lock);
-		const state = inspectBarrier(root);
+		const state = inspectBarrier(root, establishedOnly);
 		if (
 			state.state !== "barrier-contended" &&
 			before === identity(lock) &&
@@ -141,7 +141,7 @@ export function inspectEndoStoreBarrierV0(root: string): EndoStoreBarrierV0 {
 	return { state: "barrier-contended" };
 }
 
-function inspectBarrier(root: string): EndoStoreBarrierV0 {
+function inspectBarrier(root: string, establishedOnly: boolean): EndoStoreBarrierV0 {
 	const paths = endoStoreFormatPathsV0(root);
 	const broken = (kind: BarrierFinding["kind"], path: string, detail: string): EndoStoreBarrierV0 => ({
 		state: "format-barrier-broken",
@@ -206,6 +206,7 @@ function inspectBarrier(root: string): EndoStoreBarrierV0 {
 				return broken("witness-format-mismatch", inspected, reason(error));
 			}
 		}
+		if (establishedOnly) return broken("sentinel-lost", paths.lock, "no established format sentinel");
 		const pid = raw?.pid;
 		if (raw !== undefined && (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff))
 			return broken("format-unknown", paths.lock, "neither a valid PID lock nor a supported sentinel");

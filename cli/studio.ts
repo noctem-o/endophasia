@@ -263,9 +263,7 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 		throw new Error(startupFailure(error, args.port));
 	}
 	const { server } = launched;
-	let observation:
-		| Awaited<ReturnType<typeof import("../runtime/observation/studio.ts").startStudioObservationV0>>
-		| undefined;
+	let observation: { readonly origin: string; readonly close: () => Promise<void> } | undefined;
 	if (args.observationProject !== undefined) {
 		try {
 			const { startStudioObservationV0 } = await import("../runtime/observation/studio.ts");

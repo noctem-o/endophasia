@@ -36,6 +36,7 @@ describe("what loads when", () => {
 			"../adapters/observe-representation/observer.ts",
 			"../adapters/protected-experiment/observer.ts",
 			"./studio-join.ts",
+			"../runtime/observation/studio.ts",
 		]);
 		expect(code(studio).indexOf('import("../adapters/omp/observer.ts")')).toBeGreaterThan(
 			code(studio).indexOf("parseEndoStudioArgsV0(argv)"),
@@ -52,6 +53,9 @@ describe("what loads when", () => {
 			body.indexOf('import("../cockpit-http/host.ts")'),
 		);
 		expect(body.indexOf("endoStudioUiDirectoryV0()")).toBeLessThan(body.indexOf('import("../cockpit-http/host.ts")'));
+		expect(body).toMatch(
+			/if \(args\.observationProject !== undefined\) \{\s*try \{\s*const \{ startStudioObservationV0 \} = await import\("\.\.\/runtime\/observation\/studio\.ts"\)/,
+		);
 	});
 
 	it("the help module stays pure: it imports only what it needs to read the version", () => {
@@ -185,7 +189,11 @@ describe("the package keeps its conventions", () => {
 		expect(page).toBeGreaterThan(build.indexOf("rmSync("));
 		expect(build.indexOf("buildStudioUi(")).toBeGreaterThan(build.indexOf("tsc"));
 		expect(build).toMatch(/dist\/licenses\/studio-ui-third-party\.txt/);
-		expect(read("tsconfig.cli.json")).toMatch(/"files": \["cli\/index\.ts", "cli\/cassette-child\.ts"\]/);
+		expect(JSON.parse(read("tsconfig.cli.json")).files).toEqual([
+			"cli/index.ts",
+			"cli/cassette-child.ts",
+			"runtime/observation/verification-worker.ts",
+		]);
 	});
 
 	it("the package-smoke inventory allows exactly the non-JavaScript files the package carries and compares whole sets, not a pattern", () => {

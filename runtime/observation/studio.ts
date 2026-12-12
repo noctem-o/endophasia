@@ -10,6 +10,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 	let uptime: ReturnType<typeof openObservationClock> | undefined;
 	let book: ObservationAdmissionsV0 | undefined;
 	let terminal: Interface | undefined;
+	let closeIngress: (() => Promise<void>) | undefined;
 	try {
 		uptime = openObservationClock();
 		book = new ObservationAdmissionsV0(mount, uptime.clock);
@@ -21,6 +22,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 					`observation: compare code ${code} with the observation page, then type: observe allow ${code}\n`,
 			);
 		});
+		closeIngress = ingress.close;
 		if (process.stdin.isTTY) {
 			terminal = createInterface({ input: process.stdin, terminal: false });
 			terminal.on("line", (line) => {
@@ -51,6 +53,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 		book?.close();
 		uptime?.close();
 		mount.close();
+		await closeIngress?.();
 		throw error;
 	}
 }

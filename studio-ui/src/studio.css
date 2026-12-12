@@ -3546,11 +3546,28 @@ body:has(.develop[data-appearance="field"]) .topbar {
 }
 
 .develop[data-atmosphere="tempest"] .arrival::before {
-	background: radial-gradient(72% 82% at 50% 51%, rgba(5, 7, 10, 0.88) 0%, rgba(5, 7, 10, 0.76) 66%, rgba(5, 7, 10, 0) 100%);
+	inset: 0 -12%;
+	background: linear-gradient(90deg, transparent, rgba(5, 7, 10, 0.8) 11%, rgba(5, 7, 10, 0.8) 89%, transparent);
+	mask-image: linear-gradient(transparent, black 24px, black calc(100% - 38px), transparent);
 }
 
-.develop[data-atmosphere="tempest"] .field-legend {
+.develop[data-atmosphere="tempest"] .field-legend,
+.develop[data-atmosphere="tempest"] .develop-crumb,
+.develop[data-atmosphere="tempest"] .develop-live > .live-head,
+.develop[data-atmosphere="tempest"] .develop-live > .session-head {
 	background: rgba(3, 4, 5, 0.84);
+}
+
+.develop[data-appearance="field"][data-atmosphere="tempest"][data-surface="conversation"] .develop-live {
+	background: linear-gradient(
+		90deg,
+		rgba(4, 5, 6, 0.06) 0%,
+		rgba(4, 5, 6, 0.15) max(0%, calc(50% - var(--f-measure) / 2 - 16rem)),
+		rgba(4, 5, 6, 0.92) max(2%, calc(50% - var(--f-measure) / 2 - 3rem)),
+		rgba(4, 5, 6, 0.92) min(98%, calc(50% + var(--f-measure) / 2 + 3rem)),
+		rgba(4, 5, 6, 0.15) min(100%, calc(50% + var(--f-measure) / 2 + 16rem)),
+		rgba(4, 5, 6, 0.06) 100%
+	);
 }
 
 body:has(.develop[data-atmosphere="none"]) {

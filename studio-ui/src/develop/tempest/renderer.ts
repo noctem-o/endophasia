@@ -155,7 +155,7 @@ export function skyRenderer(canvas: HTMLCanvasElement, seed: number, clouds = ba
 				if (k <= level) continue;
 				level = k;
 				x = (s.ax + s.bx) * 0.5;
-				y = 0.86 - (s.ay + s.by) * 0.57;
+				y = 0.71 - (s.ay + s.by) * 0.46;
 				spread = s.spread * 1.32;
 			}
 			if (still) level = 0;

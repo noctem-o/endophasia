@@ -11,5 +11,5 @@
 		"outDir": "dist",
 		"rootDir": "."
 	},
-	"files": ["cli/index.ts", "cli/cassette-child.ts"]
+	"files": ["cli/index.ts", "cli/cassette-child.ts", "runtime/observation/verification-worker.ts"]
 }

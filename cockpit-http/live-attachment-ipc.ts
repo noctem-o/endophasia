@@ -30,6 +30,7 @@ import {
 	endoScopedInterventionRefusalV0,
 } from "../protocol/live-attachments.ts";
 import type { EndoCockpitWorkbenchReplyV0, EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import { type BrokerProof, bootstrap, type HostLink, RegistrationBook } from "../runtime/observation/registration.ts";
 import { hasEndoStoreSentinelV0, inspectEndoStoreBarrierV0 } from "../storage/store-format.ts";
 import { EndoLiveIpcChannelV0 } from "./live-attachment-channel.ts";
 import type { EndoLiveAttachmentRegistryV0 } from "./live-attachments.ts";
@@ -117,7 +118,7 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 	root: string;
 	keyFingerprint: string;
 	registry: EndoLiveAttachmentRegistryV0;
-}): Promise<{ close(): Promise<void> }> {
+}): Promise<{ close(): Promise<void>; observe(host: string, accept: HostLink): Promise<() => Promise<void>> }> {
 	const paths = rendezvous(options.directory);
 	const { directory, endpoint, uid, invitationPath } = paths;
 	let root: string;
@@ -140,10 +141,12 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 	const invitation = randomBytes(32).toString("base64url");
 	const staging = join(directory, ".invite");
 	let invitationFile: Stats | undefined;
+	const side = new RegistrationBook();
 	const channels = new Set<EndoLiveIpcChannelV0>();
 	let closing: Promise<void> | undefined;
 
 	const server = createServer((socket) => {
+		let retire: (() => void) | undefined;
 		const pending = new Map<
 			number,
 			{ answer: PromiseWithResolvers<EndoCockpitWorkbenchReplyV0>; timer: ReturnType<typeof setTimeout> }
@@ -188,8 +191,9 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 				if (registration === null) {
 					if (frame.kind !== "register") return channel.refuse("ipc-frame-invalid");
 					clearTimeout(timer);
-					if (!timingSafeEqual(Buffer.from(invitation), Buffer.from(frame.invitation)))
-						return channel.refuse("ipc-registration-refused");
+					const ordinary = timingSafeEqual(Buffer.from(invitation), Buffer.from(frame.invitation));
+					const bind = ordinary ? null : side.consume(frame.invitation, frame.identity);
+					if (!ordinary && !bind) return channel.refuse("ipc-registration-refused");
 					if (frame.identity.keyFingerprint !== options.keyFingerprint) return channel.refuse("ipc-key-mismatch");
 					const { attachmentId, harness, launchId, model } = frame.identity;
 					const recording =
@@ -199,11 +203,13 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 					const attempt = options.registry.register({ attachmentId, harness, launchId, model, recording, broker });
 					if (!attempt.ok) return channel.refuse(attempt.error);
 					registration = attempt;
+					retire = bind?.();
 					channel.allowLargerFrames(ENDO_LIVE_IPC_REPLY_MAX_V0);
 					if (!channel.send({ kind: "registered", selector: attempt.selector })) channel.destroy();
 					return;
 				}
 				if (frame.kind === "retire") {
+					retire?.();
 					registration.deregister(frame.reason);
 					channel.end();
 					return;
@@ -220,6 +226,7 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 		void channel.closed.then(() => {
 			channels.delete(channel);
 			clearTimeout(timer);
+			retire?.();
 			registration?.deregister("unavailable");
 			for (const { answer, timer } of pending.values()) {
 				clearTimeout(timer);
@@ -231,6 +238,7 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 	server.maxConnections = 20;
 	const close = () => {
 		closing ??= (async () => {
+			await side.close();
 			if (server.listening) {
 				const closed = new Promise<void>((done) => server.close(() => done()));
 				for (const channel of channels) channel.destroy();
@@ -279,7 +287,13 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 			closeSync(fd);
 		}
 		renameSync(staging, invitationPath);
-		return { close };
+		return {
+			close,
+			async observe(host, accept) {
+				await side.start(directory, folder, invitation, host, accept);
+				return () => side.close();
+			},
+		};
 	} catch (error) {
 		await close();
 		throw error instanceof EndoLiveIpcFailureV0 ? error : failure("ipc-endpoint-unavailable");
@@ -292,14 +306,36 @@ export interface EndoJoinedAttachmentV0 {
 	close(reason?: "closed" | "unavailable"): Promise<void>;
 }
 
-export async function joinEndoLiveAttachmentIpcV0(options: {
+type JoinOptions = {
+	onProof?: (proof: BrokerProof | null) => () => void;
 	directory: string;
 	identity: EndoLiveIpcRegistrationV0;
 	broker: EndoCockpitWorkbenchV0;
 	onDetach: () => void;
-}): Promise<EndoJoinedAttachmentV0> {
+};
+export async function joinEndoLiveAttachmentIpcV0(options: JoinOptions): Promise<EndoJoinedAttachmentV0> {
 	const paths = rendezvous(options.directory);
 	const invite = readInvitation(paths);
+	const side = options.onProof ? await bootstrap(paths.directory, invite, options.identity) : null;
+	if (side) {
+		try {
+			return await connectV1(options, paths, { ...invite, text: side.ticket }, side.proof);
+		} catch (e) {
+			if (!(e instanceof EndoLiveIpcFailureV0) || e.code !== "ipc-registration-refused") throw e;
+			const current = readInvitation(paths);
+			if (!same(current.folder, invite.folder) || !same(current.socket, invite.socket))
+				throw failure("ipc-endpoint-unsafe");
+		}
+	}
+	return connectV1(options, paths, invite, null);
+}
+async function connectV1(
+	options: JoinOptions,
+	paths: JoinPaths,
+	invite: ReturnType<typeof readInvitation>,
+	proof: BrokerProof | null,
+): Promise<EndoJoinedAttachmentV0> {
+	let retire: (() => void) | undefined;
 	const joined = Promise.withResolvers<EndoLiveAttachmentSelectorV0>();
 	let negotiated = false;
 	let active = true;
@@ -308,6 +344,7 @@ export async function joinEndoLiveAttachmentIpcV0(options: {
 	const detach = () => {
 		if (!active) return;
 		active = false;
+		retire?.();
 		if (negotiated) options.onDetach();
 	};
 	const socket = createConnection({ path: paths.endpoint });
@@ -333,6 +370,11 @@ export async function joinEndoLiveAttachmentIpcV0(options: {
 				if (frame.kind !== "registered") return channel.refuse("ipc-frame-invalid");
 				negotiated = true;
 				clearTimeout(timer);
+				try {
+					retire = options.onProof?.(proof);
+				} catch {
+					/* Optional observation setup cannot fail v1. */
+				}
 				joined.resolve(frame.selector);
 				return;
 			}

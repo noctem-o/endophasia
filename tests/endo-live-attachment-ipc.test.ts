@@ -332,3 +332,39 @@ it("correlates reordered replies and never returns a late mutation reply after t
 	expect((await config.registry.discover(signal)).attachments[0]?.broker).toBe("closed");
 	expect({ writes, detaches }).toEqual({ writes: 1, detaches: 1 });
 });
+
+it("binds a side proof to the registered broker and isolates side EOF from v1", async () => {
+	const config = args(temp());
+	const service = await startEndoLiveAttachmentIpcV0(config);
+	cleanups.push(() => service.close());
+	const accepted = Promise.withResolvers<string>();
+	await service.observe("a".repeat(36), (wire, binding) => {
+		accepted.resolve(binding.attachment);
+		wire.close();
+	});
+	let detached = false;
+	const id = identity(config.root, "b");
+	const joined = await joinEndoLiveAttachmentIpcV0({
+		directory: config.directory,
+		identity: id,
+		broker: {
+			async handle() {
+				return status(id);
+			},
+		},
+		onDetach: () => {
+			detached = true;
+		},
+		onProof: (proof) => {
+			if (!proof) {
+				accepted.reject(Error("missing registration proof"));
+				return () => {};
+			}
+			const link = proof.open([], () => {});
+			return () => link.close();
+		},
+	});
+	cleanups.push(() => joined.close());
+	expect(await accepted.promise).toBe(id.attachmentId);
+	expect(detached).toBe(false);
+});

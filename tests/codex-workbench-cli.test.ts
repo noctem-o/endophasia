@@ -497,9 +497,9 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 	}, 60_000);
 });
 
-it.skipIf(!hasScript)(
-	"admits an explicitly joined synthetic Codex from two terminals without issuing native RPCs",
-	async () => {
+it.skipIf(!hasScript).each(["codex", "acp", "pi"])(
+	"admits an explicitly joined synthetic %s from two terminals without issuing native RPCs",
+	async (kind) => {
 		const base = temp("cl-");
 		const root = join(base, "r"),
 			cwd = join(base, "p"),
@@ -526,6 +526,10 @@ it.skipIf(!hasScript)(
 			XDG_DATA_HOME: join(base, "data"),
 			XDG_CONFIG_HOME: join(base, "config"),
 			FAKE_CODEX_LOG_FILE: wire,
+			FAKE_PI_LOG: wire,
+			FAKE_ACP_OUT: wire,
+			FAKE_ACP_MODE: "live-multi",
+			FAKE_ACP_CONFIG: "1",
 		};
 		const start = (...args: string[]) =>
 			new Pty(
@@ -546,9 +550,32 @@ it.skipIf(!hasScript)(
 			);
 		const host = start("studio");
 		const origin = (await host.waitFor(/independent Coordinator observation .*: (http:\/\/127\.0\.0\.1:\d+)\//))[1]!;
-		const broker = start("codex", "session", "--workbench", "--cwd", cwd, "--executable", FAKE_CODEX);
+		const pi = kind === "pi" ? (await import("./fixtures/fake-pi/install.ts")).installFakePi("1.0.0") : null;
+		if (pi) cleanup.push(pi.remove);
+		const broker = pi
+			? start("harness", "attach", "--control", "--workbench", "--cwd", cwd, "--pi", pi.bin)
+			: kind === "acp"
+				? start(
+						"acp",
+						"session",
+						"--workbench",
+						"--cwd",
+						cwd,
+						"--agent-command",
+						process.execPath,
+						"--agent-arg",
+						fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url)),
+						"--env-pass",
+						"FAKE_ACP_MODE",
+						"--env-pass",
+						"FAKE_ACP_OUT",
+						"--env-pass",
+						"FAKE_ACP_CONFIG",
+					)
+				: start("codex", "session", "--workbench", "--cwd", cwd, "--executable", FAKE_CODEX);
 		await broker.waitFor(/joined Studio as/);
 		const initial = readFileSync(wire);
+		expect(initial.byteLength).toBeGreaterThan(0);
 		broker.type("observe connect");
 		host.type((await host.waitFor(/Type (observe request [a-f0-9-]{36})/, 5000))[1]!);
 		const allow = (await broker.waitFor(/Type (observe allow [a-f0-9-]{36})/, 5000))[1]!;
@@ -576,6 +603,16 @@ it.skipIf(!hasScript)(
 		};
 		const read = () => post("/read/lifecycle", { row: rows[0] }, credential);
 		const value = await (await read()).json();
+		expect(Object.keys(value as object).sort()).toEqual([
+			"assemblyMs",
+			"connection",
+			"lifecycle",
+			"receiptMs",
+			"sampleAgeUpperMs",
+			"sequence",
+			"source",
+			"transitionAgeMs",
+		]);
 		expect(value).toMatchObject({
 			lifecycle: "idle",
 			source: "broker-held",
@@ -588,7 +625,8 @@ it.skipIf(!hasScript)(
 		await host.waitFor(/observation: revoked/);
 		expect((await read()).status).toBe(404);
 		await broker.waitFor(/unavailable or retired/);
-		broker.type("quit");
+		if (pi) broker.child.stdin.write("\x03");
+		else broker.type("quit");
 		await broker.exit;
 		host.child.stdin.write("\x03");
 		await host.exit;

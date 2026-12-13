@@ -420,3 +420,45 @@ it("leaves a replaced side endpoint intact at shutdown", async () => {
 	await close();
 	expect(readFileSync(path, "utf8")).toBe("replacement");
 });
+
+it("falls back once on a refused optional ticket and never retries a duplicate", async () => {
+	const { lstatSync } = await import("node:fs");
+	const { listen } = await import("../runtime/observation/wire.ts");
+	const { EndoLiveIpcChannelV0 } = await import("../cockpit-http/live-attachment-channel.ts");
+	const { vi } = await import("vitest");
+	const config = args(temp()),
+		{ directory } = config;
+	const service = await startEndoLiveAttachmentIpcV0(config);
+	cleanups.push(() => service.close());
+	const side = await listen(directory, lstatSync(directory), (wire) => {
+		wire.receive = () => wire.send("ticket", "c".repeat(43), "d".repeat(43), "a".repeat(36), "b".repeat(36));
+	});
+	cleanups.push(side);
+	const sent = vi.spyOn(EndoLiveIpcChannelV0.prototype, "send");
+	try {
+		const id = identity(config.root, "b");
+		const opts = {
+			directory,
+			identity: id,
+			broker: {
+				async handle() {
+					return status(id);
+				},
+			},
+			onDetach() {},
+			onProof() {
+				return () => {};
+			},
+		};
+		const joined = await joinEndoLiveAttachmentIpcV0(opts);
+		cleanups.push(() => joined.close());
+		const attempts = () => sent.mock.calls.filter(([frame]) => frame.kind === "register").length;
+		expect(attempts()).toBe(2);
+		await side();
+		await service.observe("a".repeat(36), (wire) => wire.close());
+		await expect(joinEndoLiveAttachmentIpcV0(opts)).rejects.toMatchObject({ code: "duplicate-registration" });
+		expect(attempts()).toBe(3);
+	} finally {
+		sent.mockRestore();
+	}
+});

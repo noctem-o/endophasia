@@ -53,6 +53,7 @@ export function bindBroker(
 		help();
 		const start = (push: boolean) => {
 			let anchor: ObservationTime | null = null;
+			const opened = uptime.clock.sample();
 			let end = 0;
 			let active = false;
 			let installed: string[] | undefined;
@@ -61,6 +62,8 @@ export function bindBroker(
 				return !closed &&
 					source.observe() === runtime &&
 					t &&
+					opened &&
+					(active || observationSetupValid(t, opened)) &&
 					(!anchor || (observationTimeValid(t, anchor, end) && (active || observationSetupValid(t, anchor))))
 					? t
 					: null;
@@ -104,8 +107,11 @@ export function bindBroker(
 								return w.close();
 							installed = [b.connection, id, epoch, b.registration, runtime];
 							let seq = 0;
+							let next = 0;
 							w.receive = (request) => {
+								const at = now();
 								if (
+									!at ||
 									request.length !== 4 ||
 									request[0] !== "read.lifecycle" ||
 									request[1] !== id ||
@@ -114,6 +120,11 @@ export function bindBroker(
 									!now()
 								)
 									return w.close();
+								if (at.awakeBefore < next) {
+									seq++;
+									return;
+								}
+								next = at.awakeAfter + 3000;
 								const sample = source.capture(runtime, ++seq);
 								if (!sample || !now()) return w.close();
 								w.send(

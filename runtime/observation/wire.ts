@@ -45,6 +45,7 @@ export class Wire {
 	#length = 0;
 	#partial: NodeJS.Timeout | undefined;
 	#until = 0;
+	#assembleBy = 0;
 	#deadline: NodeJS.Timeout | undefined;
 	#start = performance.now();
 	#frames = 0;
@@ -62,7 +63,10 @@ export class Wire {
 		socket.on("data", (chunk: Buffer) => {
 			try {
 				if (this.closed || performance.now() >= this.#until) return this.close();
-				if (!this.#used) this.#partial = setTimeout(() => this.close(), 2000);
+				if (!this.#used) {
+					this.#assembleBy = performance.now() + 2000;
+					this.#partial = setTimeout(() => this.close(), 2000);
+				} else if (performance.now() >= this.#assembleBy) return this.close();
 				if (chunk.length + this.#used > this.#buffer.length) return this.close();
 				chunk.copy(this.#buffer, this.#used);
 				this.#used += chunk.length;

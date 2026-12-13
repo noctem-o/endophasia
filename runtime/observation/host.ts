@@ -69,6 +69,35 @@ export function hostLinks(book: ObservationAdmissionsV0, project: string, write:
 			if (offer) book.revoke(offer.id);
 			finish(null);
 		};
+		const receiveSamples = (o: ObservationOffer, epochId: string, tuple: string[]) => {
+			wire.receive = (frame) => {
+				if (frame[0] === "slot-invalidated" && frame.length === 6 && tuple.every((v, i) => frame[i + 1] === v))
+					return wire.close();
+				const [kind, id, epoch, n, basis, lifecycle, age] = frame;
+				if (
+					frame.length !== 7 ||
+					kind !== "sample" ||
+					id !== o.id ||
+					epoch !== epochId ||
+					basis !== "broker-held" ||
+					!n ||
+					!/^[1-9]\d{0,14}$/.test(n) ||
+					Number(n) > seq ||
+					!age ||
+					(age !== "null" && !/^(0|[1-9]\d{0,14})$/.test(age)) ||
+					(lifecycle !== "active" && lifecycle !== "idle" && lifecycle !== "unknown")
+				)
+					return wire.close();
+				if (lifecycle === "unknown" && age !== "null") return wire.close();
+				if (Number(n) < seq) return;
+				if (!pending || !book.active(o.id)) return wire.close();
+				finish({
+					sequence: seq,
+					lifecycle,
+					transitionAgeMs: age === "null" ? null : Number(age),
+				});
+			};
+		};
 		const start = async () => {
 			waiting.delete(b.registration);
 			offer = await (mode === "push" ? book.acceptIntent(peer, intent) : book.request(peer));
@@ -102,36 +131,7 @@ export function hostLinks(book: ObservationAdmissionsV0, project: string, write:
 								.then((ok) => {
 									if (!ok || wire.closed) return wire.close();
 									wire.deadline();
-									wire.receive = (frame) => {
-										if (
-											frame[0] === "slot-invalidated" &&
-											frame.length === 6 &&
-											tuple.every((v, i) => frame[i + 1] === v)
-										)
-											return wire.close();
-										const [kind, id, epoch, n, basis, lifecycle, age] = frame;
-										if (
-											frame.length !== 7 ||
-											kind !== "sample" ||
-											id !== o.id ||
-											epoch !== install.epoch ||
-											basis !== "broker-held" ||
-											!n ||
-											!/^[1-9]\d{0,14}$/.test(n) ||
-											Number(n) > seq ||
-											!age ||
-											(age !== "null" && !/^(0|[1-9]\d{0,14})$/.test(age)) ||
-											(lifecycle !== "active" && lifecycle !== "idle" && lifecycle !== "unknown")
-										)
-											return wire.close();
-										if (Number(n) < seq) return;
-										if (!pending || !book.active(o.id)) return wire.close();
-										finish({
-											sequence: seq,
-											lifecycle,
-											transitionAgeMs: age === "null" ? null : Number(age),
-										});
-									};
+									receiveSamples(o, install.epoch, tuple);
 									write(
 										`observation: admitted ${o.id} for ${b.attachment} lifecycle, at most ${remaining} ms. Type observe revoke ${o.id}\n`,
 									);

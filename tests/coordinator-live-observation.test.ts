@@ -700,3 +700,62 @@ it("paces failed verification and gives each ready admission one turn", async ()
 	expect(verify).toHaveBeenCalledTimes(31);
 	verify.mockRestore();
 });
+
+it("fences an independent broker's delayed sample across revoke, readmission and runtime rotation", async () => {
+	const { startEndoLiveAttachmentIpcV0 } = await import("../cockpit-http/live-attachment-ipc.ts");
+	const { EndoLiveAttachmentRegistryV0 } = await import("../cockpit-http/live-attachments.ts");
+	const { hostLinks } = await import("../runtime/observation/host.ts");
+	const fixture = await projectFixture();
+	const { book } = await host(fixture);
+	const directory = join(fixture.dir, "join");
+	const service = await startEndoLiveAttachmentIpcV0({
+		directory,
+		root: fixture.root,
+		keyFingerprint: "a".repeat(32),
+		registry: new EndoLiveAttachmentRegistryV0(),
+	});
+	cleanup.push(() => service.close());
+	const ids: string[] = [];
+	await service.observe(
+		book.incarnation,
+		hostLinks(book, fixture.projectId, (line) => {
+			const match = /admitted ([a-f0-9-]{36})/.exec(line);
+			if (match) ids.push(match[1]!);
+		}).accept,
+	);
+	const child = fork(
+		fileURLToPath(new URL("./fixtures/observation-broker-child.ts", import.meta.url)),
+		[directory, fixture.root, fixture.checkout, fixture.projectId],
+		{ execArgv: [] },
+	);
+	const events: string[] = [];
+	child.on("message", (m) => events.push(String(m)));
+	cleanup.push(async () => {
+		if (child.exitCode === null && child.signalCode === null) {
+			const done = once(child, "exit");
+			child.kill();
+			await done;
+		}
+	});
+	const wait = (fn: () => boolean) => vi.waitFor(() => expect(fn()).toBe(true), { timeout: 4000, interval: 10 });
+	await wait(() => events.includes("ready"));
+	child.send("push");
+	await wait(() => ids.length === 1);
+	const delivered = vi.fn();
+	const pending = book.read(ids[0]!, () => true, delivered);
+	await wait(() => events.includes("captured"));
+	book.revoke(ids[0]!);
+	child.send("release");
+	expect(await pending).toBe(false);
+	await wait(() => events.includes("retired"));
+	child.send("push");
+	await wait(() => ids.length === 2);
+	expect(ids[0]).not.toBe(ids[1]);
+	child.send("release");
+	child.send("rotate");
+	await wait(() => book.active(ids[1]!) === null);
+	expect(events).not.toContain("detached");
+	expect(delivered).not.toHaveBeenCalled();
+	child.send("close");
+	await once(child, "exit");
+}, 15000);

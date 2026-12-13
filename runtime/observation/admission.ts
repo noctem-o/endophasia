@@ -20,6 +20,7 @@ import type { Sample } from "./lifecycle.ts";
 import { type ObservationMountV0, pinProofDirectories } from "./mount.ts";
 
 const slotLimit = 16;
+const backoffMs = 10_001;
 const minReadIntervalMs = 3_000;
 
 type Phase =
@@ -51,7 +52,7 @@ type Delivery = (value: Lifecycle, sample?: Publication) => void;
 type Admission = {
 	readonly offer: ObservationOffer;
 	readonly anchor: ObservationTime;
-	readonly fixture: ObservationPeer;
+	readonly peer: ObservationPeer;
 	readonly binding: string;
 	readonly release: () => void;
 	phase: Phase;
@@ -109,56 +110,56 @@ export class ObservationAdmissionsV0 {
 			const phase = entry.phase;
 			if (
 				now === null ||
-				entry.fixture.closed ||
+				entry.peer.closed ||
 				(phase.state !== "active" && !observationSetupValid(now, entry.anchor)) ||
 				("deadline" in phase && !observationTimeValid(now, entry.anchor, phase.deadline)) ||
-				(phase.state === "active" && !entry.fixture.verifies(phase.ack))
+				(phase.state === "active" && !entry.peer.verifies(phase.ack))
 			)
 				this.revoke(entry.offer.id);
 		}
 		return now;
 	}
 
-	request(fixture: ObservationPeer, duration?: number): Promise<ObservationOffer | null> {
-		return this.#offer(fixture, "host-request", duration);
+	request(peer: ObservationPeer, duration?: number): Promise<ObservationOffer | null> {
+		return this.#offer(peer, "host-request", duration);
 	}
 
-	acceptIntent(fixture: ObservationPeer, intent: FixtureIntent): Promise<ObservationOffer | null> {
-		if (!fixture.consumeIntent(intent, this.incarnation)) return Promise.resolve(null);
-		return this.#offer(fixture, "terminal-initiated", intent.durationMs);
+	acceptIntent(peer: ObservationPeer, intent: FixtureIntent): Promise<ObservationOffer | null> {
+		if (!peer.consumeIntent(intent, this.incarnation)) return Promise.resolve(null);
+		return this.#offer(peer, "terminal-initiated", intent.durationMs);
 	}
 
-	async #offer(fixture: ObservationPeer, flow: ObservationFlow, duration?: number): Promise<ObservationOffer | null> {
+	async #offer(peer: ObservationPeer, flow: ObservationFlow, duration?: number): Promise<ObservationOffer | null> {
 		const durationMs = observationDuration(duration);
 		if (
 			this.time() === null ||
 			this.#issuing ||
 			durationMs === null ||
-			fixture.closed ||
+			peer.closed ||
 			(flow !== "host-request" && flow !== "terminal-initiated") ||
 			this.#admissions.size >= slotLimit ||
-			[...this.#admissions.values()].some((entry) => entry.fixture === fixture)
+			[...this.#admissions.values()].some((entry) => entry.peer === peer)
 		)
 			return null;
 		this.#issuing = true;
 		let release: (() => void) | undefined;
 		try {
-			const standing = await this.#mount.verify(fixture.evidence);
+			const standing = await this.#mount.verify(peer.evidence);
 			if (standing.state !== "verified") return null;
 			release = await pinProofDirectories(standing.pins);
 			const anchor = this.time();
-			if (anchor === null || fixture.closed || !standing.final()) return null;
+			if (anchor === null || peer.closed || !standing.final()) return null;
 			const offer = Object.freeze({
 				id: randomUUID(),
 				host: this.incarnation,
 				principal: this.principal,
 				projectId: this.#mount.projectId,
 				mount: this.#mount.incarnation,
-				attachment: fixture.attachment,
-				launch: fixture.launch,
-				registration: fixture.registration,
-				runtime: fixture.runtime,
-				connection: fixture.connection,
+				attachment: peer.attachment,
+				launch: peer.launch,
+				registration: peer.registration,
+				runtime: peer.runtime,
+				connection: peer.connection,
 				flow,
 				operation: "read" as const,
 				field: "lifecycle" as const,
@@ -167,7 +168,7 @@ export class ObservationAdmissionsV0 {
 			this.#admissions.set(offer.id, {
 				offer,
 				anchor,
-				fixture,
+				peer,
 				binding: standing.binding,
 				release,
 				phase: { state: "offer" },
@@ -188,7 +189,7 @@ export class ObservationAdmissionsV0 {
 		const now = this.time();
 		const entry = this.#admissions.get(offer.id);
 		if (entry?.offer !== offer || entry.phase.state !== "offer" || now === null) return false;
-		const remaining = entry.fixture.consumeApproval(offer, proof);
+		const remaining = entry.peer.consumeApproval(offer, proof);
 		const deadline = entry.anchor.lower + Math.min(offer.durationMs, remaining ?? 0);
 		if (remaining === null || !observationTimeValid(now, entry.anchor, deadline)) {
 			this.revoke(offer.id);
@@ -199,7 +200,7 @@ export class ObservationAdmissionsV0 {
 	}
 
 	async #association(entry: Admission): Promise<(() => boolean) | null> {
-		const result = await this.#mount.verify(entry.fixture.evidence, entry.binding);
+		const result = await this.#mount.verify(entry.peer.evidence, entry.binding);
 		if (result.state === "changed") this.revoke(entry.offer.id);
 		return result.state === "verified" ? result.final : null;
 	}
@@ -223,12 +224,12 @@ export class ObservationAdmissionsV0 {
 			entry?.phase.state !== "installing" ||
 			entry.phase.install !== install ||
 			ack.installation !== install ||
-			!entry.fixture.verifies(ack)
+			!entry.peer.verifies(ack)
 		)
 			return false;
 		const prior = entry.phase;
 		const final = await this.#association(entry);
-		if (final === null || this.time() === null || entry.phase !== prior || !entry.fixture.verifies(ack) || !final())
+		if (final === null || this.time() === null || entry.phase !== prior || !entry.peer.verifies(ack) || !final())
 			return false;
 		entry.phase = { state: "active", deadline: prior.deadline, ack };
 		return true;
@@ -260,8 +261,9 @@ export class ObservationAdmissionsV0 {
 			const phase = entry.phase;
 			const dispatch = await this.#turn(entry, () => {
 				const current = this.time();
-				if (!current || phase !== entry.phase || !permitted()) return null;
-				const result = entry.fixture.readLifecycle(phase.ack);
+				if (!current || phase !== entry.phase || !permitted() || this.time() === null || entry.phase !== phase)
+					return null;
+				const result = entry.peer.readLifecycle(phase.ack);
 				if (result === null) return null;
 				entry.nextRead = current.awakeAfter + minReadIntervalMs + 1;
 				return { current, result };
@@ -278,10 +280,11 @@ export class ObservationAdmissionsV0 {
 					})) === true
 				);
 			}
+			// Release the single verification lane during IPC. Re-enter it for a fresh O1 checkpoint before delivery.
 			const sample = await result;
 			const receipt = this.time();
 			if (!sample || !receipt || phase !== entry.phase) {
-				if (receipt) entry.nextRead = receipt.awakeAfter + 10001;
+				if (receipt) entry.nextRead = receipt.awakeAfter + backoffMs;
 				return false;
 			}
 			return (
@@ -303,6 +306,7 @@ export class ObservationAdmissionsV0 {
 						assemblyMs: assembly.awakeAfter,
 						sampleAgeUpperMs: assembly.upper - current.lower,
 					};
+					if (!permitted() || !this.active(id) || entry.phase !== phase) return false;
 					deliver(value.lifecycle, value);
 					return true;
 				})) === true
@@ -323,11 +327,11 @@ export class ObservationAdmissionsV0 {
 						if (!now || entry.phase.state !== "active") return resolve(null);
 						const final = await this.#association(entry);
 						if (!final || !this.time() || !final()) {
-							entry.nextRead = now.awakeAfter + 10001;
+							entry.nextRead = now.awakeAfter + backoffMs;
 							return resolve(null);
 						}
 						const value = commit();
-						if (value === null) entry.nextRead = now.awakeAfter + 10001;
+						if (value === null) entry.nextRead = now.awakeAfter + backoffMs;
 						resolve(value);
 					} catch {
 						resolve(null);
@@ -345,7 +349,7 @@ export class ObservationAdmissionsV0 {
 		delete entry.demand;
 		entry.phase = { state: "retired" };
 		this.#admissions.delete(id);
-		entry.fixture.retire(entry.offer);
+		entry.peer.retire(entry.offer);
 		entry.release();
 		return true;
 	}

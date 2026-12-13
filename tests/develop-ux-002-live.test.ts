@@ -109,6 +109,13 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		): Promise<any> => broker.handle({ method, route: route.split("/"), query: "", grant, body });
 		const runsEnded = () =>
 			broker.transcript.view(0).items.filter((item) => item.kind === "run" && item.state === "ended").length;
+		const generation = broker.observation.observe();
+		expect(generation).not.toBeNull();
+		expect(broker.observation.capture(generation!, 1)).toEqual({
+			sequence: 1,
+			lifecycle: "idle",
+			transitionAgeMs: null,
+		});
 		const issued = broker.issuePairingCode({ control: true });
 		expect(issued.authority).toMatchObject({
 			workspaceRoot: cwd,
@@ -154,6 +161,10 @@ describe("Everyday over a real attachment and store (a stand-in boundary: author
 		);
 		const liveRunId = session.runStartId;
 		expect(liveRunId).not.toBeNull();
+		expect(broker.observation.capture(generation!, 2)).toMatchObject({
+			lifecycle: "active",
+			transitionAgeMs: expect.any(Number),
+		});
 		expect((await call("GET", "interrupt/target", null, grant)).body).toMatchObject({ targetTurnId: null });
 		expect((await call("GET", "status", null, grant)).body.offers.stop).toEqual({
 			offered: false,

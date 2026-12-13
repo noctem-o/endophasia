@@ -301,6 +301,13 @@ describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and 
 		});
 
 		await fx.adapter.open();
+		const generation = broker.observation.observe();
+		expect(generation).not.toBeNull();
+		expect(broker.observation.capture(generation!, 1)).toEqual({
+			sequence: 1,
+			lifecycle: "idle",
+			transitionAgeMs: null,
+		});
 		const issued = broker.issuePairingCode({ control: true });
 		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
 		expect(paired.status).toBe(200);

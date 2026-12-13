@@ -368,3 +368,55 @@ it("binds a side proof to the registered broker and isolates side EOF from v1", 
 	expect(await accepted.promise).toBe(id.attachmentId);
 	expect(detached).toBe(false);
 });
+
+it("requires invitation and burns a mismatched ticket without consuming ordinary join", async () => {
+	const { lstatSync } = await import("node:fs");
+	const { bootstrap } = await import("../runtime/observation/registration.ts");
+	const config = args(temp()),
+		{ directory } = config;
+	const service = await startEndoLiveAttachmentIpcV0(config);
+	cleanups.push(() => service.close());
+	await service.observe("a".repeat(36), (wire) => wire.close());
+	const invite = { folder: lstatSync(directory), text: readFileSync(join(directory, "invite"), "utf8") };
+	const id = identity(config.root, "b");
+	expect(await bootstrap(directory, { ...invite, text: "z".repeat(43) }, id)).toBeNull();
+	for (const change of [
+		{ attachmentId: "pi.other" },
+		{ launchId: "c".repeat(16) },
+		{ keyFingerprint: "d".repeat(32) },
+	]) {
+		const result = await bootstrap(directory, invite, id);
+		expect(result).not.toBeNull();
+		for (const presented of [{ ...id, ...change }, id]) {
+			const reply = await firstReply(
+				join(directory, "studio.sock"),
+				frame({ version: 1, kind: "register", invitation: result!.ticket, identity: presented }),
+			);
+			expect(reply).toMatchObject({ kind: "refused", error: "ipc-registration-refused" });
+		}
+	}
+	const joined = await joinEndoLiveAttachmentIpcV0({
+		directory,
+		identity: id,
+		broker: {
+			async handle() {
+				return status(id);
+			},
+		},
+		onDetach() {},
+	});
+	await joined.close();
+});
+
+it("leaves a replaced side endpoint intact at shutdown", async () => {
+	const { renameSync, writeFileSync } = await import("node:fs");
+	const config = args(temp());
+	const service = await startEndoLiveAttachmentIpcV0(config);
+	cleanups.push(() => service.close());
+	const close = await service.observe("a".repeat(36), (w) => w.close());
+	const path = join(config.directory, "observe");
+	renameSync(path, join(config.directory, "original"));
+	writeFileSync(path, "replacement");
+	await close();
+	expect(readFileSync(path, "utf8")).toBe("replacement");
+});

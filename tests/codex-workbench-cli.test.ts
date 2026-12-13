@@ -496,3 +496,102 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		expect(await term.exit).toBe(0);
 	}, 60_000);
 });
+
+it.skipIf(!hasScript)(
+	"admits an explicitly joined synthetic Codex from two terminals without issuing native RPCs",
+	async () => {
+		const base = temp("cl-");
+		const root = join(base, "r"),
+			cwd = join(base, "p"),
+			directory = join(base, "j");
+		mkdirSync(root, { mode: 0o700 });
+		mkdirSync(cwd, { mode: 0o700 });
+		const { initEndoEventStoreV0 } = await import("../storage/store-format-write.ts");
+		const { enrollEndoStoreIdentityV0 } = await import("../storage/store-identity.ts");
+		const { DevelopTasksStoreV0 } = await import("../storage/develop-tasks.ts");
+		const { createHash, randomBytes } = await import("node:crypto");
+		initEndoEventStoreV0(root);
+		expect((await enrollEndoStoreIdentityV0(root, { kind: "commissioned-new" }, true)).state).toBe("enrolled");
+		expect(spawnSync("git", ["init", "-q", cwd]).status).toBe(0);
+		const project = new DevelopTasksStoreV0(root).registerProject({
+			name: "fixture",
+			path: cwd,
+			observedGitRoot: cwd,
+		});
+		if (!project.ok) throw Error("project");
+		const wire = join(base, "native.jsonl");
+		const env = {
+			...process.env,
+			HOME: base,
+			XDG_DATA_HOME: join(base, "data"),
+			XDG_CONFIG_HOME: join(base, "config"),
+			FAKE_CODEX_LOG_FILE: wire,
+		};
+		const start = (...args: string[]) =>
+			new Pty(
+				[
+					process.execPath,
+					process.env.ENDO_OBSERVATION_CLI ?? CLI,
+					...args,
+					"--root",
+					root,
+					"--project",
+					project.value.id,
+					"--join",
+					directory,
+				]
+					.map(sq)
+					.join(" "),
+				env,
+			);
+		const host = start("studio");
+		const origin = (await host.waitFor(/independent Coordinator observation .*: (http:\/\/127\.0\.0\.1:\d+)\//))[1]!;
+		const broker = start("codex", "session", "--workbench", "--cwd", cwd, "--executable", FAKE_CODEX);
+		await broker.waitFor(/joined Studio as/);
+		const initial = readFileSync(wire);
+		broker.type("observe connect");
+		host.type((await host.waitFor(/Type (observe request [a-f0-9-]{36})/, 5000))[1]!);
+		const allow = (await broker.waitFor(/Type (observe allow [a-f0-9-]{36})/, 5000))[1]!;
+		const post = async (path: string, body: object, credential?: string) =>
+			fetch(origin + path, {
+				method: "POST",
+				headers: {
+					origin,
+					"content-type": "application/json",
+					...(credential ? { authorization: `Bearer ${credential}` } : {}),
+				},
+				body: JSON.stringify(body),
+			});
+		const secret = randomBytes(32).toString("base64url"),
+			commitment = createHash("sha256").update(secret).digest("hex");
+		expect((await post("/auth/challenge", { commitment })).status).toBe(404);
+		broker.type(allow);
+		const id = (await host.waitFor(/admitted ([a-f0-9-]{36})/))[1]!;
+		const { code } = (await (await post("/auth/challenge", { commitment })).json()) as { code: string };
+		host.type(`observe allow ${code}`);
+		await host.waitFor(/view approved/);
+		const { credential, rows } = (await (await post("/auth/exchange", { code, secret })).json()) as {
+			credential: string;
+			rows: string[];
+		};
+		const read = () => post("/read/lifecycle", { row: rows[0] }, credential);
+		const value = await (await read()).json();
+		expect(value).toMatchObject({
+			lifecycle: "idle",
+			source: "broker-held",
+			sequence: 1,
+			connection: "connected",
+			transitionAgeMs: null,
+		});
+		expect(readFileSync(wire)).toEqual(initial);
+		host.type(`observe revoke ${id}`);
+		await host.waitFor(/observation: revoked/);
+		expect((await read()).status).toBe(404);
+		await broker.waitFor(/unavailable or retired/);
+		broker.type("quit");
+		await broker.exit;
+		host.child.stdin.write("\x03");
+		await host.exit;
+	},
+	60000,
+);

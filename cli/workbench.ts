@@ -393,6 +393,16 @@ export async function startWorkbenchV0(
 		if (options.joinDirectory !== undefined) {
 			const { joinEndoWorkbenchStudioV0 } = await import("./studio-join.ts");
 			joined = await joinEndoWorkbenchStudioV0({
+				...(process.stdin.isTTY && options.projectId
+					? {
+							observation: {
+								project: options.projectId,
+								checkout: options.cwd,
+								source: broker.observation,
+								write,
+							},
+						}
+					: {}),
 				directory: options.joinDirectory,
 				identity: {
 					attachmentId: session.owner.attachment,
@@ -517,6 +527,7 @@ export async function startWorkbenchV0(
 	input.on("line", (line) => {
 		const words = line.trim().split(/\s+/);
 		if (line.trim() === "pair") showCode();
+		else if (line.trim().startsWith("observe ") && joinActive) joined?.observationCommand?.(line.trim());
 		else if (line.trim() === "unjoin" && joinActive) void joined?.close();
 		// A new terminal authorisation for session control: a new code, with what it grants said above it. Never a renewal of an old grant.
 		else if (line.trim() === "control") showCode(true);

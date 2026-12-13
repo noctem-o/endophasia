@@ -451,6 +451,13 @@ describe("CodexWorkbenchBrokerV0 — authority, privacy, wire validation, and ne
 				return { approved: false, reason: "the terminal is never asked in Everyday" };
 			},
 		});
+		const generation = broker.observation.observe();
+		expect(generation).not.toBeNull();
+		expect(broker.observation.capture(generation!, 1)).toEqual({
+			sequence: 1,
+			lifecycle: "idle",
+			transitionAgeMs: null,
+		});
 		const issued = broker.issuePairingCode({ control: true });
 		expect(issued.authority).toMatchObject({ operations: ["prompt", "steer", "interrupt"], maxSends: null });
 		const paired = await broker.handle({

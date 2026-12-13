@@ -148,9 +148,14 @@ export class ObservationPresentationsV0 {
 		return secretPattern.test(credential) && this.#views.delete(hash(credential).toString("hex"));
 	}
 
-	revokeCode(code: string): void {
-		this.#pending.delete(code);
-		for (const [key, view] of this.#views) if (view.code === code) this.#views.delete(key);
+	revokeCode(code: string): boolean {
+		let found = this.#pending.delete(code);
+		for (const [key, view] of this.#views)
+			if (view.code === code) {
+				this.#views.delete(key);
+				found = true;
+			}
+		return found;
 	}
 
 	revokeAll(): void {

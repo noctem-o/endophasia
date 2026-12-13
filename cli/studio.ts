@@ -267,7 +267,7 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 	if (args.observationProject !== undefined) {
 		try {
 			const { startStudioObservationV0 } = await import("../runtime/observation/studio.ts");
-			observation = await startStudioObservationV0(args.root, args.observationProject);
+			observation = await startStudioObservationV0(args.root, args.observationProject, relay!.observe);
 		} catch {
 			process.stderr.write(
 				"studio: observation unavailable; could not verify or start the selected observation mount\n",
@@ -299,9 +299,7 @@ export async function studioCommand(argv: readonly string[]): Promise<void> {
 	if (relay !== undefined)
 		process.stderr.write("studio: terminals may explicitly join this window using the same --join directory\n");
 	if (observation !== undefined)
-		process.stderr.write(
-			`studio: independent Coordinator observation (no production transport): ${observation.origin}/\n`,
-		);
+		process.stderr.write(`studio: independent Coordinator observation (lifecycle only): ${observation.origin}/\n`);
 	const modeWord = relay === undefined ? "read-only" : "joined attachments";
 	process.stdout.write(`Endophasia Studio (${modeWord}, loopback only): ${server.baseUrl}/\n`);
 	await stopped;

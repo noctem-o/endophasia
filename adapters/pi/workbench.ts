@@ -1,3 +1,4 @@
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 // The workbench broker: the ONLY writable boundary of the DEVELOP workbench. It lives in the attached process (`endo harness attach
 // --workbench`), beside the Pi child it launched, and controls nothing else: it never attaches to a Pi another tool started.
 //
@@ -145,6 +146,7 @@ export const ENDO_WORKBENCH_STATUS_SCHEMA_V0 = "endo.workbench-status.v0";
 /** What the broker needs of the attached session (PiSessionAttachmentV0 satisfies it). */
 export interface WorkbenchSessionV0 {
 	readonly piSessionId: string | null;
+	readonly connectionInstance?: string | null;
 	readonly sessionInformation?: EndoWorkbenchSessionInformationV0;
 	readonly fingerprint?: import("../../protocol/harness.ts").EndoHarnessFingerprintRecordV0;
 	readonly capabilityState?: import("../../protocol/harness.ts").EndoCapabilityStateV0;
@@ -382,6 +384,12 @@ const refuse = (status: number, error: string) => reply(status, { error });
 const NO_EXACT_PI_STOP = "Pi cannot interrupt an exact run from Studio. Use the attached terminal.";
 
 export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
+	readonly observation = new LifecycleSource(() => {
+		if (this.#disposed || this.#ended || this.#closing) return null;
+		const s = this.#o.session;
+		if (!s.live || !s.piSessionId || !s.connectionInstance) return null;
+		return { instance: JSON.stringify([s.connectionInstance, s.piSessionId]), active: s.runActive };
+	});
 	readonly launchId = randomBytes(8).toString("hex");
 	readonly transcript: LiveTranscriptV0;
 	/** Harness-neutral operational adapter boundary wrapping this Pi session (`endo.develop-adapter.v0`). */
@@ -550,6 +558,7 @@ export class WorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		// The desk records consequences when it finishes: a prompt still waiting for the terminal is withdrawn then too.
 		options.interventions?.onFinishing(() => this.beginClose());
 		options.session.onLiveEvent = (event) => {
+			this.observation.observe();
 			if (options.session.piSessionId !== this.#transcriptSession) this.transcript.clear();
 			this.transcript.push(event);
 			this.adapter.observePiLiveEvent(event);

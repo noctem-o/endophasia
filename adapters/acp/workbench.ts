@@ -1,3 +1,4 @@
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 // ACP v1 workbench broker: serves one governed live ACP v1 attachment to Endophasia Studio's DEVELOP workspace.
 //
 // Authority & security invariants (DEVELOP-ACP-LIVE-001):
@@ -484,6 +485,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		this.#stopObservations = this.#adapter.subscribeObservations((obs) => {
 			if (obs.body.kind === "lifecycle") {
+				this.observation.observe();
 				if (obs.body.event === "turn-started") {
 					if (pendingDispatchedPrompt !== null) {
 						const pending = pendingDispatchedPrompt;
@@ -540,6 +542,12 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		});
 	}
 
+	readonly observation = new LifecycleSource(() => {
+		if (this.#disposed || this.#ended || this.#closing) return null;
+		const s = this.#adapter;
+		if (s.runEpoch === null || !s.sessionId) return null;
+		return { instance: JSON.stringify([s.instanceId, s.sessionId]), active: s.runActive };
+	});
 	get launchId(): string {
 		return this.#adapter.launchId;
 	}

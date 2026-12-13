@@ -785,6 +785,16 @@ async function runCodexWorkbenchWithWriter(
 		if (args.joinDirectory !== undefined) {
 			const { joinEndoWorkbenchStudioV0 } = await import("./studio-join.ts");
 			joined = await joinEndoWorkbenchStudioV0({
+				...(process.stdin.isTTY && args.projectId
+					? {
+							observation: {
+								project: args.projectId,
+								checkout: args.projectScope,
+								source: broker.observation,
+								write,
+							},
+						}
+					: {}),
 				directory: args.joinDirectory,
 				identity: {
 					attachmentId: args.attachmentId,
@@ -905,6 +915,10 @@ async function runCodexWorkbenchWithWriter(
 			}
 			if (line === "revoke") {
 				revokeControl();
+				continue;
+			}
+			if (line.startsWith("observe ") && joinActive) {
+				joined?.observationCommand?.(line);
 				continue;
 			}
 			if (line === "unjoin" && joinActive) {

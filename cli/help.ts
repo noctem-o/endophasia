@@ -276,7 +276,8 @@ Arguments:
   --join directory       Linux only. Create a new owner-only directory for independently launched terminals. Use the same
                          directory with "endo develop --join", and keep the default Studio digest key in all terminals.
   --project id           With an explicit store and --join, also start the independent loopback observation shell for an
-                         enrolled E4 project. It does not observe joined agents or authorize control.
+                         enrolled E4 project. In a joined terminal with the same explicit project, use observe connect,
+                         then follow both terminal prompts. Lifecycle access never authorizes control.
   --omp-sessions dir     also show Oh My Pi's saved sessions from this directory (OMP's default is ~/.omp/agent/sessions; a
                          profile or --session-dir moves it). Read-only and metadata only: counts, states, OMP's tool names, model names,
                          never a message, a title or a path. It is a snapshot of OMP's files each time the page asks, not a

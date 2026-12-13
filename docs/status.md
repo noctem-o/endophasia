@@ -35,7 +35,7 @@ stop-outcome changes are on the research branch, not main. No heterogeneous buil
 **Paired DEVELOP session information:** the [implementation report](designs/develop-session-observation-001.md) documents
 the deterministic paired Studio slice: separate Codex cumulative and last-turn accounting, ACP's bounded native configuration,
 and configuration, resources and authority for the viewed attachment. This is not additional installed-provider acceptance.
-Coordinator remains recorded-only; [live admission](designs/coordinator-live-observation-001.md) is a proposal, not a capability.
+The Coordinator dashboard remains recorded-only. The separate opt-in [lifecycle transport](designs/coordinator-live-observation-001c.md) requires an enrolled project, explicit terminal admission and an independent read grant. Fleet display remains deferred.
 
 <a id="develop"></a>
 <a id="coordinate"></a>

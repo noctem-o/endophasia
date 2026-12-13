@@ -17,7 +17,7 @@ import { ObservationAdmissionsV0 } from "../runtime/observation/admission.ts";
 import { openObservationClock } from "../runtime/observation/clock.ts";
 import { hostLinks } from "../runtime/observation/host.ts";
 import { bindBroker } from "../runtime/observation/broker.ts";
-import { LifecycleSource } from "../runtime/observation/lifecycle.ts";
+import { LifecycleSource } from "../runtime/contracts/broker-lifecycle.ts";
 import { Wire } from "../runtime/observation/wire.ts";
 
 const target = "b".repeat(64),

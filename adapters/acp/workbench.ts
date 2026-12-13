@@ -1,4 +1,4 @@
-import { LifecycleSource } from "../../runtime/observation/lifecycle.ts";
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 // ACP v1 workbench broker: serves one governed live ACP v1 attachment to Endophasia Studio's DEVELOP workspace.
 //
 // Authority & security invariants (DEVELOP-ACP-LIVE-001):

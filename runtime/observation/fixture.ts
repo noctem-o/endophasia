@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { type FileHandle, open, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { Lifecycle } from "../contracts/broker-lifecycle.ts";
 import { type ObservationClock, type ObservationTime, observationSetupValid, observationTimeValid } from "./clock.ts";
 import { type FixtureCheckoutEvidence, fileIdentity } from "./verification.ts";
 
-export type Lifecycle = "active" | "idle" | "unknown";
+export type { Lifecycle } from "../contracts/broker-lifecycle.ts";
 export type ObservationFlow = "host-request" | "terminal-initiated";
 export type ObservationOffer = Readonly<{
 	id: string;

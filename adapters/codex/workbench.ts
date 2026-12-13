@@ -1,4 +1,4 @@
-import { LifecycleSource } from "../../runtime/observation/lifecycle.ts";
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 // Codex workbench broker: serves a single governed live Codex App Server session to Endophasia Studio's DEVELOP workspace.
 //
 // Authority & security invariants (DEVELOP-CODEX-STUDIO-001):

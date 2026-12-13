@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Lifecycle } from "./fixture.ts";
+export type Lifecycle = "active" | "idle" | "unknown";
 
 export type Sample = { lifecycle: Lifecycle; transitionAgeMs: number | null; sequence: number };
 export type HeldState = { instance: string; active: boolean } | null;

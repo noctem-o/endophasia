@@ -65,7 +65,7 @@ Node 22 missed the last ordinary read on one peer (63 of 64 delivered). The exac
 | --- | --- |
 | 02, 03 | Mounted-store, primary and sibling regressions, host-confirmed PTY and terminal-push child, one-sided and expired install checks. Sibling substitution is tested at the substrate. |
 | 05, 06, 13, 14 | Three actual workbenches with synthetic runtimes, exact delivered keys, unchanged native logs, unapproved and revoked reads, isolated view scope. Further independent wire mutation and system-level credential/network tracing remain open. |
-| 07, 08, 09 | Independent child holds a sample across revocation, then re-admits and rotates runtime. Registration retirement, host restart, mount replacement and injected clock tests complement it. A full permutation of six-stage barriers and actual suspend are unverified. |
+| 07, 08, 09 | Independent child holds a sample across revocation, then re-admits and rotates runtime. Registration retirement, host restart, mount replacement and injected clock tests complement it. Private dual-runtime fixtures also covered 14 process schedules, including revoke after receipt, view closure, remote notice, duplicate and obsolete replies, independent clock jumps and broker death. Exhaustive ordering and actual suspend remain unverified. |
 | 10 | Initial unknown age, observed Pi transition, separate receipt/assembly and fresh sample semantics. Browser elapsed-time policy remains open. |
 | 12 | Fixed buffers and bounded state, descriptor replacement, pressure measurements. Kernel buffers and sustained hostile-load behavior are unmeasured. |
 | 15 | Four pairings with the archived merge on both runtimes, ticket mismatch and fallback fixtures, storage and adjacent regressions. Hosted results tracked on the PR. |

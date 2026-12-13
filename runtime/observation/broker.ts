@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import type { LifecycleSource } from "../contracts/broker-lifecycle.ts";
 import {
 	OBSERVATION_DEFAULT_MS,
 	type ObservationTime,
@@ -7,7 +8,6 @@ import {
 	observationTimeValid,
 	openObservationClock,
 } from "./clock.ts";
-import type { LifecycleSource } from "./lifecycle.ts";
 import type { BrokerProof } from "./registration.ts";
 import { fileIdentity } from "./verification.ts";
 import type { Wire } from "./wire.ts";

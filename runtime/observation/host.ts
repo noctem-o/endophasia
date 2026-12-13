@@ -1,7 +1,7 @@
+import type { Sample } from "../contracts/broker-lifecycle.ts";
 import type { ObservationAdmissionsV0, ObservationPeer } from "./admission.ts";
 import { OBSERVATION_DEFAULT_MS } from "./clock.ts";
 import type { FixtureAck, FixtureApproval, FixtureIntent, ObservationOffer } from "./fixture.ts";
-import type { Sample } from "./lifecycle.ts";
 import type { HostLink } from "./registration.ts";
 
 const uuid = /^[a-f0-9-]{36}$/;

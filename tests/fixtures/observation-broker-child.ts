@@ -1,6 +1,6 @@
 import { joinEndoLiveAttachmentIpcV0 } from "../../cockpit-http/live-attachment-ipc.ts";
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 import { bindBroker } from "../../runtime/observation/broker.ts";
-import { LifecycleSource } from "../../runtime/observation/lifecycle.ts";
 import { Wire } from "../../runtime/observation/wire.ts";
 
 const [directory, root, checkout, project] = process.argv.slice(2);

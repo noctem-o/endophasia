@@ -1,4 +1,4 @@
-import { LifecycleSource } from "../../runtime/observation/lifecycle.ts";
+import { LifecycleSource } from "../../runtime/contracts/broker-lifecycle.ts";
 // The workbench broker: the ONLY writable boundary of the DEVELOP workbench. It lives in the attached process (`endo harness attach
 // --workbench`), beside the Pi child it launched, and controls nothing else: it never attaches to a Pi another tool started.
 //

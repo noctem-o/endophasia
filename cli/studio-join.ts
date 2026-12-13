@@ -10,8 +10,8 @@ import {
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import type { EndoLiveIpcRegistrationV0 } from "../protocol/live-attachment-ipc.ts";
 import type { EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import type { LifecycleSource } from "../runtime/contracts/broker-lifecycle.ts";
 import { bindBroker } from "../runtime/observation/broker.ts";
-import type { LifecycleSource } from "../runtime/observation/lifecycle.ts";
 import { readEndoDigestKeyV0 } from "../storage/digest-key.ts";
 
 export function createEndoStudioJoinV0(directory: string, root: string) {

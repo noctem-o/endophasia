@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Sample } from "../contracts/broker-lifecycle.ts";
 import {
 	type ObservationClock,
 	type ObservationTime,
@@ -16,7 +17,6 @@ import type {
 	ObservationOffer,
 	SyntheticAttachmentV0,
 } from "./fixture.ts";
-import type { Sample } from "./lifecycle.ts";
 import { type ObservationMountV0, pinProofDirectories } from "./mount.ts";
 
 const slotLimit = 16;

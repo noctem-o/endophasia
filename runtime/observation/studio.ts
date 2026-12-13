@@ -1,15 +1,22 @@
 import { createInterface, type Interface } from "node:readline";
 import { ObservationAdmissionsV0 } from "./admission.ts";
 import { openObservationClock } from "./clock.ts";
+import { hostLinks } from "./host.ts";
 import { startObservationIngressV0 } from "./ingress.ts";
 import { ObservationMountV0 } from "./mount.ts";
+import type { HostLink } from "./registration.ts";
 
-export async function startStudioObservationV0(root: string, projectId: string) {
+export async function startStudioObservationV0(
+	root: string,
+	projectId: string,
+	observe: (host: string, accept: HostLink) => Promise<() => Promise<void>>,
+) {
 	const mount = await ObservationMountV0.open(root, projectId);
 	if (mount === null) throw new Error("observation mount unavailable");
 	let uptime: ReturnType<typeof openObservationClock> | undefined;
 	let book: ObservationAdmissionsV0 | undefined;
 	let terminal: Interface | undefined;
+	let closeLinks: (() => Promise<void>) | undefined;
 	let closeIngress: (() => Promise<void>) | undefined;
 	try {
 		uptime = openObservationClock();
@@ -23,9 +30,19 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 			);
 		});
 		closeIngress = ingress.close;
+		const links = hostLinks(book, projectId, (text) => process.stderr.write(text));
+		closeLinks = await observe(book.incarnation, links.accept);
+		mount.onRetire(() => {
+			void closeLinks?.();
+		});
 		if (process.stdin.isTTY) {
 			terminal = createInterface({ input: process.stdin, terminal: false });
 			terminal.on("line", (line) => {
+				const request = /^observe request ([a-f0-9-]{36})$/.exec(line);
+				if (request) {
+					if (!links.request(request[1]!)) process.stderr.write("observation: request unavailable\n");
+					return;
+				}
 				const allowed = /^observe allow ([a-f0-9]{16})$/.exec(line);
 				const closed = /^observe close-view ([a-f0-9]{16})$/.exec(line);
 				const revoked = /^observe revoke ([a-f0-9-]{36})$/.exec(line);
@@ -53,6 +70,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 				terminal?.close();
 				mount.close();
 				uptime?.close();
+				await closeLinks?.();
 				await ingress.close();
 			},
 		};
@@ -61,6 +79,7 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 		book?.close();
 		uptime?.close();
 		mount.close();
+		await closeLinks?.();
 		await closeIngress?.();
 		throw error;
 	}

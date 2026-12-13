@@ -16,6 +16,7 @@ import type {
 	ObservationOffer,
 	SyntheticAttachmentV0,
 } from "./fixture.ts";
+import type { Sample } from "./lifecycle.ts";
 import { type ObservationMountV0, pinProofDirectories } from "./mount.ts";
 
 const slotLimit = 16;
@@ -28,10 +29,29 @@ type Phase =
 	| { readonly state: "active"; readonly deadline: number; readonly ack: FixtureAck }
 	| { readonly state: "retired" };
 
+export type ObservationPeer = Pick<
+	SyntheticAttachmentV0,
+	"closed" | "evidence" | "consumeIntent" | "consumeApproval" | "verifies" | "retire"
+> & {
+	readonly runtime: string;
+	readonly attachment: string;
+	readonly launch: string;
+	readonly registration: string;
+	readonly connection: string;
+	readLifecycle: (ack: FixtureAck) => Lifecycle | null | Promise<Sample | null>;
+};
+export type Publication = Sample & {
+	source: "broker-held";
+	connection: "connected";
+	receiptMs: number;
+	assemblyMs: number;
+	sampleAgeUpperMs: number;
+};
+type Delivery = (value: Lifecycle, sample?: Publication) => void;
 type Admission = {
 	readonly offer: ObservationOffer;
 	readonly anchor: ObservationTime;
-	readonly fixture: SyntheticAttachmentV0;
+	readonly fixture: ObservationPeer;
 	readonly binding: string;
 	readonly release: () => void;
 	phase: Phase;
@@ -99,20 +119,16 @@ export class ObservationAdmissionsV0 {
 		return now;
 	}
 
-	request(fixture: SyntheticAttachmentV0, duration?: number): Promise<ObservationOffer | null> {
+	request(fixture: ObservationPeer, duration?: number): Promise<ObservationOffer | null> {
 		return this.#offer(fixture, "host-request", duration);
 	}
 
-	acceptIntent(fixture: SyntheticAttachmentV0, intent: FixtureIntent): Promise<ObservationOffer | null> {
+	acceptIntent(fixture: ObservationPeer, intent: FixtureIntent): Promise<ObservationOffer | null> {
 		if (!fixture.consumeIntent(intent, this.incarnation)) return Promise.resolve(null);
 		return this.#offer(fixture, "terminal-initiated", intent.durationMs);
 	}
 
-	async #offer(
-		fixture: SyntheticAttachmentV0,
-		flow: ObservationFlow,
-		duration?: number,
-	): Promise<ObservationOffer | null> {
+	async #offer(fixture: ObservationPeer, flow: ObservationFlow, duration?: number): Promise<ObservationOffer | null> {
 		const durationMs = observationDuration(duration);
 		if (
 			this.time() === null ||
@@ -232,45 +248,94 @@ export class ObservationAdmissionsV0 {
 		return { now, active };
 	}
 
-	async read(id: string, permitted: () => boolean, deliver: (value: Lifecycle) => void): Promise<boolean> {
+	async read(id: string, permitted: () => boolean, deliver: Delivery): Promise<boolean> {
 		if (!permitted()) return false;
 		const now = this.time();
 		const entry = this.#admissions.get(id);
 		if (now === null || entry?.phase.state !== "active") return false;
 		if (entry.reading || entry.demand || now.awakeBefore < entry.nextRead)
 			return new Promise((resolve) => setImmediate(() => resolve(false)));
+		entry.reading = true;
+		try {
+			const phase = entry.phase;
+			const dispatch = await this.#turn(entry, () => {
+				const current = this.time();
+				if (!current || phase !== entry.phase || !permitted()) return null;
+				const result = entry.fixture.readLifecycle(phase.ack);
+				if (result === null) return null;
+				entry.nextRead = current.awakeAfter + minReadIntervalMs + 1;
+				return { current, result };
+			});
+			if (!dispatch) return false;
+			const { current, result } = dispatch;
+			if (typeof result === "string") {
+				// Synchronous test sources still require a fresh final checkpoint.
+				return (
+					(await this.#turn(entry, () => {
+						if (!permitted() || !this.time() || phase !== entry.phase) return false;
+						deliver(result);
+						return true;
+					})) === true
+				);
+			}
+			const sample = await result;
+			const receipt = this.time();
+			if (!sample || !receipt || phase !== entry.phase) {
+				if (receipt) entry.nextRead = receipt.awakeAfter + 10001;
+				return false;
+			}
+			return (
+				(await this.#turn(entry, () => {
+					if (!permitted() || phase !== entry.phase) return false;
+					const assembly = this.time();
+					if (
+						!assembly ||
+						phase !== entry.phase ||
+						assembly.awakeAfter + 1 - current.awakeBefore >= 2000 ||
+						assembly.upper - current.lower >= 2000
+					)
+						return false;
+					const value: Publication = {
+						...sample,
+						source: "broker-held",
+						connection: "connected",
+						receiptMs: receipt.awakeAfter,
+						assemblyMs: assembly.awakeAfter,
+						sampleAgeUpperMs: assembly.upper - current.lower,
+					};
+					deliver(value.lifecycle, value);
+					return true;
+				})) === true
+			);
+		} finally {
+			entry.reading = false;
+		}
+	}
+
+	#turn<T>(entry: Admission, commit: () => T): Promise<T | null> {
+		if (entry.phase.state !== "active" || entry.demand) return Promise.resolve(null);
 		return new Promise((resolve) => {
 			entry.demand = {
-				cancel: () => resolve(false),
+				cancel: () => resolve(null),
 				start: async () => {
 					try {
-						resolve(await this.#sample(entry, permitted, deliver));
+						const now = this.time();
+						if (!now || entry.phase.state !== "active") return resolve(null);
+						const final = await this.#association(entry);
+						if (!final || !this.time() || !final()) {
+							entry.nextRead = now.awakeAfter + 10001;
+							return resolve(null);
+						}
+						const value = commit();
+						if (value === null) entry.nextRead = now.awakeAfter + 10001;
+						resolve(value);
 					} catch {
-						resolve(false);
+						resolve(null);
 					}
 				},
 			};
 			this.#schedule();
 		});
-	}
-	async #sample(entry: Admission, permitted: () => boolean, deliver: (value: Lifecycle) => void): Promise<boolean> {
-		const now = this.time();
-		if (now === null || entry.phase.state !== "active") return false;
-		entry.nextRead = now.awakeAfter + 10_001;
-		const phase = entry.phase;
-		entry.reading = true;
-		try {
-			const final = await this.#association(entry);
-			const current = this.time();
-			if (final === null || current === null || entry.phase !== phase || !permitted() || !final()) return false;
-			entry.nextRead = current.awakeAfter + minReadIntervalMs + 1;
-			const value = entry.fixture.readLifecycle(phase.ack);
-			if (value === null || this.time() === null || entry.phase !== phase || !permitted() || !final()) return false;
-			deliver(value);
-			return true;
-		} finally {
-			entry.reading = false;
-		}
 	}
 
 	revoke(id: string): boolean {

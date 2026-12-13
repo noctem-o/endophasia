@@ -301,6 +301,7 @@ export async function startEndoLiveAttachmentIpcV0(options: {
 }
 
 export interface EndoJoinedAttachmentV0 {
+	observationCommand?: (line: string) => void;
 	readonly selector: EndoLiveAttachmentSelectorV0;
 	readonly closed: Promise<void>;
 	close(reason?: "closed" | "unavailable"): Promise<void>;

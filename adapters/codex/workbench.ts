@@ -1,3 +1,4 @@
+import { LifecycleSource } from "../../runtime/observation/lifecycle.ts";
 // Codex workbench broker: serves a single governed live Codex App Server session to Endophasia Studio's DEVELOP workspace.
 //
 // Authority & security invariants (DEVELOP-CODEX-STUDIO-001):
@@ -587,6 +588,7 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			this.transcript.pushObservation(obs, { fileChangeCount });
 
 			if (obs.body.kind === "lifecycle") {
+				this.observation.observe();
 				if (
 					obs.body.event === "turn-completed" ||
 					obs.body.event === "turn-interrupted" ||
@@ -628,6 +630,12 @@ export class CodexWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		});
 	}
 
+	readonly observation = new LifecycleSource(() => {
+		if (this.#disposed || this.#ended || this.#closing) return null;
+		const s = this.#adapter;
+		if (s.runEpoch === null || !s.threadId) return null;
+		return { instance: JSON.stringify([s.instanceId, s.threadId]), active: s.activeTurnId !== null };
+	});
 	get launchId(): string {
 		return this.#adapter.launchId;
 	}

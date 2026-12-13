@@ -6,7 +6,7 @@ const bodyLimit = 1_024;
 const responseLimit = 4_096;
 const wireMs = 2_000;
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Coordinator Observation</title>
-<h1>Coordinator Observation</h1><p>This independent local view can show explicitly admitted synthetic lifecycle only.</p>
+<h1>Coordinator Observation</h1><p>This independent local view can show explicitly admitted lifecycle only.</p>
 <button id="request">Request view</button> <button id="confirm">Complete terminal approval</button>
 <button id="read">Read first authorized row</button> <button id="close">Close view</button>
 <output id="status"></output><script src="/observation.js" defer></script></html>`;
@@ -41,7 +41,7 @@ bind("read", async () => {
   if (!credential || !rows.length) throw new Error();
   const current = credential;
   const value = await post("/read/lifecycle", {row:rows[0]});
-  if (current === credential) status.textContent = "Synthetic sample: " + value.lifecycle;
+  if (current === credential) status.textContent = value.source === "synthetic" ? "Synthetic sample: " + value.lifecycle : "One-time lifecycle sample received. Live display unavailable.";
 });
 const clear = () => {
   credential = secret = code = undefined;
@@ -166,8 +166,8 @@ export async function startObservationIngressV0(
 		if (id === null) return refused(res);
 		const permitted = () => !res.destroyed && !res.writableEnded && presentations.row(credential, row) === id;
 		if (
-			!(await book.read(id, permitted, (lifecycle) =>
-				send(res, 200, JSON.stringify({ lifecycle, source: "synthetic" })),
+			!(await book.read(id, permitted, (lifecycle, sample) =>
+				send(res, 200, JSON.stringify(sample ?? { lifecycle, source: "synthetic" })),
 			))
 		)
 			refused(res);

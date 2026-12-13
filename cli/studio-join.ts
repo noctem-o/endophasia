@@ -10,6 +10,8 @@ import {
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import type { EndoLiveIpcRegistrationV0 } from "../protocol/live-attachment-ipc.ts";
 import type { EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
+import { bindBroker } from "../runtime/observation/broker.ts";
+import type { LifecycleSource } from "../runtime/observation/lifecycle.ts";
 import { readEndoDigestKeyV0 } from "../storage/digest-key.ts";
 
 export function createEndoStudioJoinV0(directory: string, root: string) {
@@ -36,7 +38,8 @@ export function checkEndoWorkbenchJoinV0(directory: string): void {
 	readStudioJoinKey();
 }
 
-export function joinEndoWorkbenchStudioV0(args: {
+export async function joinEndoWorkbenchStudioV0(args: {
+	observation?: { project: string; checkout: string; source: LifecycleSource; write: (text: string) => void };
 	directory: string;
 	identity: Omit<EndoLiveIpcRegistrationV0, "keyFingerprint">;
 	broker: EndoCockpitWorkbenchV0;
@@ -47,7 +50,22 @@ export function joinEndoWorkbenchStudioV0(args: {
 	const aliases = cockpitAliasesV0(key);
 	args.onAlias((id) => aliases.id(id));
 	const { root, model } = args.identity;
-	return joinEndoLiveAttachmentIpcV0({
+	let observation: ReturnType<typeof bindBroker> | undefined;
+	const o = args.observation;
+	const joined = await joinEndoLiveAttachmentIpcV0({
+		...(o
+			? {
+					onProof: (proof: import("../runtime/observation/registration.ts").BrokerProof | null) => {
+						try {
+							if (proof) observation = bindBroker(proof, o.project, root, o.checkout, o.source, o.write);
+						} catch {
+							/* v1 remains available */
+						}
+						if (!observation) o.write("observation: unavailable, Studio join remains active\n");
+						return () => observation?.close();
+					},
+				}
+			: {}),
 		directory: args.directory,
 		identity: {
 			...args.identity,
@@ -58,4 +76,5 @@ export function joinEndoWorkbenchStudioV0(args: {
 		broker: args.broker,
 		onDetach: args.onDetach,
 	});
+	return { ...joined, observationCommand: (line: string) => observation?.command(line) };
 }

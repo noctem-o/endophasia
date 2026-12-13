@@ -697,6 +697,6 @@ it("paces failed verification and gives each ready admission one turn", async ()
 		);
 	expect(await Promise.all(ids.map(read))).toEqual([false, ...Array(15).fill(true)]);
 	expect(await read(ids[0]!)).toBe(false);
-	expect(verify).toHaveBeenCalledTimes(16);
+	expect(verify).toHaveBeenCalledTimes(31);
 	verify.mockRestore();
 });

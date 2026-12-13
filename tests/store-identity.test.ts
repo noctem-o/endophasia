@@ -268,7 +268,7 @@ it("cleans a losing recovery's own stage but refuses a different trusted UUID", 
 	expect(await enrollEndoStoreIdentityV0(root, newLineage, true)).toMatchObject({ state: "conflict" });
 });
 
-it("cannot issue a receipt while a different publisher is stopped with its stage linked", async () => {
+it("refuses a timed-out contender without stranding a slow publisher", async () => {
 	const root = scratch();
 	const waiting = worker(root, "before-stage");
 	expect(await waiting.next()).toBe("before-stage");
@@ -279,10 +279,31 @@ it("cannot issue a receipt while a different publisher is stopped with its stage
 	expect(await waiting.done).toEqual({ code: 1, signal: null });
 	expect(inspectEndoStoreIdentityV0(root)).toMatchObject({ state: "incomplete-enrollment" });
 	expect(lstatSync(join(root, NAME), { bigint: true }).nlink).toBe(2n);
+	const remaining = stages(root);
 	publishing.proceed();
-	expect(JSON.parse((await publishing.next()) as string)).toMatchObject({ state: "incomplete-enrollment" });
-	expect(await publishing.done).toEqual({ code: 1, signal: null });
-	expect(stages(root)).toHaveLength(1);
+	const winner = JSON.parse((await publishing.next()) as string);
+	expect({ remaining: remaining.length, winner: winner.state, exit: await publishing.done }).toEqual({
+		remaining: 1,
+		winner: "enrolled",
+		exit: { code: 0, signal: null },
+	});
+	expect(stages(root)).toEqual([]);
+});
+
+it("requires the converging loser to sync the actual winning inode", async () => {
+	const root = scratch();
+	const loser = worker(root, "before-stage", "", "existing-file");
+	expect(await loser.next()).toBe("before-stage");
+	const winner = await enrollEndoStoreIdentityV0(root, adopt, true);
+	expect(winner).toMatchObject({ state: "enrolled", published: true });
+	loser.proceed();
+	expect(JSON.parse((await loser.next()) as string)).toMatchObject({
+		state: "incomplete-enrollment",
+		detail: expect.stringContaining("fsync failed at existing-file (EIO)"),
+	});
+	expect(await loser.done).toEqual({ code: 1, signal: null });
+	expect(stages(root)).toEqual([]);
+	expect(await enrollEndoStoreIdentityV0(root, adopt, true)).toEqual({ ...winner, published: false });
 });
 
 it.each([

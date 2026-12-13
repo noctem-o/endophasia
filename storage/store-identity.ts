@@ -77,10 +77,16 @@ function errorCode(error: unknown): string | undefined {
 	return (error as NodeJS.ErrnoException).code;
 }
 
-function hasEntry(path: string, matches: (name: string) => boolean): boolean {
+type EntryBudget = { left: number; exceeded: boolean };
+
+function hasEntry(path: string, matches: (name: string) => boolean, budget?: EntryBudget): boolean {
 	const dir = opendirSync(path);
 	try {
 		for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+			if (budget !== undefined && --budget.left < 0) {
+				budget.exceeded = true;
+				refuse("format-unavailable", "Store namespace exceeded the verification budget.");
+			}
 			if (matches(entry.name)) return true;
 		}
 		return false;
@@ -93,23 +99,23 @@ function sameInode(a: BigIntStats, b: BigIntStats): boolean {
 	return a.dev === b.dev && a.ino === b.ino;
 }
 
-function established(path: string): string {
-	let barrier = inspectEndoStoreBarrierV0(path);
+function established(path: string, budget?: EntryBudget): string {
+	let barrier = inspectEndoStoreBarrierV0(path, budget !== undefined);
 	for (let attempt = 0; barrier.state === "barrier-contended" && attempt < 7; attempt += 1)
-		barrier = inspectEndoStoreBarrierV0(path);
+		barrier = inspectEndoStoreBarrierV0(path, budget !== undefined);
 	if (barrier.state !== "e4-sentinel-only" || barrier.witness !== "present" || barrier.residue.length !== 0)
 		refuse("format-unavailable", "Identity requires E4 sentinel-only, a matching witness and no barrier residue.");
 	const paths = endoStoreFormatPathsV0(path);
 	if (
 		lstatSync(paths.legacy, { throwIfNoEntry: false }) !== undefined ||
-		hasEntry(paths.events, (name) => ENDO_FORMAT_TEMP_V0.test(name)) ||
-		hasEntry(paths.streams, (name) => ENDO_WITNESS_TEMP_V0.test(name))
+		hasEntry(paths.events, (name) => ENDO_FORMAT_TEMP_V0.test(name), budget) ||
+		hasEntry(paths.streams, (name) => ENDO_WITNESS_TEMP_V0.test(name), budget)
 	)
 		refuse("format-unavailable", "Inspect the unexpected legacy log or E4 initialization residue before enrollment.");
 	return barrier.raw;
 }
 
-function pinRoot(input: string) {
+function pinRoot(input: string, budget?: EntryBudget) {
 	if (process.platform !== "linux" || process.geteuid === undefined)
 		refuse("format-unavailable", "Store identity requires local Linux with procfs.");
 	const path = resolve(input);
@@ -120,7 +126,7 @@ function pinRoot(input: string) {
 			refuse("format-unavailable", "Use an owned store directory, not a symlink or group/other-writable root.");
 	};
 	checkDirectory(before);
-	const sentinel = established(path);
+	const sentinel = established(path, budget);
 	const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 	try {
 		const pinned = fstatSync(fd, { bigint: true });
@@ -135,12 +141,12 @@ function pinRoot(input: string) {
 		};
 		const checkFormat = () => {
 			checkBinding();
-			if (established(`${directory}/.`) !== sentinel)
+			if (established(`${directory}/.`, budget) !== sentinel)
 				refuse("format-unavailable", "E4 sentinel changed during the identity operation.");
 			checkBinding();
 		};
 		checkFormat();
-		return { fd, directory, owner, checkFormat, checkBinding };
+		return { fd, directory, owner, checkFormat, checkBinding, budget };
 	} catch (error) {
 		closeSync(fd);
 		throw error;
@@ -196,7 +202,7 @@ function openIdentity(root: PinnedRoot): NamedIdentity | null {
 }
 
 function inspectPinned(root: PinnedRoot, use?: (file: NamedIdentity) => void): IdentityStanding {
-	const hasResidue = () => hasEntry(root.directory, (name) => name.startsWith(RESIDUE_PREFIX));
+	const hasResidue = () => hasEntry(root.directory, (name) => name.startsWith(RESIDUE_PREFIX), root.budget);
 	root.checkFormat();
 	if (hasResidue()) return { state: "incomplete-enrollment", detail: RESIDUE_GUIDANCE };
 	const file = openIdentity(root);
@@ -232,16 +238,28 @@ function failure(error: unknown, state: Refusal["state"], detail: string): Refus
 	return { state, detail: code === undefined ? detail : `${detail} (${code})` };
 }
 
-export function inspectEndoStoreIdentityV0(input: string): IdentityStanding {
+function inspectIdentity(input: string, budget?: EntryBudget): IdentityStanding {
 	let root: PinnedRoot | undefined;
 	try {
-		root = pinRoot(input);
+		root = pinRoot(input, budget);
 		return inspectPinned(root);
 	} catch (error) {
 		return failure(error, root === undefined ? "format-unavailable" : "conflict", "Could not verify store identity.");
 	} finally {
 		if (root !== undefined) closeSync(root.fd);
 	}
+}
+
+export function inspectEndoStoreIdentityV0(input: string): IdentityStanding {
+	return inspectIdentity(input);
+}
+
+export const ENDO_STORE_LIVE_ENTRY_LIMIT_V0 = 16_384;
+
+export function inspectEndoStoreIdentityForObservationV0(input: string) {
+	const budget = { left: ENDO_STORE_LIVE_ENTRY_LIMIT_V0, exceeded: false };
+	const standing = inspectIdentity(input, budget);
+	return budget.exceeded ? { state: "budget-exceeded" as const } : standing;
 }
 
 export async function enrollEndoStoreIdentityV0(
@@ -309,7 +327,14 @@ export async function enrollEndoStoreIdentityV0(
 			const staged = fstatSync(stageFd, { bigint: true });
 			const assertStage = (links: bigint) => {
 				const current = lstatSync(stage, { bigint: true, throwIfNoEntry: false });
-				if (current === undefined || !sameInode(staged, current) || current.nlink !== links)
+				if (
+					current === undefined ||
+					!sameInode(staged, current) ||
+					!current.isFile() ||
+					current.uid !== pin.owner ||
+					(current.mode & 0o7777n) !== 0o600n ||
+					current.nlink !== links
+				)
 					refuse("conflict", `The staging name or its links changed. ${RESIDUE_GUIDANCE}`);
 			};
 			writeFileSync(stageFd, encodeEndoStoreIdentityV0(candidate));
@@ -341,8 +366,14 @@ export async function enrollEndoStoreIdentityV0(
 						expectedInode = winner.info;
 						break;
 					}
-					if (winner.info.nlink !== 2n || performance.now() >= deadline)
+					if (winner.info.nlink !== 2n) refuse("incomplete-enrollment", RESIDUE_GUIDANCE);
+					if (performance.now() >= deadline) {
+						pin.checkFormat();
+						assertStage(1n);
+						unlinkSync(stage);
+						sync(pin.fd, "clean-directory");
 						refuse("incomplete-enrollment", RESIDUE_GUIDANCE);
+					}
 				} finally {
 					closeSync(winner.fd);
 				}
@@ -363,7 +394,7 @@ export async function enrollEndoStoreIdentityV0(
 				file.identity.storeUuid !== candidate
 			)
 				refuse("conflict", "STORE-IDENTITY changed before final verification.");
-			if (before.state === "valid") sync(file.fd, "existing-file");
+			if (!published) sync(file.fd, "existing-file");
 			sync(pin.fd, "clean-directory");
 		});
 		if (settled.state === "absent") return { state: "conflict", detail: "The published name disappeared." };

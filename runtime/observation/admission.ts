@@ -36,6 +36,7 @@ type Admission = {
 	readonly release: () => void;
 	phase: Phase;
 	reading: boolean;
+	demand?: { start: () => Promise<void>; cancel: () => void };
 	nextRead: number;
 };
 
@@ -48,6 +49,31 @@ export class ObservationAdmissionsV0 {
 	readonly #sweep: NodeJS.Timeout;
 	#closed = false;
 	#issuing = false;
+	#scheduled = false;
+	#last = "";
+	// One demand bit per admission. Never enqueue verification requests on the worker.
+	#schedule(): void {
+		if (this.#scheduled || this.#closed) return;
+		this.#scheduled = true;
+		setTimeout(async () => {
+			try {
+				const rows = [...this.#admissions.values()];
+				const start = rows.findIndex((row) => row.offer.id === this.#last) + 1;
+				for (let i = 0; i < rows.length; i++) {
+					const row = rows[(i + start) % rows.length]!;
+					if (!row.demand) continue;
+					const demand = row.demand;
+					delete row.demand;
+					this.#last = row.offer.id;
+					await demand.start();
+					break;
+				}
+			} finally {
+				this.#scheduled = false;
+				if ([...this.#admissions.values()].some((row) => row.demand)) this.#schedule();
+			}
+		}, 10);
+	}
 
 	constructor(mount: ObservationMountV0, clock: ObservationClock) {
 		this.#mount = mount;
@@ -210,8 +236,27 @@ export class ObservationAdmissionsV0 {
 		if (!permitted()) return false;
 		const now = this.time();
 		const entry = this.#admissions.get(id);
-		if (now === null || entry?.phase.state !== "active" || entry.reading || now.awakeBefore < entry.nextRead)
-			return false;
+		if (now === null || entry?.phase.state !== "active") return false;
+		if (entry.reading || entry.demand || now.awakeBefore < entry.nextRead)
+			return new Promise((resolve) => setImmediate(() => resolve(false)));
+		return new Promise((resolve) => {
+			entry.demand = {
+				cancel: () => resolve(false),
+				start: async () => {
+					try {
+						resolve(await this.#sample(entry, permitted, deliver));
+					} catch {
+						resolve(false);
+					}
+				},
+			};
+			this.#schedule();
+		});
+	}
+	async #sample(entry: Admission, permitted: () => boolean, deliver: (value: Lifecycle) => void): Promise<boolean> {
+		const now = this.time();
+		if (now === null || entry.phase.state !== "active") return false;
+		entry.nextRead = now.awakeAfter + 10_001;
 		const phase = entry.phase;
 		entry.reading = true;
 		try {
@@ -228,13 +273,16 @@ export class ObservationAdmissionsV0 {
 		}
 	}
 
-	revoke(id: string): void {
+	revoke(id: string): boolean {
 		const entry = this.#admissions.get(id);
-		if (entry === undefined) return;
+		if (entry === undefined) return false;
+		entry.demand?.cancel();
+		delete entry.demand;
 		entry.phase = { state: "retired" };
 		this.#admissions.delete(id);
 		entry.fixture.retire(entry.offer);
 		entry.release();
+		return true;
 	}
 
 	close(): void {

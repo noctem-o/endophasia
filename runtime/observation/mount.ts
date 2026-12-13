@@ -126,11 +126,22 @@ export class ObservationMountV0 {
 	static async open(input: string, projectId: string): Promise<ObservationMountV0 | null> {
 		const until = performance.now() + startBudgetMs;
 		let deadline: NodeJS.Timeout | undefined;
+		let abandoned = false;
 		try {
 			return await Promise.race([
-				ObservationMountV0.#establish(input, projectId, until),
+				ObservationMountV0.#establish(input, projectId, until).then((mount) => {
+					if (!abandoned) return mount;
+					mount?.close();
+					return null;
+				}),
 				new Promise<null>((resolve) => {
-					deadline = setTimeout(() => resolve(null), Math.max(0, until - performance.now()));
+					deadline = setTimeout(
+						() => {
+							abandoned = true;
+							resolve(null);
+						},
+						Math.max(0, until - performance.now()),
+					);
 				}),
 			]);
 		} finally {
@@ -213,7 +224,8 @@ export class ObservationMountV0 {
 		return {
 			state: "verified",
 			binding: result.binding,
-			pins: result.pins,
+			// The mount already owns primary and common for this exact project binding.
+			pins: result.pins.slice(2),
 			final,
 		};
 	}

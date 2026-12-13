@@ -145,7 +145,9 @@ function pinRoot(input: string, budget?: EntryBudget) {
 				refuse("format-unavailable", "E4 sentinel changed during the identity operation.");
 			checkBinding();
 		};
-		checkFormat();
+		// Live inspection immediately checks the pinned format on entering inspectPinned.
+		// Keep the original enrollment and offline paths unchanged.
+		if (budget === undefined) checkFormat();
 		return { fd, directory, owner, checkFormat, checkBinding, budget };
 	} catch (error) {
 		closeSync(fd);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { startEndoCockpitServerV0 } from "../cockpit-http/server.ts";
 import { EndoSessionAuthorityV0 } from "../runtime/contracts/session-authority.ts";
 import { ObservationAdmissionsV0 } from "../runtime/observation/admission.ts";
@@ -270,7 +270,7 @@ it("retirement and same-path replacement never inherit an active admission or an
 
 it("fails closed under namespace budget pressure and re-establishes unchanged association after it clears", async () => {
 	const fixture = await projectFixture();
-	const { book } = await host(fixture);
+	const { book, time } = await host(fixture);
 	const alpha = await producer(fixture.root, fixture.checkout, fixture.projectId);
 	const offer = (await book.request(alpha.producer))!;
 	await activate(book, alpha.producer, offer);
@@ -285,6 +285,15 @@ it("fails closed under namespace budget pressure and re-establishes unchanged as
 	).toBe(false);
 	expect(alpha.producer.reads).toBe(0);
 	expect(book.active(offer.id)).not.toBeNull();
+	expect(
+		await book.read(
+			offer.id,
+			() => true,
+			() => {},
+		),
+	).toBe(false);
+	time.advance(10_100);
+	alpha.time.advance(10_100);
 	const drained = join(fixture.dir, "drained");
 	mkdirSync(drained);
 	for (let i = 0; i < 8_200; i += 1) renameSync(join(streams, `fixture-${i}`), join(drained, `fixture-${i}`));
@@ -651,3 +660,43 @@ it.each([true, false])(
 	},
 	12_000,
 );
+
+it("closes a mount that finishes after an early startup timeout", async () => {
+	const fixture = await projectFixture();
+	const close = vi.spyOn(ObservationMountV0.prototype, "close");
+	const timeout = globalThis.setTimeout;
+	const timer = vi
+		.spyOn(globalThis, "setTimeout")
+		.mockImplementationOnce(((callback: () => void) => timeout(callback, 0)) as typeof setTimeout);
+	try {
+		expect(await ObservationMountV0.open(fixture.root, fixture.projectId)).toBeNull();
+		await vi.waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 2500 });
+	} finally {
+		timer.mockRestore();
+		close.mockRestore();
+	}
+});
+
+it("paces failed verification and gives each ready admission one turn", async () => {
+	const fixture = await projectFixture();
+	const { book, mount } = await host(fixture);
+	const ids: string[] = [];
+	for (let i = 0; i < 16; i++) {
+		const { producer: source } = await producer(fixture.root, fixture.checkout, fixture.projectId);
+		const offer = (await book.request(source))!;
+		await activate(book, source, offer);
+		ids.push(offer.id);
+	}
+	const verify = vi.spyOn(mount, "verify");
+	let checks = 0;
+	const read = (id: string) =>
+		book.read(
+			id,
+			() => id !== ids[0] || ++checks === 1,
+			() => {},
+		);
+	expect(await Promise.all(ids.map(read))).toEqual([false, ...Array(15).fill(true)]);
+	expect(await read(ids[0]!)).toBe(false);
+	expect(verify).toHaveBeenCalledTimes(16);
+	verify.mockRestore();
+});

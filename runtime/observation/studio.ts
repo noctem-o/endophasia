@@ -35,8 +35,16 @@ export async function startStudioObservationV0(root: string, projectId: string) 
 							? "observation: view approved\n"
 							: "observation: view authorization unavailable\n",
 					);
-				else if (revoked !== null) book?.revoke(revoked[1]!);
-				else if (closed !== null) ingress.presentations.revokeCode(closed[1]!);
+				else if (revoked !== null)
+					process.stderr.write(
+						book?.revoke(revoked[1]!) ? "observation: revoked\n" : "observation: admission not found\n",
+					);
+				else if (closed !== null)
+					process.stderr.write(
+						ingress.presentations.revokeCode(closed[1]!)
+							? "observation: view closed\n"
+							: "observation: view not found\n",
+					);
 			});
 		}
 		return {

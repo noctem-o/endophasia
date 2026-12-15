@@ -17,9 +17,14 @@
 import { randomInt } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
+import { createInterface, type Interface } from "node:readline/promises";
+import { ACP_PERMISSION_WITHDRAWN_V0 } from "../adapters/acp/client.ts";
 import { AcpLiveControllerV0, type AcpOperationApproverV0 } from "../adapters/acp/controller.ts";
-import { AcpDevelopAdapterV0, type AcpNativePermissionHandlerV0 } from "../adapters/acp/develop-adapter.ts";
+import {
+	AcpDevelopAdapterV0,
+	type AcpNativePermissionHandlerV0,
+	acpReportedSelectorV0,
+} from "../adapters/acp/develop-adapter.ts";
 import { resolveAcpExecutableV0 } from "../adapters/acp/identity.ts";
 import {
 	ACP_MAX_PENDING_PERMISSIONS_V0,
@@ -215,15 +220,31 @@ export function formatAcpStartupBannerV0(input: {
 	readonly agentName: string | null;
 	readonly agentVersion: string | null;
 	readonly reportedModel: string | null;
+	readonly reportedEffort: string | null;
+	readonly nativeMode: string | null;
 }): string {
 	const safeSession = sanitizeTerminalField(input.sessionId, 160) || "unknown";
 	const safeAgent = sanitizeTerminalField(input.agentName ?? "unknown", 128) || "unknown";
 	const safeVersion = input.agentVersion ? sanitizeTerminalField(input.agentVersion, 64) : "";
 	const safeModel = sanitizeTerminalField(input.reportedModel ?? "unknown", 128) || "unknown";
+	const safeEffort = input.reportedEffort ? sanitizeTerminalField(input.reportedEffort, 64) : "";
+	const safeMode = input.nativeMode ? sanitizeTerminalField(input.nativeMode, 128) : "";
 	return (
 		`${input.prefix}ACP live session ready (session=${safeSession}, protocol=v${input.protocolVersion}, ` +
-		`agent=${safeAgent}${safeVersion ? `@${safeVersion}` : ""}, model=${safeModel})\n`
+		`agent=${safeAgent}${safeVersion ? `@${safeVersion}` : ""}, model=${safeModel}` +
+		`${safeEffort ? `, effort=${safeEffort}` : ""}${safeMode ? `, native mode=${safeMode}` : ""})\n`
 	);
+}
+
+/**
+ * Said beside the banner when the agent reports a permission mode: the agent alone decides which tool calls it asks
+ * about, so a quiet terminal does not mean that nothing ran.
+ */
+function formatAcpNativeModeNote(prefix: string, nativeMode: string | null): string {
+	const mode = nativeMode === null ? "" : sanitizeTerminalField(nativeMode, 128);
+	return mode === ""
+		? ""
+		: `${prefix}Native permission mode "${mode}" belongs to the agent: it decides which tool calls it asks about here. Endophasia neither sets nor overrides it.\n`;
 }
 
 function formatAcpLiveChunkForTerminal(content: unknown): string | null {
@@ -527,6 +548,13 @@ function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0
 	);
 }
 
+/** A permission prompt ended because the agent took its request back: say so, and drop whatever was typed as its answer. */
+function endWithdrawnPermissionPrompt(rl: Interface, signal: AbortSignal, write: (text: string) => void): void {
+	if (signal.reason !== ACP_PERMISSION_WITHDRAWN_V0) return;
+	rl.write(null, { ctrl: true, name: "u" });
+	write("\nThe agent withdrew this permission request. Nothing was allowed.\n");
+}
+
 async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
 	const live = await liveContainmentV0();
 	for (const note of live.notes) process.stderr.write(`${note}\n`);
@@ -592,6 +620,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 					const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
 					return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
 				} catch {
+					endWithdrawnPermissionPrompt(rl, combinedSignal, write);
 					return null;
 				}
 			},
@@ -663,7 +692,9 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 				agentName: view.agentInfo.name,
 				agentVersion: view.agentInfo.version,
 				reportedModel: view.reportedModel,
-			})}Commands: prompt <text> | cancel | status | view | quit\n`,
+				reportedEffort: acpReportedSelectorV0(view.configuration, "effort"),
+				nativeMode: view.currentModeId,
+			})}${formatAcpNativeModeNote("", view.currentModeId)}Commands: prompt <text> | cancel | status | view | quit\n`,
 		);
 		while (!shuttingDown) {
 			const result = await promptQueue.enqueue(
@@ -847,6 +878,7 @@ async function runAcpWorkbenchWithWriter(
 							if (localAbort.signal.aborted && !combinedSignal.aborted) {
 								return { kind: "preempted" as const };
 							}
+							endWithdrawnPermissionPrompt(rl, combinedSignal, write);
 							return { kind: "aborted" as const };
 						} finally {
 							if (nativePromptAbort === localAbort) nativePromptAbort = null;
@@ -1057,7 +1089,9 @@ async function runAcpWorkbenchWithWriter(
 				agentName: view.agentInfo.name,
 				agentVersion: view.agentInfo.version,
 				reportedModel: view.reportedModel,
-			}),
+				reportedEffort: acpReportedSelectorV0(view.configuration, "effort"),
+				nativeMode: view.currentModeId,
+			}) + formatAcpNativeModeNote("workbench: ", view.currentModeId),
 		);
 		if (launched !== null) {
 			write(

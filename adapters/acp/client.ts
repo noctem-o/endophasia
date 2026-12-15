@@ -69,6 +69,8 @@ export const ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0 = 8;
 export const ACP_MAX_PENDING_PERMISSIONS_CEILING_V0 = 20;
 /** Maximum offered options accepted on one `session/request_permission` request before failing closed as overflow. */
 export const ACP_MAX_PERMISSION_OPTIONS_V0 = 12;
+/** The abort reason a permission handler's signal carries when the agent itself took the request back. */
+export const ACP_PERMISSION_WITHDRAWN_V0 = "withdrawn-by-agent";
 
 export interface AcpPermissionOverflowInfoV0 {
 	readonly reason: "pending-limit" | "option-limit";
@@ -246,6 +248,8 @@ interface OpenRun {
 const cancelledResponse = (): acp.RequestPermissionResponse => ({ outcome: { outcome: "cancelled" } });
 /** What the cancellation race resolves with when the adapter, not the handler, ended the wait. */
 const ADAPTER_CANCEL = Symbol("adapter-cancel");
+/** JSON-RPC "Request cancelled": what a request's signal carries after `$/cancel_request`, but not after a lost connection. */
+const REQUEST_CANCELLED_CODE = -32800;
 
 function delay(ms: number): Promise<"timeout"> {
 	return new Promise((resolve) => {
@@ -495,7 +499,7 @@ export class AcpClientV0 {
 		);
 		this.#connection = acp
 			.client({ name: "endophasia-acp" })
-			.onRequest(acp.methods.client.session.requestPermission, (ctx) => this.#onPermission(ctx.params))
+			.onRequest(acp.methods.client.session.requestPermission, (ctx) => this.#onPermission(ctx.params, ctx.signal))
 			.connect(stream);
 		void this.#connection.closed.catch(() => {}).then(() => this.#onConnectionClosed());
 	}
@@ -1195,7 +1199,11 @@ export class AcpClientV0 {
 		);
 	}
 
-	async #onPermission(request: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
+	/** `withdrawal` aborts when the agent takes this request back (`$/cancel_request`), and when the connection ends. */
+	async #onPermission(
+		request: acp.RequestPermissionRequest,
+		withdrawal: AbortSignal,
+	): Promise<acp.RequestPermissionResponse> {
 		// After the agent was declared gone (or the stream closed, or close() began) a request, typically from a descendant
 		// that kept stdout open, is not the agent's: no authority event is recorded for it, the handler is not consulted,
 		// and nothing is approved. Same rule as a late session/update.
@@ -1231,6 +1239,7 @@ export class AcpClientV0 {
 		// refused, threw, or lost a race to cancel/close did not decide.
 		let decidedBy: "adapter-default" | "handler" = "adapter-default";
 		let handlerConsulted = false;
+		let withdrawnByAgent = false;
 		if (
 			!this.#canApprove(run) ||
 			duplicateIds ||
@@ -1268,7 +1277,16 @@ export class AcpClientV0 {
 					resolve(ADAPTER_CANCEL);
 				};
 			});
+			// The turn may well go on without this request, so `canApprove` cannot tell: nobody is waiting for the answer.
+			const onWithdrawn = () => {
+				if ((withdrawal.reason as { code?: unknown } | undefined)?.code !== REQUEST_CANCELLED_CODE) return;
+				withdrawnByAgent = true;
+				handlerAbort.abort(ACP_PERMISSION_WITHDRAWN_V0);
+				cancel();
+			};
 			this.#pendingPermissions.add(cancel);
+			withdrawal.addEventListener("abort", onWithdrawn, { once: true });
+			if (withdrawal.aborted) onWithdrawn();
 			try {
 				const answer = await Promise.race([
 					Promise.resolve().then(() =>
@@ -1279,7 +1297,7 @@ export class AcpClientV0 {
 					),
 					cancelled,
 				]);
-				const outcome = answer === ADAPTER_CANCEL ? undefined : answer?.outcome;
+				const outcome = answer === ADAPTER_CANCEL || withdrawnByAgent ? undefined : answer?.outcome;
 				// Fail closed: only an option the agent actually offered can be selected, and only while the turn the request
 				// belongs to is still the open one, not being cancelled, and the attachment is still open (the agent may have
 				// finished the turn without waiting for its own request).
@@ -1299,6 +1317,7 @@ export class AcpClientV0 {
 			} catch {
 				// A handler that throws decided nothing: cancelled.
 			} finally {
+				withdrawal.removeEventListener("abort", onWithdrawn);
 				handlerAbort.abort("settled");
 				this.#pendingPermissions.delete(cancel);
 			}
@@ -1312,6 +1331,7 @@ export class AcpClientV0 {
 				handlerConsulted,
 				decision: selected === undefined ? "cancelled" : "selected",
 				optionKind: selected === undefined ? null : (shortText(selected.kind, 32) ?? null),
+				...(withdrawnByAgent ? { withdrawnByAgent: true } : {}),
 			},
 			"authority-decision",
 			[requested.id],

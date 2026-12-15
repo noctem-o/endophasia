@@ -293,6 +293,7 @@ const declared: readonly AcpLossEntryV0[] = [
 			"the selected option's kind",
 			"decidedBy (adapter default or handler)",
 			"whether a handler was consulted",
+			"whether the agent withdrew the request before it was answered",
 		],
 		lost: ["the selected option id"],
 		qualification:

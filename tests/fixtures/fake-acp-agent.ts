@@ -456,6 +456,34 @@ const agent = acp
 			});
 			return { stopReason: "end_turn" as const };
 		}
+		if (mode === "live-permission-withdrawn") {
+			// Asks, then takes the request back with `$/cancel_request` while the turn goes on: what an agent does when a
+			// hook or a sibling settles the tool call first. The turn ends only once the trigger file exists.
+			const withdrawal = new AbortController();
+			void ctx.client
+				.request(
+					acp.methods.client.session.requestPermission,
+					{
+						sessionId,
+						toolCall: { toolCallId: "withdrawn_call", title: "run_shell_check", kind: "execute" },
+						options: [
+							{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+							{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+						],
+					},
+					{ cancellationSignal: withdrawal.signal },
+				)
+				.then(
+					(response) => note({ permissionOutcome: response.outcome }),
+					(error: { code?: number }) => note({ permissionError: error.code ?? null }),
+				);
+			await sleep(Number(process.env.FAKE_ACP_WITHDRAW_AFTER_MS ?? "50"));
+			withdrawal.abort();
+			note({ withdrawn: true });
+			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
+			while (trigger !== undefined && !existsSync(trigger)) await sleep(10);
+			return { stopReason: "end_turn" as const };
+		}
 		if (mode === "live-open-truncate") {
 			liveTurnCounter += 1;
 			// 35 alternating parts (17 thought/text pairs = 34, plus a 35th thought split across 3 chunks):

@@ -1,6 +1,6 @@
 // ACP v1 semantic coverage against the deterministic fake agent: update mappings, optional session methods behind their
 // capability gates, configuration and usage as the agent reported them, and the redaction line. No OMP, no network.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -612,6 +612,68 @@ describe("review regressions, round 5", () => {
 			expect((await r.run())[0]).toBe(false);
 			expect(r.events.filter((e) => (e.payload as { action?: string }).action === "cancel")).toHaveLength(1);
 		});
+	});
+});
+
+describe("a permission request the agent withdraws ($/cancel_request)", () => {
+	it("is answered cancelled at once, and a later approval from the handler counts for nothing", async () => {
+		const trigger = join(scratch, "finish");
+		let answerLate!: () => void;
+		let seen: AbortSignal | undefined;
+		const { client, events } = await attach(
+			"live-permission-withdrawn",
+			{ FAKE_ACP_TRIGGER_FILE: trigger },
+			{},
+			{
+				permissionHandler: (_request, signal) => {
+					seen = signal;
+					return new Promise((resolve) => {
+						answerLate = () => resolve({ outcome: { outcome: "selected", optionId: "opt_allow_once" } });
+					});
+				},
+			},
+		);
+		const turn = client.prompt("go");
+		const settled = () => notes().find((note) => "permissionOutcome" in note || "permissionError" in note);
+		for (let waited = 0; !notes().some((note) => note.withdrawn === true) && waited < 300; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		for (let waited = 0; settled() === undefined && waited < 100; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		// Still the same open turn: the person answers a prompt nobody is waiting for any more.
+		answerLate();
+		for (let waited = 0; settled() === undefined && waited < 100; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		writeFileSync(trigger, "");
+		expect((await turn).stopReason).toBe("end_turn");
+
+		expect(settled()).toEqual({ permissionOutcome: { outcome: "cancelled" } });
+		expect(seen?.aborted).toBe(true);
+		expect(find(events, "permission.decided").map((event) => event.payload)).toEqual([
+			{
+				decidedBy: "adapter-default",
+				handlerConsulted: true,
+				decision: "cancelled",
+				optionKind: null,
+				withdrawnByAgent: true,
+			},
+		]);
+	});
+
+	it("is not claimed for a request that was pending when the connection ended", async () => {
+		const { client, events } = await attach(
+			"permission-hold",
+			{},
+			{},
+			{ permissionHandler: () => new Promise(() => {}) },
+		);
+		const turn = client.prompt("go").catch(() => undefined);
+		for (let waited = 0; !find(events, "permission.requested").length && waited < 300; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		await client.close();
+		await turn;
+		expect(find(events, "permission.decided").map((event) => event.payload)).toEqual([
+			{ decidedBy: "adapter-default", handlerConsulted: true, decision: "cancelled", optionKind: null },
+		]);
 	});
 });
 

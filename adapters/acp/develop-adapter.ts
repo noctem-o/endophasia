@@ -79,6 +79,7 @@ import {
 	ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0,
 	ACP_MAX_PENDING_PERMISSIONS_CEILING_V0,
 	ACP_MAX_PERMISSION_OPTIONS_V0,
+	ACP_PERMISSION_WITHDRAWN_V0,
 	AcpClientV0,
 	type AcpInitializeEvidenceV0,
 	type AcpLiveUpdateEventV0,
@@ -264,10 +265,13 @@ function summarizeCleanup(cleanup: ProcessCleanupV0 | null): EndoAdapterProcessC
 	};
 }
 
+/** ACP v1 `ErrorCode`: authentication is required before the operation can be performed. */
+const ACP_AUTH_REQUIRED_CODE = -32000;
 const ACP_MAX_LIVE_CONFIG_OPTIONS = 32;
 const ACP_MAX_LIVE_CONFIG_CHOICES = 16;
+/** An inert identifier. `[`, `]` and `@` are in because providers use them in model names: `sonnet[1m]`, `opus@20260101`. */
 const configurationId = (x: unknown, limit: number): string | null =>
-	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/.test(x) ? x : null;
+	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+@[\]-]*$/.test(x) ? x : null;
 const projectedConfigKeys = new Set(["id", "category", "type", "currentValue", "name"]);
 
 function parseConfigOptionsForLiveView(
@@ -372,10 +376,14 @@ function parseConfigOptionsForLiveView(
 	};
 }
 
-function reportedConfigModel(configuration: AcpLiveConfigurationV0 | null): string | null {
+/** The value the agent currently reports for one selector: what is selected, never what a turn actually used. */
+export function acpReportedSelectorV0(
+	configuration: AcpLiveConfigurationV0 | null,
+	kind: "model" | "effort",
+): string | null {
 	if (configuration?.validity !== "current") return null;
-	const model = configuration.selectors.model;
-	const value = model.standing === "resolved" ? configuration.options[model.option]?.currentValue : null;
+	const selector = configuration.selectors[kind];
+	const value = selector.standing === "resolved" ? configuration.options[selector.option]?.currentValue : null;
 	return typeof value === "string" ? value : null;
 }
 
@@ -584,7 +592,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			agentInfo: { ...this.#agentInfo },
 			sessionId: this.#sessionId,
 			sessionCapabilities: { ...this.#sessionCapabilities },
-			reportedModel: reportedConfigModel(this.#configuration),
+			reportedModel: acpReportedSelectorV0(this.#configuration, "model"),
 			currentModeId: this.#currentModeId,
 			configuration: this.#configuration === null ? null : structuredClone(this.#configuration),
 			contextReportedAtMs: this.#contextReportedAtMs,
@@ -798,7 +806,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#connected = true;
 			this.#disconnectedReason = null;
 			this.#guard.rotateInstance(this.#instanceId, endoAdapterSessionKeyV0(this.#sessionIdentity()));
-			const model = reportedConfigModel(this.#configuration);
+			const model = acpReportedSelectorV0(this.#configuration, "model");
 
 			this.#emitObservation(
 				{
@@ -1672,7 +1680,10 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#lastStopReason = null;
 			lifecycleEvent = "turn-failed";
 			turnState = "failed";
-			detail = `Agent refused session/prompt (JSON-RPC error ${outcome.code}).`;
+			detail =
+				outcome.code === ACP_AUTH_REQUIRED_CODE
+					? `Agent refused session/prompt (JSON-RPC error ${outcome.code}, ACP's code for authentication required). Sign in with the agent's own tool, outside Endophasia.`
+					: `Agent refused session/prompt (JSON-RPC error ${outcome.code}).`;
 		} else if (outcome.kind === "interrupted") {
 			this.#lastStopReason = null;
 			lifecycleEvent = "turn-interrupted";
@@ -1857,9 +1868,12 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		const run = this.#activeRun;
 		const requestInstance = this.#instanceId;
 		const abort = new AbortController();
-		const onClientAbort = () => abort.abort("client-cancelled");
+		const onClientAbort = () =>
+			abort.abort(
+				clientSignal?.reason === ACP_PERMISSION_WITHDRAWN_V0 ? ACP_PERMISSION_WITHDRAWN_V0 : "client-cancelled",
+			);
 		if (clientSignal !== undefined) {
-			if (clientSignal.aborted) abort.abort("client-cancelled");
+			if (clientSignal.aborted) onClientAbort();
 			else clientSignal.addEventListener("abort", onClientAbort, { once: true });
 		}
 		const view: AcpLivePendingPermissionV0 = {
@@ -1911,7 +1925,12 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#activeRun !== run ||
 			run.stopRequested
 		) {
-			recordRecent("cancelled", null, "stale-attachment", parsed.toolCallId);
+			recordRecent(
+				"cancelled",
+				null,
+				abort.signal.reason === ACP_PERMISSION_WITHDRAWN_V0 ? ACP_PERMISSION_WITHDRAWN_V0 : "stale-attachment",
+				parsed.toolCallId,
+			);
 			this.#emitObservation(
 				{
 					kind: "native-approval",

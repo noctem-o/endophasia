@@ -623,7 +623,7 @@ const timestamp: Check = (x) => count(x) && (x as number) <= 8_640_000_000_000_0
 const configurationId =
 	(limit: number): Check =>
 	(x) =>
-		typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/.test(x);
+		typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+@[\]-]*$/.test(x);
 const configOption: Check = (x) =>
 	obj(x) &&
 	shape(x, {

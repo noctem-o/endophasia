@@ -416,7 +416,7 @@ suite("when the worktree moves on, or cannot be known", () => {
 		const plain = await open(1440, 900, { cwd: fixtureDir("plain") });
 		await ready(plain.page);
 		expect(await plain.page.text("[data-testid=project-unavailable]")).toContain(
-			"Not a Git worktree: Pi's launch directory is not inside a repository.",
+			"Not a Git worktree: the launch directory is not inside a repository.",
 		);
 		expect(await plain.page.eval<number>("document.querySelectorAll('[data-testid=change-row]').length")).toBe(0);
 		await plain.page.click("[data-testid=tab-changes]");

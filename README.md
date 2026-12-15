@@ -145,7 +145,7 @@ read one ledger of what holds at `HEAD`.
   browser buttons). ACP v1 is validated over synthetic fixtures, real Chromium and packaged CLI smoke, with partial real
   installed-agent acceptance established against Google Antigravity CLI (`agy acp 1.5.26`, [report](docs/designs/develop-antigravity-001.md);
   native permission prompts and plans remain unverified). Claude Code attaches through `claude-agent-acp` 0.117.1
-  ([guide](docs/attach-claude-code.md), [report](docs/designs/develop-claude-001r.md)); replies, tools, a refused permission and cancellation are verified live; allowing a native permission is not.
+  ([guide](docs/attach-claude-code.md), [report](docs/designs/develop-claude-001r.md)); replies, tools, native permissions and cancellation are verified live.
 - **One Studio window, independent live attachments (`--join`).** On Linux, `endo studio --join <dir>` composes independently
   launched Pi, Codex and ACP v1 terminals (`endo develop --join <dir>`) behind one loopback listener. The **supervisory rail**
   keeps *Viewed* and *Controlling* attachments separate; the **review surface** collects pending requests, held prompts and
@@ -239,7 +239,7 @@ global verification.
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Pi** | Yes (`develop`) | Everyday (default) & Strict | Prompt, Steer, Queue, Exact Stop (Pi 1.7.0 run guard), prepared attempts | Yes (`--join`) | Recorded sessions, trajectory diff, replay | Synthetic + installed Pi 1.0–1.7 studies & CI acceptance |
 | **Codex** | Yes (`--harness codex`) | Everyday (default) & Strict; native approvals one-time on terminal only | Prompt, Exact Stop (`turn/interrupt`); no Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + Codex CLI trials; concurrent installed acceptance pending |
-| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged smoke; partial real installed-agent acceptance on Antigravity `agy 1.5.26` (`permissions`/`plan` unverified); Claude Code 2.1.347 live (allowing a native permission unverified) |
+| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged smoke; partial real installed-agent acceptance on Antigravity `agy 1.5.26` (`permissions`/`plan` unverified); Claude Code 2.1.347 live |
 | **DeepSeek Harness** | No | — | — | No | Cold import with explicit loss accounting | Pinned `dsh-v0.2.1-rc.2` captures |
 | **Oh My Pi** | No | — | — | No | Saved-session metadata, read in place | Local OMP 18.x format-3 verification |
 
@@ -420,7 +420,7 @@ and limits live in [docs/status.md](docs/status.md).
 | | Bubblewrap protected experiments (`v0`–`v3`) and read-only Protected Experiment Inspector | Implemented (Linux); evaluation experimental | `experiment protected-run\|protected-report`, `studio --protected-runs` |
 | | Scratch copies, governed continuation, A/A workflow | Library and research scripts | Source-tree APIs |
 
-**Not shipped:** full real installed-agent ACP acceptance (remaining `agy` native permission/plan probes, and allowing a native permission for Claude Code), Studio F2 operator actions,
+**Not shipped:** full real installed-agent ACP acceptance (remaining `agy` native permission/plan probes), Studio F2 operator actions,
 operator-facing assignment-linked dispatch, autonomous agent collaboration, ordinary serving-time activation capture, governed
 experiment execution from Evolve, an `endo web` command and a native desktop app. Push event delivery remains deferred.
 Studio's **Research** and **Hardware** tabs are explicit placeholders.

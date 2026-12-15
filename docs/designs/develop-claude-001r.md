@@ -1,14 +1,14 @@
 # DEVELOP-CLAUDE-001R: Claude Code acceptance report
 
-**Verdict: PARTIAL ACCEPTANCE.** Claude Code works through Endophasia: it converses, remembers, uses its tools, is refused a
-permission, is cancelled and recovers, all on a subscription sign-in. One planned criterion is open: a person allowing one
-native request. It is **NOT ESTABLISHED**.
+**Verdict: READY FOR INDEPENDENT AUDIT.** Claude Code works through Endophasia on a subscription sign-in: it converses,
+remembers, uses its tools, asks for permission and obeys both answers, is cancelled and recovers. Every criterion passed in
+eight live turns. Section 6 says what that does not show.
 
 | | |
 | --- | --- |
 | Date | 2026-12-15 |
 | Branch and base | `feat/develop-claude-001r` from `8a819f3b5b` |
-| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. The naming fix `c5ae616984` came after them |
+| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them |
 | Decision | Retain ACP-first with targeted extensions ([protocol and reasons](develop-claude-001r-protocol.md), committed before any change or run) |
 | Inference used | **8 of 8 turns** |
 | Operator guide | [Attach Claude Code](../attach-claude-code.md) |
@@ -46,10 +46,10 @@ our reading, not legal advice, and it would need a new look if Endophasia ever h
 | C02 conversation and recall | **PASS** | T1 arrived in 49 pieces before it settled, as one message. T2 and T6 recalled the word given in T1 |
 | C03 read, write, command | **PASS** | T2 read the file. T3 created `result.txt` with the exact line and ran `wc -l`, answering 3. Each call had one identity, a start and a completion. Claude wrote the file with a shell command, so its file-writing tool was not exercised |
 | C03 permission, deny | **PASS** | T4: Claude asked, the terminal refused once, the tool ended as failed, the file was never created, and Claude said so |
-| C03 permission, allow once | **NOT ESTABLISHED** | T8: Claude asked and the request was shown. The answer is reserved for a person and has not been given |
+| C03 permission, allow once | **PASS** | T8: Claude asked to run `touch allowed.txt`. The operator typed `ALLOW ONCE` in the terminal 28 minutes later. The command ran once, the file appeared only then, and the notice left the page |
 | C04 cancel and recover | **PASS** | T5 was cancelled from the terminal in mid-answer; Claude reported `cancelled`, nothing arrived afterwards, and the partial text was marked as incomplete. T6 then worked in the same session. Studio Stop stayed unavailable |
 | C05 resources | **PASS**, with stated gaps | Absent rather than zero before the first turn; context used and a cost estimate after each. What is unavailable is listed below |
-| D01 Studio in Chromium | **PARTIAL** | Genuine runtime: streaming, tool states, cancelled text, unavailable controls with reasons, and a permission notice with no button to approve it. No console error. The usage figures were read at the terminal, not yet on the page |
+| D01 Studio in Chromium | **PASS** | Genuine runtime: streaming, tool states, cancelled text, unavailable controls with reasons, a permission notice with no button to approve it, and context and cost with their source and time. Values Claude did not give read "not reported". No console error |
 | D02 coexistence | **PASS** | Genuine Claude Code beside two **synthetic** peers (a Pi and an ACP agent): separate processes and transcripts, and Claude's text never appeared under a peer. After Claude left, the ACP peer answered a new prompt and the Pi peer was still attached |
 | D03 durability | **PASS** | Prompts, answers, file names, commands and file content were searched for in the durable store after T6: none found |
 
@@ -81,7 +81,7 @@ first for the stated reason.
 | The terminal did not name the agent's permission mode or effort | An operator could expect to be asked while Claude decided alone | Both are named, with a line on who owns the mode |
 | A sign-in refusal was a bare error | No way to tell what to do | The terminal says what the code means and where to sign in |
 | Studio kept a closed session's whole conversation on the page (**found live**) | It broke the page's own promise that live text is cleared when the session ends | Cleared when the attachment closes. A session that is only unreachable keeps its text |
-| The permission notice said "Codex decides", and the terminal said "Pi runs as your account" (**found live**) | The wrong agent was named at the moment of decision | "You decide in the attached terminal", and "The agent runs as your account" |
+| The permission notice said "Codex decides", the terminal said "Pi runs as your account", and the page spoke of "Pi's launch directory" (**found live**) | The wrong agent was named, twice at the moment of decision | "You decide in the attached terminal", "The agent runs as your account", "the launch directory" |
 | Reasons read "aCP v1 exposes…" | Cosmetic | Fixed |
 
 ## 4. What is lost on the way, and the smallest fix
@@ -90,7 +90,7 @@ first for the stated reason.
 | --- | --- | --- | --- | --- |
 | Conversation, reasoning summaries | Observed; no reasoning was sent | Source | Conversation Observed. Reasoning Tested only | None |
 | Tool lifecycle | Observed | Source | Observed. Raw input and output withheld on purpose | None |
-| Permission requests | Observed | Source, typed subject | Request and refusal Observed: terminal, once only | None. "Always allow" stays withheld |
+| Permission requests | Observed | Source, typed subject | Request, refusal and one-time allow Observed: terminal only | None. "Always allow" stays withheld |
 | Permission mode, effort, model | Observed, changeable | Source | Read only | Generic ACP: an operator-approved setting change |
 | Interruption | Cancel Observed; no target or receipt | Source, idle state after cancel | Terminal cancel Observed; Stop unsupported | Upstream contribution: forward Claude's interrupt receipt, which the bridge already uses internally. Until then Stop stays unavailable |
 | Subagents | Source: plain tool calls unless the client opts in | Source: child sessions | Not established as subagents | Generic ACP: SDK upgrade, then read-only child sessions |
@@ -111,9 +111,11 @@ ACP cannot carry and that an experiment depends on.
 
 | Check | Result |
 | --- | --- |
-| Full suite with Chromium required | SUITE_ROW |
+| Full suite with Chromium required, at `7384e433c6` | Clean: 8,491 tests passed, 221 skipped |
+| The same at `4c91179f2d`, the final code | **Not clean:** 8,489 passed, 3 failed, 221 skipped. All 3 are A/A operator tests |
+| Are those failures from this branch? | Nothing points to it. The A/A tests load no file this branch changes, and unmodified `main` failed 3 tests of the same family the same evening. The operator inspects the host's processes and refuses when the inspection is disturbed; other work was running on the machine. The cause is **not established** and is left as separate work |
 | Typecheck, lint | Clean |
-| Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 in Studio, T7 in Strict. No browser console error, agent exit 0 |
+| Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 and T8 in Studio, T7 in Strict. No browser console error, agent exit 0 |
 
 Negative controls: an unsafe model value is still rejected; a permission request cut off by a lost connection is not called
 withdrawn; a Strict prompt with the wrong phrase is refused; a sibling stays connected when its neighbour closes.
@@ -123,15 +125,19 @@ Claude Code reports a subscription sign-in with no API key, checks both hashes, 
 
 ## 6. Limits
 
-- Seven short turns show that the path works. They say nothing about the quality, speed or reliability of Claude's replies.
-- The two defects found live are fixed and tested against the fake agent. They were not checked again with Claude, because the
+- Eight short turns show that the path works. They say nothing about the quality, speed or reliability of Claude's replies.
+- The defects found live are fixed and tested against the fake agent. They were not checked again with Claude, because the
   eight turns were spent.
 - Process cleanup is reported as *unverified* on this host: the process group ended, containment was not proven.
+- One layout test failed once in an earlier full run and has passed in every run since. Its cause is not established.
+- In a single-terminal launch, the sidebar calls the store's recorded sessions "unopenable" although the recording is
+  complete. This predates the branch, affects every agent, and is left as separate work.
 - The bridge releases about weekly. These results hold for the two hashes in section 1 only.
 
-## 7. To finish
+## 7. Next
 
-1. A person answers Claude's waiting request with `ALLOW ONCE`. That also shows the usage figures on the page.
+An independent auditor should read the permission path first: section 3, row one, is the only defect here that could have let
+an action through.
 
 ## 8. Beyond this assignment
 

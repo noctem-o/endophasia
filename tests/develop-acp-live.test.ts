@@ -1106,7 +1106,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 	});
 
 	/** `endo acp session` against the fake agent under a real pseudo-terminal (the command refuses a pipe). */
-	function openAcpTerminal(env: Record<string, string>) {
+	function openAcpTerminal(env: Record<string, string>, flags: readonly string[] = []) {
 		const root = makeTempDir("endo-acp-tty-store-");
 		const cwd = makeTempDir("endo-acp-tty-ws-");
 		initEndoEventStoreV0(root);
@@ -1116,6 +1116,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 			CLI,
 			"acp",
 			"session",
+			...flags,
 			"--root",
 			root,
 			"--cwd",
@@ -1213,6 +1214,18 @@ describe("ACP live transcript and terminal session regressions", () => {
 		]);
 		await fx.adapter.close();
 	});
+
+	it("says at the workbench terminal why the agent refused a prompt", async () => {
+		const { type, waitOut } = openAcpTerminal({ FAKE_ACP_MODE: "live-multi" }, ["--workbench"]);
+		await waitOut(/workbench: commands:/);
+		type("prompt FAIL_AFTER_PARTIAL\r");
+		type(`${(await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		await waitOut(
+			/workbench: Agent refused session\/prompt .*authentication required\)\. Sign in with the agent's own tool/,
+		);
+		type("quit\r");
+		await waitOut(/Closed ACP workbench/);
+	}, 30_000);
 
 	it("says at the terminal that a permission request was withdrawn, and drops a half-typed answer to it", async () => {
 		const trigger = join(makeTempDir("endo-acp-trigger-"), "finish");

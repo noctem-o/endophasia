@@ -1000,6 +1000,8 @@ async function runAcpWorkbenchWithWriter(
 				const detail = obs.body.detail ? sanitizeTerminalField(obs.body.detail, 256) : "connection lost";
 				write(`\nworkbench: ACP connection lost (${detail}). Private transcript cleared.\n`);
 				void joined?.close("unavailable");
+			} else if (obs.body.kind === "lifecycle" && obs.body.event === "turn-failed" && obs.body.detail) {
+				write(`\nworkbench: ${sanitizeTerminalField(obs.body.detail, 256)}\n`);
 			}
 		});
 

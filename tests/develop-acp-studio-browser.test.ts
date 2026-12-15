@@ -351,6 +351,12 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Wait for the assistant reply to appear in the live conversation.
 		await page.waitFor(`document.body.innerText.includes("ACP turn 1 reply: BROWSER_ACP_PROMPT_CANARY")`, 15_000);
 
+		// ACP v1 has no reply that accepts a prompt: the page says it was sent, never that the agent accepted it.
+		await page.waitFor(`${exists("[data-testid=command-card]")}?.dataset.state === "accepted"`);
+		const card = await page.text("[data-testid=command-card]");
+		expect(card).toContain("Sent to the agent");
+		expect(card.toLowerCase()).not.toContain("accepted by the runtime");
+
 		// Open the Controls disclosure and verify Steer, Queue, and Stop are clearly marked unavailable.
 		await page.click("[data-testid=controls] > summary");
 		await page.waitFor(`${exists("[data-testid=controls]")}.open === true`);

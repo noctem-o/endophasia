@@ -767,13 +767,19 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 			</section>
 		);
 	}
+	// ACP v1 answers a prompt only when the turn ends, so nothing has accepted it: it was sent, and that is all.
+	const replies = wb.state.status?.harness !== "acp";
 	return (
 		<section className="command-card" data-testid="command-card" data-state={c.state} aria-label="Prompt status">
 			<p>
-				<strong>{commandWords(c)}</strong>
+				<strong>{c.state === "accepted" && !replies ? "Sent to the agent" : commandWords(c)}</strong>
 				{c.state === "refused" && c.reason !== null ? <span>: {REFUSAL_WORDS[c.reason] ?? c.reason}</span> : null}
 				{c.state === "accepted" ? (
-					<span> (a reply from the runtime, not a result: follow the run above)</span>
+					<span>
+						{replies
+							? " (a reply from the runtime, not a result: follow the run above)"
+							: " (ACP has no reply that accepts a prompt: follow the run above)"}
+					</span>
 				) : null}
 			</p>
 			<ol className="chain" aria-label="Steps">
@@ -782,7 +788,7 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 					{authorisedStepWords(c.authorizedBy)}
 				</li>
 				<li data-done={c.state === "dispatching" || c.state === "accepted" || c.state === "unknown"}>sent</li>
-				<li data-done={c.state === "accepted"}>accepted by the runtime</li>
+				{replies ? <li data-done={c.state === "accepted"}>accepted by the runtime</li> : null}
 			</ol>
 			{c.state === "awaiting-approval" ? (
 				<>

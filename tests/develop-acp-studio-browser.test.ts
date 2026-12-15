@@ -433,12 +433,21 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		await page.waitFor(exists(row(acpReg.selector)));
 		await page.click(row(acpReg.selector));
 		await page.waitFor(`${words}?.startsWith("connected")`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		await fill(page, composer, "PRIVATE_UNTIL_CLOSED");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.body.innerText.includes("reply: PRIVATE_UNTIL_CLOSED")`);
 
 		acpReg.deregister();
 
 		await page.waitFor(`${exists("[data-testid=attachment-rail]")}.innerText.toLowerCase().includes("closed")`);
 		await page.waitFor(`${words}?.startsWith("connection unknown")`, 8_000);
 		expect(await page.text("[data-testid=live-row]")).toContain("connection unknown");
+		// The page promises that live text is cleared when the session ends, and this registration cannot come back.
+		await page.waitFor(`!document.body.innerText.includes("PRIVATE_UNTIL_CLOSED")`, 3_000);
+		expect(await page.text("[data-testid=transcript-empty]")).toContain("not answering");
 		await page.click(row(piReg.selector));
 		await page.waitFor(`${words}?.startsWith("connected")`);
 		expect(page.seen.problems).toEqual([]);

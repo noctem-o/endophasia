@@ -698,12 +698,23 @@ function Transcript({
 			) : null}
 			{out.length === 0 ? (
 				<div className="develop-empty" data-testid="transcript-empty">
-					<h3>No messages seen yet</h3>
-					<p>
-						This conversation shows what the attached process has received since the workbench started. Anything
-						said before that, and anything this page is not paired to read, is not available here. Pair this page
-						to read the conversation.
-					</p>
+					{wb.state.unreachable ? (
+						<>
+							<h3>No messages held here</h3>
+							<p>
+								The attached process is not answering. Its live text is cleared from this page when it closes.
+							</p>
+						</>
+					) : (
+						<>
+							<h3>No messages seen yet</h3>
+							<p>
+								This conversation shows what the attached process has received since the workbench started.
+								Anything said before that, and anything this page is not paired to read, is not available here.
+								Pair this page to read the conversation.
+							</p>
+						</>
+					)}
 				</div>
 			) : (
 				<ol className="transcript" aria-label="Conversation" data-testid="transcript">

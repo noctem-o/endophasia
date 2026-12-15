@@ -25,7 +25,9 @@ const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour
 function whoDecides(item: ReviewItem): string {
 	if (item.approval === "evidence") return "Evidence only";
 	if (item.approval === "terminal")
-		return item.kind === "native" ? "Codex decides in the attached terminal" : "Terminal approval required";
+		return item.kind === "native"
+			? `${item.decidedBy ?? "You"} ${item.decidedBy === undefined ? "decide" : "decides"} in the attached terminal`
+			: "Terminal approval required";
 	if (item.approval === "session-grant") return "Session authority sends this";
 	return "Held here, not sent";
 }
@@ -33,6 +35,8 @@ function whoDecides(item: ReviewItem): string {
 /** What authorises the item, said exactly, so a terminal boundary is never mistaken for something this page can cross. */
 function boundary(item: ReviewItem): string {
 	if (item.approval === "evidence") return "This reports what was observed; it authorises nothing.";
+	if (item.approval === "terminal" && item.kind === "native" && item.decidedBy === undefined)
+		return "You decide this in the attached terminal, once. Studio cannot approve native requests, grant a session approval or widen the policy.";
 	if (item.approval === "terminal")
 		return item.kind === "native"
 			? "Codex decides this in the attached terminal, by its own protocol. Studio cannot approve native requests, grant a session approval or widen the policy."

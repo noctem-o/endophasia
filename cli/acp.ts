@@ -432,7 +432,7 @@ async function runAcpSessionCommand(argv: readonly string[]): Promise<void> {
 		throw new TypeError("--confirm is phrase or short");
 	}
 	if (protectionProfile !== "none") {
-		const seen = endoObserveProtectionV0(hostExecutionProtectionV0());
+		const seen = endoObserveProtectionV0(hostExecutionProtectionV0(undefined, "The agent"));
 		const need = protectionProfile === "restricted" ? "restricted" : "workspace";
 		if (seen.state !== "enforced" || !endoProtectionAtLeastV0(seen.level, need)) {
 			throw new TypeError(
@@ -556,7 +556,7 @@ function endWithdrawnPermissionPrompt(rl: Interface, signal: AbortSignal, write:
 }
 
 async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
-	const live = await liveContainmentV0();
+	const live = await liveContainmentV0(undefined, undefined, "The agent");
 	for (const note of live.notes) process.stderr.write(`${note}\n`);
 
 	const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
@@ -791,7 +791,7 @@ async function runAcpWorkbenchWithWriter(
 		import("../adapters/acp/workbench.ts"),
 	]);
 
-	const live = await liveContainmentV0();
+	const live = await liveContainmentV0(undefined, undefined, "The agent");
 	for (const note of live.notes) write(`${note}\n`);
 
 	const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
@@ -905,7 +905,7 @@ async function runAcpWorkbenchWithWriter(
 		});
 
 		let aliasOf = (id: string): string => id;
-		const protection: EndoExecutionProtectionV0 = hostExecutionProtectionV0();
+		const protection: EndoExecutionProtectionV0 = hostExecutionProtectionV0(undefined, "The agent");
 		broker = new AcpWorkbenchBrokerV0({
 			adapter,
 			project: new GitProjectInspectorV0({ cwd: args.projectScope }),

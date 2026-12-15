@@ -499,6 +499,10 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		const itemText = await page.eval<string>(`${exists("[data-testid=review-item][data-kind=native]")}.innerText`);
 		expect(itemText).toContain("run_shell_check");
 		expect(itemText.toLowerCase()).toContain("attached terminal");
+		// Who decides is said for this harness, the folded explanation included: nothing here belongs to Codex.
+		const wholeItem = await page.eval<string>(`${exists("[data-testid=review-item][data-kind=native]")}.textContent`);
+		expect(wholeItem).toContain("You decide in the attached terminal");
+		expect(wholeItem).not.toContain("Codex");
 
 		// Confirm there is NO approve/allow/deny button inside the native permission card!
 		const buttonCount = await page.eval<number>(

@@ -1196,6 +1196,15 @@ describe("ACP live transcript and terminal session regressions", () => {
 		await waitOut(/Closed ACP session/);
 	}, 30_000);
 
+	it("does not name another harness in what it says about this agent's processes and permissions", async () => {
+		const { type, waitOut } = openAcpTerminal({ FAKE_ACP_MODE: "live-multi" }, ["--workbench"]);
+		await waitOut(/note: The agent's processes are not contained here .*A process the agent starts outside/);
+		await waitOut(/protection: none is enforced .*The agent runs as your account/);
+		await waitOut(/acp> /);
+		type("quit\r");
+		await waitOut(/Closed ACP workbench/);
+	}, 30_000);
+
 	it("says what an authentication refusal means, without relaying the agent's own error text", async () => {
 		const fx = createAdapterFixture({ mode: "live-multi" });
 		const details: string[] = [];

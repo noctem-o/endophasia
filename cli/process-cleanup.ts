@@ -25,6 +25,7 @@ export interface EndoLiveContainmentV0 {
 export async function liveContainmentV0(
 	detect: typeof detectContainmentV0 = detectContainmentV0,
 	scan: { liveScopes?: typeof liveScopesV0; scopeProcesses?: typeof scopeProcessesV0 } = {},
+	agent = "Pi",
 ): Promise<EndoLiveContainmentV0> {
 	const liveScopes = scan.liveScopes ?? liveScopesV0;
 	const scopeProcesses = scan.scopeProcesses ?? scopeProcessesV0;
@@ -34,7 +35,7 @@ export async function liveContainmentV0(
 			containment: null,
 			unavailable: detected.detail,
 			notes: [
-				`note: Pi's processes are not contained here (${detected.detail}). A process Pi starts outside its own process group (its bash tool does) cannot be found when the session ends, so cleanup will be reported as unverified.`,
+				`note: ${agent}'s processes are not contained here (${detected.detail}). A process ${agent.replace(/^The /, "the ")} starts outside its own process group (its bash tool does) cannot be found when the session ends, so cleanup will be reported as unverified.`,
 			],
 		};
 	const notes: string[] = [];

@@ -21,6 +21,7 @@ import {
 import type { ActivityDescriptor, DescriptorBasis } from "../../../protocol/private-activity.ts";
 import { nextStep, requestWords, shortAttempt } from "../model/attempt-request.ts";
 import { presentLiveWorkbenchSession, presentPairedSessionInformation } from "../model/develop-session.ts";
+import { lower } from "../model/ledger.ts";
 import { REASON_WORDS } from "../model/project.ts";
 import {
 	type Disclosure,
@@ -75,7 +76,6 @@ import { ProjectBlock, TaskCluster, TaskPanel } from "./Tasks.tsx";
 
 export type Workbench = ReturnType<typeof useWorkbench>;
 const clock = (at: Date | null): string => (at === null ? "" : at.toLocaleTimeString([], { hour12: false }));
-const lower = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
 export const shortSession = (alias: string): string => alias.replace(/^endo\.session\./, "");
 
 /** The Connected row of the session rail. */

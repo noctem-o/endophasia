@@ -396,6 +396,7 @@ export function App(): ReactElement {
 								key={entry.selector}
 								selector={entry.selector}
 								active={liveDevelop && entry.broker === "available"}
+								available={entry.broker === "available"}
 								report={report}
 							/>
 						))

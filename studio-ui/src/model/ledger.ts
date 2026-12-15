@@ -333,4 +333,6 @@ export function ledger(input: LedgerInput): Ledger {
 	return { statement, source, known, unknown, possible, yours };
 }
 
-const lower = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
+/** A sentence continued after a colon. An acronym ("ACP v1 exposes…") keeps its capitals. */
+export const lower = (text: string): string =>
+	/^[A-Z]{2}/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);

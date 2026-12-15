@@ -360,6 +360,7 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(steerOffer.toLowerCase()).toContain("unavailable");
 		expect(queueOffer.toLowerCase()).toContain("unavailable");
 		expect(stopOffer.toLowerCase()).toContain("unavailable");
+		expect(steerOffer).toContain("ACP v1 exposes");
 
 		// Verify Context panel renders runtime-reported ACP usage & plan summary.
 		await page.waitFor(exists("[data-testid=acp-context-usage]"));
@@ -394,6 +395,46 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(await page.text(panel)).not.toContain("1,200");
 
 		// Zero browser runtime errors!
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
+
+	it("stops calling a session connected once its attachment has closed, and leaves its sibling current", async () => {
+		const root = tempRoot("endo-acp-browser-closed-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-closed-ws-");
+		const pi = await openPiLiveFixture(root, cwd, () => Date.now(), join(cwd, "pi.log"));
+		owned.push(pi.close);
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const piReg = registry.register({
+			attachmentId: "pi.default",
+			launchId: pi.broker.launchId,
+			harness: "pi",
+			broker: pi.broker,
+		});
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!piReg.ok || !acpReg.ok) throw new Error("failed to register test attachments");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const words = `${exists("[data-testid=run-strip-words]")}?.textContent`;
+		const row = (id: string) => `[data-testid=rail-item][data-attachment-id="${id}"]`;
+		await page.waitFor(exists(row(acpReg.selector)));
+		await page.click(row(acpReg.selector));
+		await page.waitFor(`${words}?.startsWith("connected")`);
+
+		acpReg.deregister();
+
+		await page.waitFor(`${exists("[data-testid=attachment-rail]")}.innerText.toLowerCase().includes("closed")`);
+		await page.waitFor(`${words}?.startsWith("connection unknown")`, 8_000);
+		expect(await page.text("[data-testid=live-row]")).toContain("connection unknown");
+		await page.click(row(piReg.selector));
+		await page.waitFor(`${words}?.startsWith("connected")`);
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 

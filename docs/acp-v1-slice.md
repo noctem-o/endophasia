@@ -67,7 +67,8 @@ agent offered, and anything else (an unknown option, a throw, a malformed answer
 open turn, during a cancel, or naming a session other than the open one is `cancelled` without consulting the handler.
 Options sharing an id are ambiguous and are `cancelled`; the handler gets a copy of the request and is bounded by a
 snapshot of what was offered. The handler's answer is also discarded (`cancelled`) if its turn ended or was cancelled
-while it decided. Pending requests are cancelled when `cancel()` (or `closeSession()`) is called. Each decision is
+while it decided. When the agent withdraws a request itself (`$/cancel_request`), the handler is aborted, the answer is
+`cancelled`, and the decision records `withdrawnByAgent: true`. Pending requests are cancelled when `cancel()` (or `closeSession()`) is called. Each decision is
 recorded as an `authority-decision` event; `decidedBy: "handler"` only when the handler's own valid answer is the one
 returned (`handlerConsulted` says whether it was asked at all). File system and terminal methods are not advertised and
 not served.

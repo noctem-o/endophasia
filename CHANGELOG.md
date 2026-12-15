@@ -20,6 +20,14 @@
   then by Everyday-first standing session authority (`DEVELOP-EVERYDAY-FIRST-001`, `#206`), which is now the default across Pi, Codex
   and ACP v1.
 
+### Fixed
+- **DEVELOP-CLAUDE-001R: what an ACP agent reports is shown as it is** ([report](docs/designs/develop-claude-001r.md),
+  [attach Claude Code](docs/attach-claude-code.md)). Found by attaching the installed Claude Code; live turns are still pending.
+  - A native permission request the agent has withdrawn can no longer be allowed at the terminal.
+  - Studio no longer shows a closed attachment as connected (Pi, Codex and ACP), nor says that an ACP agent accepted a prompt.
+  - The terminal names the agent's permission mode and effort, and says when a refusal means the agent is signed out.
+  - Model names with a context suffix, such as `claude-sonnet-4-6[1m]`, are accepted.
+
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a
   labelled fallback to Canvas 2D Storm. Contours remains the default; Rain and Storm keep their renderer. See

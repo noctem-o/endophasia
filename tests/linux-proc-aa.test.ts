@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +87,52 @@ describe("bounded Linux observer parsers", () => {
 			}
 		} finally {
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	it("keeps scanning past a process that exits during the scan", async () => {
+		const root = mkdtempSync(join(tmpdir(), "endo-owner-fixture-"));
+		const owner = (pid: string, inode: string) => {
+			mkdirSync(join(root, pid, "fd"), { recursive: true });
+			symlinkSync(`socket:[${inode}]`, join(root, pid, "fd", "3"));
+		};
+		// Every process is already listed when the first check runs; 101 exits then, before it can be read.
+		const exitDuringScan = () => rmSync(join(root, "101"), { recursive: true, force: true });
+		try {
+			owner("100", "123");
+			owner("101", "999");
+			expect(await inspectSocketOwnersV0(root, "123", 100, () => {})).toBe("MATCH");
+			// Its descriptors were never seen, so sole ownership is not claimed.
+			expect(await inspectSocketOwnersV0(root, "123", 100, exitDuringScan)).toBe("UNAVAILABLE");
+			// And it hides nobody: another holder is still found.
+			owner("101", "999");
+			owner("102", "123");
+			expect(await inspectSocketOwnersV0(root, "123", 100, exitDuringScan)).toBe("MISMATCH");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+	// A task that exits while procfs is listing it is reported without a type, and an entry without a type makes
+	// `opendir` stat a path that is already gone. No ordinary directory does that, so this uses the kernel's own task
+	// listing of one child that keeps starting and ending threads; nothing else on the host is involved.
+	it.runIf(process.platform === "linux")("is not stopped by tasks that exit while procfs lists them", async () => {
+		const churn = `import threading
+print("ready", flush=True)
+while True:
+ ts=[threading.Thread(target=int) for _ in range(8)]
+ for t in ts: t.start()
+ for t in ts: t.join()
+`;
+		const child = spawn("/usr/bin/python3", ["-I", "-S", "-c", churn], { stdio: ["ignore", "pipe", "ignore"] });
+		try {
+			await once(child.stdout, "data");
+			const outcomes = new Set<string>();
+			for (let scan = 0; scan < 3000; scan++)
+				outcomes.add(await inspectSocketOwnersV0(`/proc/${child.pid}/task`, "1", child.pid!, () => {}));
+			expect(child.exitCode).toBeNull();
+			// Nobody holds inode 1, so ownership is never established either.
+			expect([...outcomes]).toEqual(["UNAVAILABLE"]);
+		} finally {
+			child.kill("SIGKILL");
 		}
 	});
 	it("retains deleted GGUF mappings instead of treating them as valid paths", () => {

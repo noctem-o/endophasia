@@ -1,5 +1,5 @@
 import { readlinkSync } from "node:fs";
-import { opendir } from "node:fs/promises";
+import { opendir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 export type OwnershipStatusV0 = "MATCH" | "MISMATCH" | "UNAVAILABLE";
@@ -16,19 +16,20 @@ export async function inspectSocketOwnersV0(
 		processCount = 0,
 		descriptorCount = 0;
 	const owners = new Set<number>();
-	const processes = await opendir(procRoot);
-	for await (const process of processes) {
+	// Names only. A process that exits while procfs lists it is reported without a type, and `opendir` then stats the
+	// vanished path and throws, losing the rest of the scan. By name, it fails its own descriptor read below instead.
+	for (const name of await readdir(procRoot)) {
 		check();
-		if (!/^[0-9]+$/.test(process.name)) continue;
+		if (!/^[0-9]+$/.test(name)) continue;
 		if (++processCount > 4096) return "UNAVAILABLE";
 		try {
-			const fds = await opendir(join(procRoot, process.name, "fd"));
+			const fds = await opendir(join(procRoot, name, "fd"));
 			for await (const entry of fds) {
 				check();
 				if (++descriptorCount > 65536) return "UNAVAILABLE";
 				try {
-					if (readlinkSync(join(procRoot, process.name, "fd", entry.name)) === `socket:[${inode}]`)
-						owners.add(Number(process.name));
+					if (readlinkSync(join(procRoot, name, "fd", entry.name)) === `socket:[${inode}]`)
+						owners.add(Number(name));
 				} catch {
 					visible = false;
 				}

@@ -4,9 +4,9 @@ Claude Code joins Endophasia as an ordinary ACP v1 agent, through the `claude-ag
 bridge, the bridge starts your own unmodified Claude Code, and Claude Code signs in by itself. No Claude credential passes
 through Endophasia.
 
-**Standing on 2026-12-15:** attachment, Studio, isolation and refusal behaviour are verified with Claude Code 2.1.347 and
-bridge 0.117.1. Replies, native tools, live permission requests, cancellation and usage have **not** been seen from a live
-Claude turn yet. See the [acceptance report](designs/develop-claude-001r.md).
+**Standing on 2026-12-15:** replies, memory, native tools, a refused permission, cancellation, Strict mode and usage have
+been seen live with Claude Code 2.1.347 and bridge 0.117.1. Allowing a native request has **not** been established. See the
+[acceptance report](designs/develop-claude-001r.md).
 
 ## Before you start
 

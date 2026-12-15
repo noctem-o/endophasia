@@ -193,6 +193,8 @@ recording are not the same thing, and this page lists recordings.**
   On a per-attachment store, **Reload list** refreshes the attachment picker as well as the selected stream's session list.
   It keeps a still-listed attachment selected. If discovery fails, Develop marks the inventory unavailable and keeps the last
   picker, if there is one, so you can reload in place.
+  Nothing is read from such a store until you choose a recording, and the list says so. If the chosen recording holds sessions that
+  are neither Pi nor DSH (ACP, for example), the list gives their number; their structure is in Observe.
 - **Activity (centre).** The selected recording's counts and positions, the producer clock of its last event (labelled; it is not an
   order and not "now"), tool calls and results reported as errors, then its events in storage order with position, producer clock,
   category, kind, producer, how the presented fields are known (the OBS/REP/DER/N-A marks) and flags. Category chips and *Flagged only*

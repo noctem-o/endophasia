@@ -407,12 +407,7 @@ export function DevelopWorkspace({
 				];
 	const liveId = routed === null ? (legacy.live?.id ?? null) : directoryReadId;
 	const controlId = routed === null ? liveId : controlled === null ? null : (controlSelection?.id ?? null);
-	const recordedId =
-		develop.stream !== undefined
-			? `recording:${develop.stream}`
-			: streams.some((s) => s.key === "legacy")
-				? "recording:legacy"
-				: null;
+	const recordedId = develop.stream === undefined ? null : `recording:${develop.stream}`;
 	const viewedId = sessionView === "live" ? liveId : recordedId;
 	const reviewItemsNow: ReviewEntry[] = attachments.flatMap((attachment) => {
 		if (attachment.kind !== "live") return [];
@@ -474,7 +469,7 @@ export function DevelopWorkspace({
 		const key = id.startsWith("recording:") ? id.slice("recording:".length) : null;
 		if (key === null) return;
 		omp.choose(null);
-		develop.selectStreamByKey(key === "legacy" && routed === null ? undefined : key);
+		develop.selectStreamByKey(key);
 		setSessionView("recorded");
 		if (narrow) dispatch({ type: "stage", stage: "activity" });
 	};

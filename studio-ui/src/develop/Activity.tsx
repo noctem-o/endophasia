@@ -67,7 +67,9 @@ export function Activity({
 				<div className="develop-empty" data-testid="activity-empty">
 					<h3>
 						{state.inventory === null
-							? "Nothing read yet"
+							? develop.recordingChoice === "not-selected"
+								? "Select a recording"
+								: "Nothing read yet"
 							: sourceUnavailable
 								? "Recorded sessions unavailable"
 								: state.inventory.page.total === 0
@@ -76,7 +78,11 @@ export function Activity({
 					</h3>
 					<p>
 						{state.inventory === null
-							? "Sessions are read from the store when you open DEVELOP or press Read sessions."
+							? develop.recordingChoice === null
+								? "Sessions are read from the store when you open DEVELOP or press Read sessions."
+								: develop.recordingChoice === "none-available"
+									? "No recordings are available from this store."
+									: "This store keeps one recording per attachment. Select one above to read its sessions."
 							: sourceUnavailable
 								? "This source could not be read. Reload the list to try again."
 								: state.inventory.page.total === 0

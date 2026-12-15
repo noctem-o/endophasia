@@ -139,6 +139,9 @@
     document measures that cost and leaves what to do about it as the operator's decision.
 
 ### Fixed
+- **Develop no longer calls a healthy per-attachment store "unopenable" (December 2026).** With one terminal (`endo develop` without
+  `--join`) the page read the legacy session list on a store that has none. It now lists the recordings and reads the one you choose,
+  as the joined Studio does. A recording that cannot be read still says so, and the legacy reader is unchanged.
 - **Workbench polish, from the first real-task session (2026-11-11).**
   - Model-provided reasoning and the message still being written now appear as they grow, instead of in three-second blocks. While a
     message is being written, Follow reads every second, and each newly read block is revealed over about a second. Display only: nothing

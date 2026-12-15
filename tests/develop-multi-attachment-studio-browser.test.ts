@@ -834,6 +834,7 @@ suite("routed attachment Studio in Chromium", () => {
 
 const cli = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const fakeCodex = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
+const fakeAcp = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 function ownedCli(argv: readonly string[], env: NodeJS.ProcessEnv, tty: boolean) {
@@ -1162,4 +1163,47 @@ suite("Studio over independently joined CLI processes", () => {
 		expect(await loopbackPortIsFreeV0(Number(new URL(base).port))).toBe(true);
 		expect(await pi.stop()).toBe(0);
 	}, 120_000);
+});
+
+suite("Studio of one terminal, without --join", () => {
+	it("does not call the healthy per-attachment recording of its own session unopenable", async () => {
+		await ensureCheckoutStudioUiDir();
+		const parent = tempRoot("endo-studio-single-");
+		const root = join(parent, "store");
+		const home = join(parent, "home");
+		const cwd = join(parent, "acp");
+		for (const path of [home, cwd]) mkdirSync(path, { mode: 0o700 });
+		initEndoEventStoreV0(root);
+		const agent = ["--harness", "acp", "--agent-command", process.execPath, "--agent-arg", fakeAcp];
+		const terminal = ownedCli(
+			["develop", "--root", root, "--cwd", cwd, ...agent],
+			{ PATH: process.env.PATH, HOME: home, ENDO_DIGEST_KEY_FILE: join(home, "digest-key") },
+			true,
+		);
+		const base = (await terminal.wait(/(http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+)\//))[1]!;
+		const streams = await (await fetch(`${base}/api/v0/streams`)).json();
+		expect(streams).toMatchObject({
+			mode: "per-attachment",
+			streams: [{ key: "attachment:acp.default", standing: "complete" }],
+		});
+
+		const page = await openDevelop(base);
+		const sessions = "#develop-sessions";
+		await page.waitFor(exists("#develop-refresh:enabled"));
+		await page.waitFor(`${exists(sessions)}.textContent.includes("Select a recording")`);
+		expect(await page.text("#main")).not.toContain("unopenable");
+		expect(await page.text("#main")).not.toContain("Recorded sessions unavailable");
+		expect(unscopedSessions(page)).toEqual([]);
+		if (output) writeFileSync(join(output, "single-terminal-unselected.png"), await page.screenshot());
+
+		await page.click(recording);
+		await page.waitFor(exists("[data-testid=develop-empty]"));
+		expect(await page.text(sessions)).not.toContain("unopenable");
+		// This list covers Pi and DSH recordings. An ACP session is in the recording, so the page says it is there and not listed.
+		expect(await page.text("[data-testid=develop-empty]")).toContain("No Pi or DSH sessions");
+		expect(await page.text("[data-testid=develop-empty]")).toContain("1 other session in the log is not");
+		expect(await page.text("[data-testid=develop-empty]")).not.toContain("No recorded sessions");
+		expect(unscopedSessions(page)).toEqual([]);
+		if (output) writeFileSync(join(output, "single-terminal-selected.png"), await page.screenshot());
+	}, 60_000);
 });

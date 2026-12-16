@@ -8,7 +8,7 @@ cancelled and recovers. Every criterion passed in eight live turns. Section 7 sa
 | --- | --- |
 | Date | 2026-12-15 |
 | Branch and base | `feat/develop-claude-001r` from `8a819f3b5b` |
-| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes `b8fba7a85e` and the commit that follows it |
+| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes, up to `f76a04fe53` |
 | Decision | Retain ACP-first with targeted extensions ([protocol and reasons](develop-claude-001r-protocol.md), committed before any change or run) |
 | Inference used | **8 of 8 turns** |
 | Operator guide | [Attach Claude Code](../attach-claude-code.md) |
@@ -130,7 +130,7 @@ ACP cannot carry and that an experiment depends on.
 | Full suite with Chromium required, at `7384e433c6` | Clean: 8,491 tests passed, 221 skipped |
 | The same at `4c91179f2d`, the code that was audited | **Not clean:** 8,489 passed, 3 failed, 221 skipped. All 3 are A/A operator tests |
 | Were those failures from this branch? | No. The A/A scan stopped when any process on the host ended while `/proc` was being listed. `main` had the same fault, and #223 fixed it there |
-| The same with the audit fixes and `main` merged in | @@SUITE@@ |
+| The same at `f76a04fe53`, with the audit fixes and `main` merged in: the final code | Clean: 8,507 tests passed, none failed, 221 skipped |
 | Typecheck, lint | Clean |
 | Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 and T8 in Studio, T7 in Strict. No browser console error, agent exit 0 |
 

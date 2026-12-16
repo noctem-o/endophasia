@@ -1,16 +1,17 @@
 # DEVELOP-CLAUDE-001R: Claude Code acceptance report
 
-**Verdict: AUDITED, with the three findings due in this pull request fixed** (section 4). Claude Code works through
-Endophasia on a subscription sign-in: it converses, remembers, uses its tools, asks for permission and obeys both answers, is
-cancelled and recovers. Every criterion passed in eight live turns. Section 7 says what that does not show.
+**Verdict: every audit finding that belongs to this pull request is fixed, and the final code was run with Claude again**
+(sections 4 and 5). It awaits a closing audit. Claude Code works through Endophasia on a subscription sign-in: it converses,
+remembers, uses its tools, asks for permission and obeys both answers, is cancelled and recovers. Section 8 says what that
+does not show.
 
 | | |
 | --- | --- |
-| Date | 2026-12-15 |
+| Date | 2026-12-15, and 2026-12-16 for the audit fixes and the last two turns |
 | Branch and base | `feat/develop-claude-001r` from `8a819f3b5b` |
-| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes, up to `f76a04fe53` |
+| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes. **`b9f371f9be` for T9 and T10: the final code**; only documents changed after it |
 | Decision | Retain ACP-first with targeted extensions ([protocol and reasons](develop-claude-001r-protocol.md), committed before any change or run) |
-| Inference used | **8 of 8 turns** |
+| Inference used | **10 turns**: the first 8, and 2 more that the operator authorised after the audit. None is left |
 | Operator guide | [Attach Claude Code](../attach-claude-code.md) |
 
 Terms used for evidence: **Documented** (the vendor says so), **Source** (read in the pinned source), **Observed** (seen
@@ -21,7 +22,8 @@ it). A synthetic result is never counted as a Claude result.
 
 | Item | Identity |
 | --- | --- |
-| Claude Code | 2.1.347, operator's installation, SHA-256 `4e4eea994ca6eb684ac161b897e1871aa286d900b57cd7a0a813c96cdc394fb9`, matches Anthropic's manifest |
+| Claude Code, T9 and T10 | 2.1.348, SHA-256 `4b9d91c439fe61367d06c797a894a59838b82b8b381425660361cf04cfcc5257`, matches Anthropic's manifest. Same bridge |
+| Claude Code, T1 to T8 | 2.1.347, operator's installation, SHA-256 `4e4eea994ca6eb684ac161b897e1871aa286d900b57cd7a0a813c96cdc394fb9`, matches Anthropic's manifest |
 | Bridge | `claude-agent-acp` 0.117.1 (Linux x64 release), commit `b8e62260816aa7dcc0840cc4b2cd2dedc758bb78`, SHA-256 `c09678c36bb4417f9777c23f377066bcf06f04f8676c745d3878a33e97046523`. No build attestation is published, so the link between commit and binary is the release page's word |
 | Agent SDK in the bridge | `@anthropic-ai/claude-agent-sdk` 0.3.341 (Source) |
 | ACP SDK | 2.14.0 in the bridge, 1.7.0 in Endophasia; protocol **1** negotiated (Observed) |
@@ -39,6 +41,8 @@ Code binary with their own subscription. This integration does only the second: 
 our reading, not legal advice, and it would need a new look if Endophasia ever hosted Claude Code for other people.
 
 ## 2. Acceptance matrix
+
+This is the first experiment, T1 to T8, as it was judged then. Section 5 has what T9 and T10 added.
 
 | Criterion | Standing | Basis |
 | --- | --- | --- |
@@ -98,9 +102,46 @@ pull request. Each was reproduced with a failing test before it was changed.
 F-222-2 needed more than the audit proposed. A request for *any* method under the same ID hides the first one from a
 withdrawal, so IDs are tracked on the stream and not only among permission requests.
 
-These fixes were tested against synthetic agents only. The audit's other findings are in section 8.
+The other findings were fixed in a second round, DEVELOP-CLAUDE-001R2. Each fix has a test that failed on the old code first.
 
-## 5. What is lost on the way, and the smallest fix
+| Finding | What was wrong | Now |
+| --- | --- | --- |
+| F-222-3 | `ALLOW ONCE` was the same words for every request. Typed just as one request ended, it allowed the next one. Reproduced at a real terminal: the agent received an approval for a request the person had not answered | The terminal shows `ALLOW ONCE` with a new four-character code each time it shows a request. Only that line allows it, once. Any other line that starts like an approval decides nothing, and the request is shown again with a new code. Codex had the same fault and has the same fix |
+| F-222-5 | A prompt was recorded as accepted as soon as it was written, even when the agent refused it | Recorded as *sent* once the agent's input has taken all of it, then as *answered* when the turn ends, *refused* with the JSON-RPC error code, or *unknown*. Studio shows the code and what ACP means by it, never the agent's own message |
+| F-222-7 | A request withdrawn before it was looked at was recorded as a stale attachment, or declined instead of cancelled. The guide said -32000 means signed out | Recorded and answered as withdrawn. The guide says the bridge also uses -32000 when the plan does not cover the request |
+| F-INT-1 | While a recording was open, Studio did not notice that a live attachment had closed, and kept its private text in memory | The attachment list is read on all of Develop. No session is read while a recording is open |
+
+Notes for the next reader:
+
+- **F-222-5.** ACP has no reply that accepts a prompt, so the broker never says *accepted* for ACP. An assignment sent to an ACP
+  agent is recorded as *unknown* for the same reason. A refusal is tied to the request that opened the turn, so a prompt typed at
+  the terminal cannot change what is said of the page's last one.
+- **F-222-7.** With the current ACP SDK, real messages do not arrive in the order that shows the fault. The test forces the order.
+- **F-INT-1 changes an earlier decision.** Commit `dd35fbfc1d` stopped *all* attachment reads while a recording is open, and a
+  test held that. The list is now the exception. The test still holds that no session is read then, and that nothing is read
+  outside Develop.
+
+## 5. The last two turns
+
+Run at `b9f371f9be`, from a separate build of that commit, with Claude Code 2.1.348, `sonnet`, low effort, the same subscription
+checks and a limit of two. Neither was repeated.
+
+| Turn | What was done | Observed |
+| --- | --- | --- |
+| T9, single terminal | Claude was asked to create a file with its file-writing tool. A rule in the disposable workspace allowed that one file | Claude used `Write`, under one identity from start to completion, and the file had the exact line. Studio said *sent*, then *answered* when the turn ended. This closes the gap left by T3 |
+| T10, joined Studio | Claude asked to run `touch`. The terminal was closed with the request unanswered | The request showed a single-use `ALLOW ONCE` line at the terminal, and Studio showed it with no button. After the closing the command had not run, the agent had exited, and the page held no prompt, no request and no command |
+
+The corrected words were seen with Claude: "You decide in the attached terminal", "The agent runs as your account" and "the
+launch directory". Nothing of either prompt, file name or command was in the durable store. No browser console error.
+
+**Found live, not fixed.** When the terminal closed, Claude was answered `reject` and not `cancelled`, and the durable record says
+the terminal's handler chose it, although nobody had answered. Nothing was allowed. It is older than this branch. Fixing it
+would have moved the code past the commit that Claude was run on, so it is left as a follow-up.
+
+**Not seen with Claude:** a person typing the new `ALLOW ONCE` line (T8 used the old words), a refused prompt, and a closing
+behind an open recording. These were tested with synthetic agents only.
+
+## 6. What is lost on the way, and the smallest fix
 
 | Claude Code capability | Bridge, ACP v1 | Bridge, ACP v2 | Endophasia | Smallest defensible step |
 | --- | --- | --- | --- | --- |
@@ -123,45 +164,47 @@ These fixes were tested against synthetic agents only. The audit's other finding
 Nothing here needs a native Claude adapter today. The live turns showed no loss that
 ACP cannot carry and that an experiment depends on.
 
-## 6. Verification
+## 7. Verification
 
 | Check | Result |
 | --- | --- |
 | Full suite with Chromium required, at `7384e433c6` | Clean: 8,491 tests passed, 221 skipped |
 | The same at `4c91179f2d`, the code that was audited | **Not clean:** 8,489 passed, 3 failed, 221 skipped. All 3 are A/A operator tests |
 | Were those failures from this branch? | No. The A/A scan stopped when any process on the host ended while `/proc` was being listed. `main` had the same fault, and #223 fixed it there |
-| The same at `f76a04fe53`, with the audit fixes and `main` merged in: the final code | Clean: 8,507 tests passed, none failed, 221 skipped |
+| The same at `f76a04fe53`, with the first audit fixes and `main` merged in | Clean: 8,507 tests passed, none failed, 221 skipped |
+| **The same at `b9f371f9be`, the final code** | **Clean: 8,541 tests passed, none failed, 221 skipped** |
+| With #224, on a local branch from `main` at `066f66f1a0` | Clean: 2,602 tests passed in the Develop, ACP, Codex and Studio suites, 45 skipped. One added there closes an attachment with a permission request unanswered, an unsent draft and a recording open. Not the full suite. Never pushed |
 | Typecheck, lint | Clean |
-| Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 and T8 in Studio, T7 in Strict. No browser console error, agent exit 0 |
+| Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 and T8 in Studio, T7 in Strict, T9 in a single-terminal Studio, T10 in a joined one. No browser console error, agent exit 0 |
 
 Negative controls: an unsafe model value is still rejected; a permission request cut off by a lost connection is not called
 withdrawn; a Strict prompt with the wrong phrase is refused; a sibling stays connected when its neighbour closes; an
 unreachable attachment keeps its text and is not called closed; a request ID may be used again once its request was answered.
 
 The run scripts and raw captures stay in the operator's private research directory. The live script refuses to start unless
-Claude Code reports a subscription sign-in with no API key, checks both hashes, and stops at eight turns in total.
+Claude Code reports a subscription sign-in with no API key, checks both hashes, and stops at its turn limit (eight, then two).
 
-## 7. Limits
+## 8. Limits
 
-- Eight short turns show that the path works. They say nothing about the quality, speed or reliability of Claude's replies.
-- The defects found live, and those found by the audit, are fixed and tested against synthetic agents. They were not checked
-  again with Claude, because the eight turns were spent.
+- Ten short turns show that the path works. They say nothing about the quality, speed or reliability of Claude's replies.
+- Section 5 says which corrections were seen with Claude. The rest were tested with synthetic agents only.
+- `APPROVE PROMPT` is bound to the words of a prompt, not to one request. The same words asked for twice in one session have the
+  same phrase.
+- *Sent* means that the operating system took the prompt, not that the agent read it.
 - Process cleanup is reported as *unverified* on this host: the process group ended, containment was not proven.
-- One layout test failed once in an earlier full run and has passed in every run since. Its cause is not established.
+- One layout test of a narrow joined Studio fails now and then: once in an earlier full run, and once here. It then passed 26 times
+  in a row, 14 of them under heavy load, and 6 of them with the earlier `App.tsx`. Its cause is not established.
 - In a single-terminal launch, the sidebar calls the store's recorded sessions "unopenable" although the recording is
-  complete. This predates the branch, affects every agent, and is left as separate work.
-- The bridge releases about weekly. These results hold for the two hashes in section 1 only.
+  complete. This predates the branch and affects every agent. #224 fixes it.
+- The bridge releases about weekly. These results hold for the hashes in section 1 only.
 
-## 8. Next
+## 9. Next
 
-The audit's other findings are not fixed here:
+- **A closing audit** of the second round, before this is merged.
+- **An unanswered request at closing** should be answered `cancelled` and recorded as nobody's decision (section 5).
+- **The intermittent layout test** (section 8).
 
-- **F-222-3:** an `ALLOW ONCE` typed just as one request ends can land on the next one in the queue. Older than this branch.
-- **F-222-5:** a prompt the agent refused still reads as accepted in the broker's record, and Studio does not show the detail.
-- **F-222-6:** two more live turns with the current Claude Code. They need the operator's approval.
-- **F-222-7 and F-INT-1:** small points, among them that the attachment list is not refreshed while a recording is open.
-
-## 9. Beyond this assignment
+## 10. Beyond this assignment
 
 Opinions, not requirements, and nothing here was built.
 

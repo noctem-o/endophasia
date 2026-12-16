@@ -68,8 +68,9 @@ open turn, during a cancel, or naming a session other than the open one is `canc
 Options sharing an id are ambiguous and are `cancelled`; the handler gets a copy of the request and is bounded by a
 snapshot of what was offered. The handler's answer is also discarded (`cancelled`) if its turn ended or was cancelled
 while it decided. When the agent withdraws a request itself (`$/cancel_request`), the handler is aborted, the answer is
-`cancelled`, and the decision records `withdrawnByAgent: true`. Pending requests are cancelled when `cancel()` (or `closeSession()`) is called. Each decision is
-recorded as an `authority-decision` event; `decidedBy: "handler"` only when the handler's own valid answer is the one
+`cancelled`, and the decision records `withdrawnByAgent: true`. When the agent uses the JSON-RPC ID of an open permission request
+for another request, neither can be approved: the decision records `requestIdReused: true`. Pending requests are cancelled when
+`cancel()` (or `closeSession()`) is called. Each decision is recorded as an `authority-decision` event; `decidedBy: "handler"` only when the handler's own valid answer is the one
 returned (`handlerConsulted` says whether it was asked at all). File system and terminal methods are not advertised and
 not served.
 

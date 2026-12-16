@@ -122,6 +122,7 @@ given that signal and nothing else, and no reasoning text, size, presence or in-
 | Changes are being read | still, pushed back | resting | "Still while you read changes." |
 | A recording is open | still | resting | "A recording: the field does not move. Nothing recorded is live." |
 | Read-only server (`endo studio`) | slow drift; follows the pointer in the arrival | resting | "Read-only: the field drifts on its own; it shows no activity." |
+| The attachment closed | still | resting | "Still. This attachment closed: it is no longer joined to this Studio." |
 | The broker did not answer | still, **dashed**; horizon dashed | resting | "Broken: … unreachable is not ended." |
 | The broker says disconnected | still, dimmer | resting | "Still: the broker reports no admitted connection now." |
 | A stop was sent; Pi has not answered | held | resting | "Held: a stop was sent to Pi. Pi answers once the run is idle." |

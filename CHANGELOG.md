@@ -24,8 +24,10 @@
 - **DEVELOP-CLAUDE-001R: what an ACP agent reports is shown as it is** ([report](docs/designs/develop-claude-001r.md),
   [attach Claude Code](docs/attach-claude-code.md)). Found by attaching the installed Claude Code and running it live.
   - A native permission request the agent has withdrawn can no longer be allowed at the terminal.
-  - Studio no longer shows a closed attachment as connected (Pi, Codex and ACP), nor says that an ACP agent accepted a prompt.
-  - Studio clears a closed attachment's live text, as the page says it does (Pi, Codex and ACP).
+  - Two open permission requests under one JSON-RPC ID are both cancelled: an answer could have been for either.
+  - Studio says that a closed attachment is closed, not connected and not unreachable (Pi, Codex and ACP), and no longer says
+    that an ACP agent accepted a prompt.
+  - Studio clears a closed attachment's live text, steer and queue text included, as the page says it does (Pi, Codex and ACP).
   - A native permission notice and the terminal no longer name Codex or Pi in an ACP session.
   - The terminal names the agent's permission mode and effort, and says when a refusal means the agent is signed out.
   - Model names with a context suffix, such as `claude-sonnet-4-6[1m]`, are accepted.

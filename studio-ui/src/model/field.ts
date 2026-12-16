@@ -12,8 +12,6 @@
 //  - Unreachable and disconnected are different. The broker saying "disconnected" is an answer; no answer is not an ending.
 
 /** How the contours behave. */
-import { CLOSED_WORDS } from "./workbench.ts";
-
 export type FieldMotion =
 	/** Slow and undirected: atmosphere only. Shown when nothing live is being claimed. */
 	| "drift"
@@ -185,8 +183,8 @@ function describe(input: FieldInput): FieldSignal {
 			motion: "still",
 			tempo: 0,
 			presence: presence * 0.6,
-			words: `Still: ${CLOSED_WORDS}`,
-			state: CLOSED_WORDS,
+			words: "Still. This attachment closed: it is no longer joined to this Studio.",
+			state: "This attachment closed: it is no longer joined to this Studio.",
 		};
 	// No answer outranks "not read yet": a first request that failed has been read, and its answer was silence. (The page does not ask
 	// again by itself while it does not know there is a workbench, so "not read yet" would stay on screen.)

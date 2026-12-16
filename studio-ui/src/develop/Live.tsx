@@ -33,6 +33,7 @@ import {
 } from "../model/reasoning.ts";
 import {
 	authorisedStepWords,
+	CLOSED_WORDS,
 	CONTROL_END_WORDS,
 	commandOpen,
 	commandWords,
@@ -78,6 +79,10 @@ export type Workbench = ReturnType<typeof useWorkbench>;
 const clock = (at: Date | null): string => (at === null ? "" : at.toLocaleTimeString([], { hour12: false }));
 export const shortSession = (alias: string): string => alias.replace(/^endo\.session\./, "");
 
+/** What the connection's mark shows: what the broker last said, unless it did not answer or the attachment closed. */
+const connectionOf = ({ status, unreachable, closed }: Workbench["state"]): string =>
+	closed ? "closed" : status === null || unreachable ? "unknown" : status.connection;
+
 /** The Connected row of the session rail. */
 export function LiveRow({
 	wb,
@@ -88,8 +93,8 @@ export function LiveRow({
 	selected: boolean;
 	onSelect(): void;
 }): ReactElement {
-	const { status, unreachable } = wb.state;
-	const connection = status === null || unreachable ? "unknown" : status.connection;
+	const { status, unreachable, closed } = wb.state;
+	const connection = connectionOf(wb.state);
 	const harness = harnessDisplayName(status?.harness);
 	const fallbackName =
 		status?.harness === "codex" ? "codex session" : status?.harness === "acp" ? "acp session" : "pi session";
@@ -108,16 +113,18 @@ export function LiveRow({
 			<span className="session-state">
 				<span className="state state-life" data-conn={connection}>
 					<ConnectionGlyph state={connection} />
-					<span>{runStripWords(status, unreachable)}</span>
+					<span>{runStripWords(status, unreachable, closed)}</span>
 				</span>
 			</span>
-			<SurfaceTag session={presentLiveWorkbenchSession(status, unreachable)} />
+			<SurfaceTag session={presentLiveWorkbenchSession(status, unreachable, closed)} />
 			<span className="session-meta">
 				{connection === "connected"
 					? `${harness} · admitted by this broker`
 					: connection === "disconnected"
 						? `${harness} · no admitted connection now`
-						: `${harness} · connection unknown`}{" "}
+						: connection === "closed"
+							? `${harness} · closed`
+							: `${harness} · connection unknown`}{" "}
 				· live text is private
 			</span>
 		</button>
@@ -698,7 +705,12 @@ function Transcript({
 			) : null}
 			{out.length === 0 ? (
 				<div className="develop-empty" data-testid="transcript-empty">
-					{wb.state.unreachable ? (
+					{wb.state.closed ? (
+						<>
+							<h3>No messages held here</h3>
+							<p>{CLOSED_WORDS} Its live text was cleared from this page.</p>
+						</>
+					) : wb.state.unreachable ? (
 						<>
 							<h3>No messages held here</h3>
 							<p>
@@ -1713,8 +1725,8 @@ export function LiveConversation({
 	const { state } = wb;
 	const operation = controls === undefined ? wb : (controls?.wb ?? null);
 	const recipient = controls?.name;
-	const words = runStripWords(state.status, state.unreachable);
-	const connection = state.status === null || state.unreachable ? "unknown" : state.status.connection;
+	const words = runStripWords(state.status, state.unreachable, state.closed);
+	const connection = connectionOf(state);
 	const paired = state.grant !== null;
 	const connected = connection === "connected";
 	const view = controls === undefined ? project.state.view : "conversation";
@@ -2139,7 +2151,9 @@ export function LiveContext({
 							) : (
 								<>
 									{clock(wb.state.statusAt)} <span className="dim">(browser clock)</span>
-									{wb.state.unreachable ? (
+									{wb.state.closed ? (
+										<span className="dim"> · this attachment has closed since</span>
+									) : wb.state.unreachable ? (
 										<span className="dim"> · the broker has not answered since</span>
 									) : null}
 								</>
@@ -2222,7 +2236,7 @@ export function LiveContext({
 			</details>
 			<details className="more block" data-testid="source-capabilities">
 				<summary>Source and capabilities</summary>
-				<SurfaceView session={presentLiveWorkbenchSession(status, wb.state.unreachable)} />
+				<SurfaceView session={presentLiveWorkbenchSession(status, wb.state.unreachable, wb.state.closed)} />
 				<ActivityDescriptorView descriptor={wb.state.activityDescriptor} />
 				<h4>Where the text lives</h4>
 				<p className="dim small">

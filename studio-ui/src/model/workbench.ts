@@ -78,6 +78,11 @@ export interface WorkbenchState {
 	/** The last attempt did not reach the broker at all. It says nothing about whether the session ended. */
 	unreachable: boolean;
 	/**
+	 * This registration ended, for good: a new launch gets a new one. Set together with `unreachable`, so that nothing is offered or read
+	 * as current, and said in its own words. It does not say the agent ended: `unjoin` at its terminal closes a registration too.
+	 */
+	closed: boolean;
+	/**
 	 * Bounded following of the live session: a read every few seconds while on. On when the page opens (the operator's decision of
 	 * 2026-11-14: a conversation that does not move reads as broken); the operator can switch it off, and a hidden page reads nothing.
 	 */
@@ -113,6 +118,7 @@ export const initialWorkbench = (): WorkbenchState => ({
 	busy: false,
 	problem: null,
 	unreachable: false,
+	closed: false,
 	follow: true,
 	view: "live",
 });
@@ -187,7 +193,8 @@ export type WorkbenchAction =
 	| { type: "interrupt-dismissed" }
 	| { type: "follow"; on: boolean }
 	| { type: "view"; view: "live" | "recorded" }
-	| { type: "unpair" };
+	| { type: "unpair" }
+	| { type: "closed" };
 
 /**
  * The workbench terminal's own command, when the composer's whole text is one (a mirror of protocol/workbench.ts,
@@ -262,7 +269,26 @@ function withoutSessionInformation(status: WorkbenchStatus | null): WorkbenchSta
 	return ordinary;
 }
 
+/** The last status of a closed attachment: it offers nothing, and what only a paired page was given is gone. */
+function closedStatus(status: WorkbenchStatus | null): WorkbenchStatus | null {
+	const kept = withoutSessionInformation(status);
+	if (kept === null) return null;
+	const { codex, acp } = kept;
+	const none = { offered: false, reason: "This attachment closed." };
+	return {
+		...kept,
+		paired: false,
+		offers: { prompt: none, attempt: none, steer: none, queue: none, stop: none },
+		command: null,
+		interventions: [],
+		...(codex === undefined ? {} : { codex: { ...codex, pendingNativeApprovals: [], recentNativeApprovals: [] } }),
+		...(acp === undefined ? {} : { acp: { ...acp, pendingNativePermissions: [], recentNativePermissions: [] } }),
+	};
+}
+
 export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
+	// Final: a reply that was still on its way when the attachment closed must not bring anything back.
+	if (state.closed && action.type !== "finished" && action.type !== "view") return state;
 	switch (action.type) {
 		case "started":
 			return { ...state, busy: true };
@@ -310,6 +336,18 @@ export function reduceWorkbench(state: WorkbenchState, action: WorkbenchAction):
 				promptGeneration: null,
 				runPin: null,
 				...emptyTranscript,
+			};
+		case "closed":
+			return {
+				...initialWorkbench(),
+				availability: state.availability,
+				status: closedStatus(state.status),
+				statusAt: state.statusAt,
+				launchId: state.launchId,
+				follow: state.follow,
+				view: state.view,
+				unreachable: true,
+				closed: true,
 			};
 		case "reply":
 			return apply(state, action.reply, action.at, action.statusRead, action.informationRead);
@@ -619,11 +657,14 @@ function bounded(
 }
 
 /** One line for the run strip, from what the broker reported and nothing more. */
-export function runStripWords(status: WorkbenchStatus | null, unreachable: boolean): string {
+export function runStripWords(status: WorkbenchStatus | null, unreachable: boolean, closed = false): string {
+	if (closed) return "closed: no longer joined to this Studio";
 	if (status === null) return unreachable ? "connection unknown: the broker did not answer" : "not read yet";
 	if (unreachable) return `connection unknown: the broker did not answer (last reported: ${describe(status)})`;
 	return describe(status);
 }
+/** Said wherever a closed attachment is still shown. That the session itself ended is not known, so it is not said. */
+export const CLOSED_WORDS = "This attachment closed: it is no longer joined to this Studio.";
 function describe(status: WorkbenchStatus): string {
 	if (status.connection === "disconnected") return "disconnected: no admitted connection now";
 	return status.run === "active" ? "connected · run active" : status.run === "idle" ? "connected · idle" : "connected";

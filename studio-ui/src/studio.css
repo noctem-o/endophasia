@@ -2024,6 +2024,7 @@ table.fields thead th {
 	border-style: dashed;
 }
 
+.run-strip[data-connection="closed"],
 .run-strip[data-connection="disconnected"] {
 	color: var(--fg-3);
 }

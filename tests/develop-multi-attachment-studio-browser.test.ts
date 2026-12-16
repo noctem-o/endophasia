@@ -830,6 +830,66 @@ suite("routed attachment Studio in Chromium", () => {
 		expect(proposals).toBe(before + 1);
 		await pi.session.stop();
 	}, 60_000);
+
+	/** A joined Pi whose page has sent a steer into an open run and holds an unsent prompt: both are private live text. */
+	async function steeredPi() {
+		const root = tempRoot("endo-studio-closing-");
+		const cwd = tempRoot("endo-studio-closing-pi-");
+		const pi = await openPiLiveFixture(root, cwd, Date.now, join(cwd, "wire.log"));
+		owned.push(pi.close);
+		const registry = new EndoLiveAttachmentRegistryV0({ timeoutMs: 800 });
+		const registration = registry.register({
+			attachmentId: "pi.default",
+			displayLabel: "Fixture Pi",
+			harness: "pi",
+			launchId: pi.broker.launchId,
+			broker: pi.broker,
+			recording: "available",
+		});
+		if (!registration.ok) throw new Error("Fixture registration failed");
+		const server = await serve(root, {
+			ui,
+			digestKey: LIVE_FIXTURE_KEY,
+			liveAttachments: registry,
+			readBudget: { duty: 1, burstMs: 1e6 },
+		});
+		const page = await openDevelop(server.baseUrl);
+		await control(page, registration.selector);
+		await pair(page, pi.broker.issuePairingCode({ control: true }).code);
+		await hold(page, "CANARY_HELD");
+		expect(await pi.session.prompt("CANARY_PROMPT")).toBe("started");
+		await readSession(page);
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=running]`));
+		await page.click("[data-testid=mode-steer]");
+		await sendPrompt(page, "CANARY_STEER");
+		for (const text of ["CANARY_PROMPT", "CANARY_STEER", "CANARY_HELD"])
+			await page.waitFor(`document.body.textContent.includes(${JSON.stringify(text)})`);
+		await page.waitFor(`document.body.textContent.includes("live · private, cleared at session end")`);
+		return { page, registration };
+	}
+
+	it("clears a steer, a held prompt and the conversation when the attachment closes", async () => {
+		const { page, registration } = await steeredPi();
+		registration.deregister();
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=closed]`));
+		await page.waitFor(`!document.body.textContent.includes("CANARY_PROMPT")`);
+		await page.settled();
+		expect(await page.eval<string[]>(`document.body.textContent.match(/CANARY_[A-Z]+/g) ?? []`)).toEqual([]);
+		expect(await page.eval<boolean>(`Boolean(${exists("[data-testid=transcript-empty]")})`)).toBe(true);
+		expect(await page.eval<number>(`document.querySelectorAll("[data-testid=review-item]").length`)).toBe(0);
+		// A Follow read can reach the server between the closing and the page hearing of it: 410 is the server saying so.
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
+	}, 60_000);
+
+	it("keeps the conversation and the steer when the broker only cannot be reached", async () => {
+		const { page, registration } = await steeredPi();
+		registration.deregister("unavailable");
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=unavailable]`));
+		await page.waitFor(`${exists("[data-testid=run-strip-words]")}?.textContent.startsWith("connection unknown")`);
+		const held = await page.eval<string>(`document.body.textContent`);
+		expect(held).toContain("CANARY_STEER");
+		expect(held).toContain("CANARY_PROMPT");
+	}, 60_000);
 });
 
 const cli = fileURLToPath(new URL("../cli/index.ts", import.meta.url));

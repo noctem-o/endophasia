@@ -3,13 +3,17 @@
 // dropping its grant, and an absent workbench.
 
 import { describe, expect, it } from "vitest";
-import { presentPairedSessionInformation } from "../studio-ui/src/model/develop-session.ts";
+import {
+	presentLiveWorkbenchSession,
+	presentPairedSessionInformation,
+} from "../studio-ui/src/model/develop-session.ts";
 import {
 	anyOpen,
 	initialWorkbench,
 	interventionWords,
 	MAX_ITEMS,
 	reduceWorkbench,
+	runStripWords,
 	shouldReadSessionInformation,
 	stopInFlight,
 	WorkbenchReadGeneration,
@@ -439,6 +443,57 @@ describe("launch, pairing and availability", () => {
 			at,
 		});
 		expect(gone).toMatchObject({ items: [], watermark: 0, grant: null });
+	});
+
+	it("forgets everything private when the attachment closes, and takes no later reply", () => {
+		const native = { requestId: "n1", summary: "PRIVATE native summary" };
+		const acp = { pendingNativePermissions: [native], recentNativePermissions: [native] };
+		const open = reduceWorkbench(give(withStatus(), page([msg(1, "PRIVATE message")], 1)), {
+			type: "reply",
+			reply: {
+				kind: "status",
+				record: status({
+					harness: "acp",
+					run: "active",
+					acp: acp as unknown as NonNullable<WorkbenchStatus["acp"]>,
+					command: { proposalId: "PRIVATE command" } as unknown as WorkbenchStatus["command"],
+					interventions: [{ proposalId: "PRIVATE steer" } as unknown as WorkbenchIntervention],
+				}),
+			},
+			at,
+		});
+		expect(JSON.stringify(open).match(/PRIVATE \w+/g)).not.toBeNull();
+		const closed = reduceWorkbench(open, { type: "closed" });
+		expect(JSON.stringify(closed).match(/PRIVATE \w+/g)).toBeNull();
+		expect(closed).toMatchObject({ closed: true, grant: null, items: [], interventions: [], command: null });
+		expect(anyOpen(closed)).toBe(false);
+		// Its last status offered a prompt; a closed attachment offers nothing.
+		expect(open.status?.offers.prompt.offered).toBe(true);
+		for (const offer of Object.values(closed.status?.offers ?? {}))
+			expect(offer).toEqual({ offered: false, reason: "This attachment closed." });
+		// The registration is final: what was still on its way when it closed brings nothing back.
+		for (const reply of [
+			{ kind: "status", record: status() },
+			{ kind: "failure", status: 503, code: "attachment-unavailable", message: "x", retrySeconds: null },
+		] as const)
+			expect(reduceWorkbench(closed, { type: "reply", reply, at })).toBe(closed);
+	});
+
+	it("says closed for an attachment that ended, and unknown only for a broker that did not answer", () => {
+		const reported = status({ run: "active" });
+		expect(runStripWords(reported, true)).toBe(
+			"connection unknown: the broker did not answer (last reported: connected · run active)",
+		);
+		for (const last of [reported, null])
+			expect(runStripWords(last, true, true)).toBe("closed: no longer joined to this Studio");
+		expect(presentLiveWorkbenchSession(reported, true).connection.state).toBe("unknown");
+		const surface = presentLiveWorkbenchSession(reported, true, true);
+		expect(surface.connection).toEqual({
+			state: "disconnected",
+			reason: "This attachment closed: it is no longer joined to this Studio.",
+		});
+		expect(surface.observation).toEqual({ mode: "unavailable", reason: surface.connection.reason });
+		expect(surface.status).toEqual([]);
 	});
 
 	it("drops a grant the broker says is no longer the paired one, and ignores a transcript of another launch", () => {

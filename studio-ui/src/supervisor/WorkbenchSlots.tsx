@@ -26,9 +26,8 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
 		[available, live],
 	);
 	// The private text goes with the session. One that merely cannot be reached keeps it: unreachable is not ended.
-	const { unpair } = live;
-	const forget = useRef(unpair);
-	forget.current = unpair;
+	const forget = useRef(live.close);
+	forget.current = live.close;
 	useEffect(() => {
 		if (closed) forget.current();
 	}, [closed]);

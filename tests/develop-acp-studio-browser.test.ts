@@ -443,14 +443,21 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		acpReg.deregister();
 
 		await page.waitFor(`${exists("[data-testid=attachment-rail]")}.innerText.toLowerCase().includes("closed")`);
-		await page.waitFor(`${words}?.startsWith("connection unknown")`, 8_000);
-		expect(await page.text("[data-testid=live-row]")).toContain("connection unknown");
+		await page.waitFor(`${words}?.startsWith("closed")`, 8_000);
+		expect(await page.text("[data-testid=live-row]")).toContain("closed: no longer joined to this Studio");
 		// The page promises that live text is cleared when the session ends, and this registration cannot come back.
 		await page.waitFor(`!document.body.innerText.includes("PRIVATE_UNTIL_CLOSED")`, 3_000);
-		expect(await page.text("[data-testid=transcript-empty]")).toContain("not answering");
+		expect(await page.text("[data-testid=transcript-empty]")).toContain("This attachment closed");
+		// Nothing was unreachable: the registration ended, and it cannot answer again.
+		expect(
+			await page.eval<string[]>(
+				`document.body.textContent.match(/connection unknown|(?:did not|not) answer\\w*|last reported|has not answered/gi) ?? []`,
+			),
+		).toEqual([]);
 		await page.click(row(piReg.selector));
 		await page.waitFor(`${words}?.startsWith("connected")`);
-		expect(page.seen.problems).toEqual([]);
+		// A Follow read can reach the server between the closing and the page hearing of it: 410 is the server saying so.
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
 	}, 60_000);
 
 	it("renders a pending native ACP permission read-only in Review with terminal guidance and zero browser approval buttons", async () => {

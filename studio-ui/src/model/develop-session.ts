@@ -16,7 +16,7 @@ import type {
 	EndoDevelopSurfaceV0,
 } from "../../../protocol/develop-session.ts";
 import type { EndoOmpSessionRowV0 } from "../../../protocol/omp-observation.ts";
-import type { WorkbenchState } from "./workbench.ts";
+import { CLOSED_WORDS, type WorkbenchState } from "./workbench.ts";
 import type { Offer, WorkbenchStatus } from "./workbench-wire.ts";
 
 const supported = (via: string): EndoDevelopCapabilityV0 => ({ status: "supported", via, reason: null });
@@ -541,7 +541,17 @@ export function presentLiveAcp(status: AcpLivePresentationStatusV0 | null, unrea
 }
 
 /** Project any live workbench status (`pi`, `codex` or `acp`) into the neutral `EndoDevelopSessionV0` presentation model. */
-export function presentLiveWorkbenchSession(status: WorkbenchStatus | null, unreachable = false): EndoDevelopSessionV0 {
+export function presentLiveWorkbenchSession(
+	status: WorkbenchStatus | null,
+	unreachable = false,
+	closed = false,
+): EndoDevelopSessionV0 {
+	if (closed)
+		return {
+			...presentLiveWorkbenchSession(status, true),
+			observation: { mode: "unavailable", reason: CLOSED_WORDS },
+			connection: { state: "disconnected", reason: CLOSED_WORDS },
+		};
 	if (status?.harness === "codex") {
 		const c = status.codex;
 		return presentLiveCodex(

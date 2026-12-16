@@ -424,6 +424,14 @@ export function useWorkbench(active: boolean, discoverHost = false, selector?: E
 				latest.current = reduceWorkbench(latest.current, { type: "unpair" });
 				dispatch({ type: "unpair" });
 			},
+			/** The registration ended: everything private this page holds of it goes, what was typed here included. */
+			close: () => {
+				generation.current.invalidate();
+				latest.current = reduceWorkbench(latest.current, { type: "closed" });
+				dispatch({ type: "closed" });
+				setSentText({});
+				setDraftRecord(null);
+			},
 			/** One operator act against the run that is open. The page never says "stopped": the interruption's own view does. */
 			interrupt: async (targetTurnId: string) => {
 				if (latest.current.interrupt.pending || latest.current.interruptTarget !== targetTurnId) return;

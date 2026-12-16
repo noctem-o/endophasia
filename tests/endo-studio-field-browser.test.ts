@@ -423,6 +423,27 @@ suite("DEVELOP drawn as Field", () => {
 		).toBe(true);
 	});
 
+	it("gives a tool row the width of the reading column, on a very wide screen as on a laptop", async () => {
+		const { page, session } = await live(1440, 900);
+		const call = { toolCallId: "wide-1", toolName: "read" };
+		session.live_({ type: "tool_execution_start", record: { ...call, args: { path: "src/parser/tokenizer.ts" } } });
+		session.live_({ type: "tool_execution_end", record: { ...call, isError: false } });
+		await page.waitFor("document.querySelector('[data-testid=tool-row] .tool-disclosure')");
+		await field(page);
+		for (const width of [1440, 2560]) {
+			await page.resize(width, 1300);
+			const widths = await page.eval<{ row: number; text: number }>(`(() => {
+				const of = (e) => e.getBoundingClientRect().width;
+				return {
+					row: of(document.querySelector('[data-testid=tool-row] .tool-disclosure')),
+					text: of(document.querySelector('[data-testid=turn-assistant] .turn-body')),
+				};
+			})()`);
+			expect(Math.abs(widths.row - widths.text), `${width} px: ${JSON.stringify(widths)}`).toBeLessThanOrEqual(2);
+		}
+		expect(page.seen.problems).toEqual([]);
+	});
+
 	it("draws an unreachable broker broken, not ended", async () => {
 		const { page, server } = await live(1440, 900);
 		await field(page);

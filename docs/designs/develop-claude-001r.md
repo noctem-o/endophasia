@@ -9,7 +9,7 @@ does not show.
 | --- | --- |
 | Date | 2026-12-15, and 2026-12-16 for the audit fixes and the last two turns |
 | Branch and base | `feat/develop-claude-001r` from `8a819f3b5b` |
-| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes. **`b9f371f9be` for T9 and T10: the final code**; only documents changed after it |
+| Code under test | `7384e433c6` for T1 to T6, `49c3ad8859` for T7 and T8. Two naming fixes, `c5ae616984` and `4c91179f2d`, came after them, then the audit fixes. **`b9f371f9be` for T9 and T10: the final product code.** After it came only documents and one expectation in `scripts/package-smoke.mjs` |
 | Decision | Retain ACP-first with targeted extensions ([protocol and reasons](develop-claude-001r-protocol.md), committed before any change or run) |
 | Inference used | **10 turns**: the first 8, and 2 more that the operator authorised after the audit. None is left |
 | Operator guide | [Attach Claude Code](../attach-claude-code.md) |
@@ -174,6 +174,7 @@ ACP cannot carry and that an experiment depends on.
 | The same at `f76a04fe53`, with the first audit fixes and `main` merged in | Clean: 8,507 tests passed, none failed, 221 skipped |
 | **The same at `b9f371f9be`, the final code** | **Clean: 8,541 tests passed, none failed, 221 skipped** |
 | With #224, on a local branch from `main` at `066f66f1a0` | Clean: 2,602 tests passed in the Develop, ACP, Codex and Studio suites, 45 skipped. One added there closes an attachment with a permission request unanswered, an unsent draft and a recording open. Not the full suite. Never pushed |
+| Installed package smoke test (`npm run test:package`) | **Failed in CI after the first push of the second round**, in three jobs: one check still expected *accepted* from ACP (F-222-5). It is not part of the full suite and had not been run here. The expectation is now *sent*, and it passes here |
 | Typecheck, lint | Clean |
 | Built Studio and CLI with the genuine bridge | Offline: 2 Studio runs and 1 Strict run. Live: T1 to T6 and T8 in Studio, T7 in Strict, T9 in a single-terminal Studio, T10 in a joined one. No browser console error, agent exit 0 |
 

@@ -1,12 +1,24 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { joinEndoWorkbenchStudioV0 } from "../cli/studio-join.ts";
+import { defaultEndoCockpitKeyFileV0 } from "../cockpit-http/host.ts";
 import { joinEndoLiveAttachmentIpcV0, startEndoLiveAttachmentIpcV0 } from "../cockpit-http/live-attachment-ipc.ts";
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import { ENDO_LIVE_IPC_REQUEST_MAX_V0, type EndoLiveIpcRegistrationV0 } from "../protocol/live-attachment-ipc.ts";
+import { loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
 
 const ipcUrl = new URL("../cockpit-http/live-attachment-ipc.ts", import.meta.url).href;
 const registryUrl = new URL("../cockpit-http/live-attachments.ts", import.meta.url).href;
@@ -159,6 +171,29 @@ it("refuses malformed, oversized and unsupported IPC and admits only the private
 	await expect(joinEndoLiveAttachmentIpcV0(joinOptions)).rejects.toMatchObject({ code: "stale-registration" });
 	await service.close();
 	expect(existsSync(directory)).toBe(false);
+});
+
+it("carries a model name with brackets and an at sign from a joining workbench to Studio's list", async () => {
+	const root = temp();
+	vi.stubEnv("ENDO_DIGEST_KEY_FILE", join(root, "keys", "digest-key"));
+	cleanups.push(() => void vi.unstubAllEnvs());
+	const { fingerprint } = loadOrCreateEndoDigestKeyV0(defaultEndoCockpitKeyFileV0(), () => {});
+	const config = { ...args(root), keyFingerprint: fingerprint };
+	mkdirSync(config.root);
+	const service = await startEndoLiveAttachmentIpcV0(config);
+	cleanups.push(() => service.close());
+	const { keyFingerprint: _, ...id } = { ...identity(config.root, "c"), model: "opus@20260101[1m]" };
+	const joined = await joinEndoWorkbenchStudioV0({
+		directory: config.directory,
+		identity: id,
+		broker: { handle: async () => ({ status: 503, body: null }) },
+		onAlias: () => {},
+		onDetach: () => {},
+	});
+	cleanups.push(() => joined.close());
+	expect((await config.registry.discover(new AbortController().signal)).attachments).toMatchObject([
+		{ model: "opus@20260101[1m]" },
+	]);
 });
 
 it("refuses takeover of a killed supervisor's socket and never routes a previous selector", async () => {

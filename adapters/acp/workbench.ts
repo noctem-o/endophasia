@@ -369,12 +369,13 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		const approveOperation: AcpOperationApproverV0 = async (prompt, signal, context) => {
 			const ctx = (context as ApprovalBridgeContext | undefined) ?? null;
-			this.#approved = ctx?.record ?? null;
+			this.#approved = null;
 			const covered =
 				ctx !== null && ctx.record.grant !== null && this.#granted(ctx.record.grant)
 					? this.#authority.authorize(ctx.record.grant, "prompt")
 					: null;
 			if (covered !== null) {
+				this.#approved = ctx!.record;
 				ctx!.record.view.approved = true;
 				ctx!.record.view.authorizedBy = "session-grant";
 				ctx!.record.view.state = "dispatching";
@@ -449,6 +450,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 				) {
 					return { approved: false, reason: "session-ended" };
 				}
+				this.#approved = ctx.record;
 				ctx.record.view.approved = true;
 				ctx.record.view.authorizedBy = "terminal";
 				ctx.record.view.state = "dispatching";
@@ -485,6 +487,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			onAfterDispatch: (_message, outcome) => {
 				const pending = pendingDispatchedPrompt;
 				pendingDispatchedPrompt = null;
+				this.#approved = null;
 				if (outcome.status === "sent" && pending !== null) {
 					this.transcript.pushUserPrompt(pending);
 				}

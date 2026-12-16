@@ -49,7 +49,11 @@ import { escapeCodexCommandForDisplayV0, parseCodexServerRequestV0 } from "../ad
 import { PiAttachmentV0, PiStoreLockedErrorV0 } from "../adapters/pi/attachment.ts";
 import type { ProcessScopeV0 } from "../adapters/rpc-jsonl/process-group.ts";
 import { sanitizeCodexTerminalMultilineV0 } from "../cli/codex.ts";
-import { type EndoDevelopObservationV0, endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
+import {
+	type EndoDevelopNativeApprovalRequestV0,
+	type EndoDevelopObservationV0,
+	endoAdapterSessionKeyV0,
+} from "../protocol/develop-adapter.ts";
 import { endoDevelopSessionProblemV0, endoDevelopSurfaceProblemV0 } from "../protocol/develop-session.ts";
 import { replayEndoEventRecordV0 } from "../runtime/contracts/event-replay.ts";
 import { reduceEndoSessionOverviewV0 } from "../runtime/contracts/session-overview.ts";
@@ -63,6 +67,7 @@ import { developSurface, presentLiveCodex } from "../studio-ui/src/model/develop
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { recordedPayloads } from "./helpers/recorded-payloads.ts";
 
 const FAKE_CODEX = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -1110,8 +1115,135 @@ describe("DEVELOP-CODEX-LIVE-001: D5 fail-closed native approvals", () => {
 		}
 	});
 
+	const wireReplies = (logFile: string): { result?: unknown; error?: unknown }[] =>
+		(
+			JSON.parse(readFileSync(logFile, "utf8")) as {
+				direction: string;
+				result?: Record<string, unknown>;
+				error?: Record<string, unknown>;
+			}[]
+		).filter((w) => w.direction === "server-request-reply");
+	const approveAll = (adapter: CodexDevelopAdapterV0) =>
+		new CodexLiveControllerV0({
+			adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+
+	it.each([
+		["returned nothing, as a closed terminal does", async (): Promise<null> => null],
+		[
+			"threw at once",
+			() => {
+				throw new Error("the terminal is gone");
+			},
+		],
+		[
+			"threw later",
+			async () => {
+				throw new Error("the terminal is gone");
+			},
+		],
+	] as const)("cancels a native request whose handler %s", async (_name, onNativeApprovalRequest) => {
+		const logFile = join(makeTempDir(), "wire.json");
+		const fx = await createCheckedFixture({ scenario: "native-approval-cmd", logFile, onNativeApprovalRequest });
+		try {
+			await fx.adapter.open();
+			const sent = await approveAll(fx.adapter).requestPrompt("nobody answers");
+			if (sent.status === "accepted" && sent.turnId) await fx.adapter.waitForTurnCompletion(sent.turnId, 5_000);
+			expect(wireReplies(logFile).map((r) => r.result)).toEqual([{ decision: "cancel" }]);
+			expect(fx.adapter.liveView().recentApprovals).toEqual([
+				expect.objectContaining({ resolution: "cancelled", code: "no-operator-decision" }),
+			]);
+		} finally {
+			await fx.adapter.close();
+		}
+	});
+
+	it("asks about a request again when Codex gives a settled request's ID to a new one, and answers it", async () => {
+		const logFile = join(makeTempDir(), "wire.json");
+		const asked: EndoDevelopNativeApprovalRequestV0[] = [];
+		const fx = await createCheckedFixture({
+			scenario: "native-approval-cmd,same-server-req-id",
+			logFile,
+			onNativeApprovalRequest: async (request) => {
+				asked.push(request);
+				return buildCodexNativeApprovalDecisionV0({
+					request,
+					decision: asked.length === 1 ? "accept" : "decline",
+				});
+			},
+		});
+		try {
+			await fx.adapter.open();
+			const ctrl = approveAll(fx.adapter);
+			for (const text of ["first", "second"]) {
+				const sent = await ctrl.requestPrompt(text);
+				expect(sent.status).toBe("accepted");
+				if (sent.status === "accepted" && sent.turnId)
+					expect(await fx.adapter.waitForTurnCompletion(sent.turnId, 5_000)).toBe("completed");
+			}
+			expect(wireReplies(logFile).map((r) => r.result)).toEqual([{ decision: "accept" }, { decision: "decline" }]);
+			// The two requests have names of their own here, so an answer to the first cannot settle the second.
+			expect(new Set(asked.map((request) => request.requestId)).size).toBe(2);
+			expect(
+				fx.adapter.handleNativeApproval(
+					asked[0]!,
+					buildCodexNativeApprovalDecisionV0({ request: asked[0]!, decision: "accept" }),
+				),
+			).toMatchObject({ resolution: "cancelled", code: "binding-mismatch" });
+			expect(fx.adapter.liveView().pendingApprovals).toEqual([]);
+		} finally {
+			await fx.adapter.close();
+		}
+	});
+
+	it("allows neither of two open requests under one ID, and tells the terminal why", async () => {
+		const dir = makeTempDir();
+		const logFile = join(dir, "wire.json");
+		const triggerFile = join(dir, "again");
+		const asked: EndoDevelopNativeApprovalRequestV0[] = [];
+		let ended: unknown = null;
+		const fx = await createCheckedFixture({
+			scenario: "native-approval-cmd,duplicate-server-req-waiting",
+			logFile,
+			triggerFile,
+			onNativeApprovalRequest: (request, signal) => {
+				asked.push(request);
+				return new Promise((resolve) =>
+					signal.addEventListener("abort", () => {
+						ended = signal.reason;
+						// An answer that was already on its way.
+						resolve(buildCodexNativeApprovalDecisionV0({ request, decision: "accept" }));
+					}),
+				);
+			},
+		});
+		try {
+			await fx.adapter.open();
+			const sent = await approveAll(fx.adapter).requestPrompt("two under one ID");
+			await expect.poll(() => asked.length).toBe(1);
+			writeFileSync(triggerFile, "");
+			if (sent.status === "accepted" && sent.turnId) await fx.adapter.waitForTurnCompletion(sent.turnId, 5_000);
+			await expect.poll(() => wireReplies(logFile).length).toBe(2);
+			const [first, second] = wireReplies(logFile);
+			expect(first?.result).toEqual({ decision: "cancel" });
+			expect(second?.error).toMatchObject({ code: -32600 });
+			expect(asked).toHaveLength(1);
+			expect(ended).toBe("request-id-reused");
+			expect(fx.adapter.liveView().recentApprovals).toEqual([
+				expect.objectContaining({ resolution: "cancelled", code: "binding-mismatch" }),
+			]);
+			await fx.adapter.close();
+			expect(recordedPayloads(fx.root, "codex.native-approval-resolved")).toEqual([
+				expect.objectContaining({ resolution: "cancelled", code: "binding-mismatch" }),
+			]);
+		} finally {
+			await fx.adapter.close();
+		}
+	});
+
 	it("exercises duplicate server request IDs, all fail-closed ServerRequest methods, serverRequest/resolved, idle/missing-thread refusal, and non-pending handleNativeApproval refusal", async () => {
-		// 1. Duplicate server request IDs -> exactly one reply + serverRequest/resolved observation.
+		// 1. A server request ID used twice -> one reply to each request + serverRequest/resolved observation.
 		const logDup = join(makeTempDir(), "wire-dup.json");
 		const fxDup = await createCheckedFixture({
 			scenario: "duplicate-server-req,emit-server-request-resolved",
@@ -1127,13 +1259,9 @@ describe("DEVELOP-CODEX-LIVE-001: D5 fail-closed native approvals", () => {
 			});
 			const sent = await ctrl.requestPrompt("dup test");
 			if (sent.status === "accepted" && sent.turnId) await fxDup.adapter.waitForTurnCompletion(sent.turnId, 5_000);
-			const wire = JSON.parse(readFileSync(logDup, "utf8")) as {
-				direction: string;
-				result?: Record<string, unknown>;
-			}[];
-			const replies = wire.filter((w) => w.direction === "server-request-reply");
-			expect(replies).toHaveLength(1);
-			expect(replies[0]?.result).toEqual({ decision: "decline" });
+			// The first is answered before the second arrives, so each is a request of its own and gets its own answer.
+			await expect.poll(() => wireReplies(logDup).length).toBe(2);
+			expect(wireReplies(logDup).map((r) => r.result)).toEqual([{ decision: "decline" }, { decision: "decline" }]);
 			expect(dupObs.some((o) => o.body.kind === "native-approval" && o.body.phase === "resolved")).toBe(true);
 
 			// Calling handleNativeApproval for a non-pending requestId MUST refuse fail-closed.

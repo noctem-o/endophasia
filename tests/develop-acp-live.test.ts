@@ -58,6 +58,7 @@ import { initialWorkbench, reduceWorkbench } from "../studio-ui/src/model/workbe
 import { readWorkbenchStatus, readWorkbenchTranscript } from "../studio-ui/src/model/workbench-wire.ts";
 import { buildOperatorProofV0, runDevelopAdapterConformanceSuiteV0 } from "./helpers/develop-adapter-conformance.ts";
 import { readEventLogBytesV0 } from "./helpers/event-log-bytes.ts";
+import { recordedPayloads } from "./helpers/recorded-payloads.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const FAKE_ACP_AGENT = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
@@ -736,6 +737,125 @@ describe("ACP-L06 — Native ACP permission request handling", () => {
 			outcome: "selected",
 			optionId: "opt_reject_once",
 		});
+		await fxNoHandler.adapter.close();
+		expect(recordedPayloads(fxNoHandler.root, "permission.decided")).toEqual([
+			expect.objectContaining({ decidedBy: "adapter-default", decision: "selected", optionKind: "reject_once" }),
+		]);
+	});
+
+	it.each([
+		["returned nothing, as a closed terminal does", async (): Promise<null> => null],
+		[
+			"threw",
+			async () => {
+				throw new Error("the terminal is gone");
+			},
+		],
+	] as const)(
+		"cancels a request whose handler %s, and records that nobody decided it",
+		async (_name, onNativePermissionRequest) => {
+			const fx = createAdapterFixture({ mode: "live-permission", onNativePermissionRequest });
+			cleanups.push(() => fx.adapter.close().then(() => {}));
+			await fx.adapter.open();
+			const ctrl = new AcpLiveControllerV0({
+				adapter: fx.adapter,
+				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+			});
+			await ctrl.requestPrompt("nobody answers");
+			await waitForIdle(fx.adapter);
+			expect(fx.readNotes().find((n) => "permissionOutcome" in n)?.permissionOutcome).toEqual({
+				outcome: "cancelled",
+			});
+			expect(fx.adapter.liveView().recentPermissions).toEqual([
+				expect.objectContaining({ resolution: "cancelled", code: "no-operator-decision" }),
+			]);
+			await fx.adapter.close();
+			expect(recordedPayloads(fx.root, "permission.decided")).toEqual([
+				{ decidedBy: "adapter-default", handlerConsulted: true, decision: "cancelled", optionKind: null },
+			]);
+		},
+	);
+
+	it.each([
+		["decline", { decision: "selected", optionKind: "reject_once" }],
+		["cancel", { decision: "cancelled", optionKind: null }],
+	] as const)("records that a person decided it when they answered %s", async (decision, recorded) => {
+		const fx = createAdapterFixture({
+			mode: "live-permission",
+			onNativePermissionRequest: async (req) =>
+				buildAcpNativePermissionDecisionV0({ request: req.normalized, decision }),
+		});
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		await fx.adapter.open();
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await ctrl.requestPrompt("somebody answers");
+		await waitForIdle(fx.adapter);
+		await fx.adapter.close();
+		expect(recordedPayloads(fx.root, "permission.decided")).toEqual([
+			{ decidedBy: "handler", handlerConsulted: true, ...recorded },
+		]);
+	});
+
+	it("does not settle a declined page prompt with the answer to a later turn it did not open", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		const broker = new AcpWorkbenchBrokerV0({
+			adapter: fx.adapter,
+			control: { mode: "strict", workspaceRoot: fx.projectScope },
+			approver: async () => ({ approved: false, reason: "declined" }),
+		});
+		cleanups.push(async () => {
+			await broker.dispose();
+			await fx.adapter.close();
+		});
+		await fx.adapter.open();
+		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: broker.issuePairingCode().code } });
+		const grant = (paired.body as { grant: string }).grant;
+		const pt = (await brokerReq(broker, "GET", ["prompt", "target"], { grant })).body as {
+			target: string;
+			idleGeneration: string;
+		};
+		const p = await brokerReq(broker, "POST", ["prompt", "propose"], {
+			grant,
+			target: pt.target,
+			promptTarget: pt.idleGeneration,
+			body: { message: "declined at the terminal", nonce: "declined_page_prompt_01" },
+		});
+		const { proposalId } = p.body as { proposalId: string };
+		const state = async () =>
+			(await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as { state: string };
+		await pollUntil(state, (v) => v.state === "refused");
+		// A turn that did not go through the broker's own approval.
+		const request = { kind: "prompt", message: "another way in" } as const;
+		const nowMs = Date.now();
+		const proof = buildOperatorProofV0({ adapter: fx.adapter, request, nowMs });
+		expect(await fx.adapter.dispatch(request, proof, { mode: "production", nowMs })).toMatchObject({
+			status: "sent",
+		});
+		await waitForIdle(fx.adapter);
+		expect(await state()).toMatchObject({ state: "refused", reason: "authorization-denied" });
+	});
+
+	it("does not say a person decided it when the adapter refused what they chose", async () => {
+		const fx = createAdapterFixture({
+			mode: "live-permission-only-always",
+			onNativePermissionRequest: async (req) =>
+				buildAcpNativePermissionDecisionV0({ request: req.normalized, decision: "accept" }),
+		});
+		cleanups.push(() => fx.adapter.close().then(() => {}));
+		await fx.adapter.open();
+		const ctrl = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await ctrl.requestPrompt("only a standing allowance is offered");
+		await waitForIdle(fx.adapter);
+		await fx.adapter.close();
+		expect(recordedPayloads(fx.root, "permission.decided")).toEqual([
+			{ decidedBy: "adapter-default", handlerConsulted: true, decision: "cancelled", optionKind: null },
+		]);
 	});
 });
 

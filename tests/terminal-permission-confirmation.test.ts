@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { TerminalPermissionConfirmationsV0 } from "../cli/terminal-permission.ts";
 import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import { recordedPayloads } from "./helpers/recorded-payloads.ts";
 
 const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
 const FAKE_ACP_AGENT = fileURLToPath(new URL("./fixtures/fake-acp-agent.ts", import.meta.url));
@@ -47,7 +48,13 @@ function openTerminal(argv: readonly string[], env: Record<string, string>) {
 			await new Promise<void>((r) => proc.once("close", () => r()));
 		}
 	});
+	const closed = new Promise<void>((r) => proc.once("close", () => r()));
 	return {
+		/** The terminal window is closed on the command, which is told to end. */
+		async close() {
+			proc.kill("SIGTERM");
+			await closed;
+		},
 		/** What a keyboard sends: no newline is added. `\r` is Enter. */
 		type: (text: string) => proc.stdin.write(text),
 		sees: (pattern: RegExp) => pattern.test(output.slice(cursor)),
@@ -107,6 +114,13 @@ describe("the code of one showing of one request", () => {
 		["disallow", "decline"],
 	] as const)("still answers %j without a code", (line, meaning) => {
 		expect(inOrder("aaaa").issue().read(line)).toBe(meaning);
+	});
+
+	it("gives up, rather than waiting for ever, when no new code can be found", () => {
+		const codes = new TerminalPermissionConfirmationsV0(() => "aaaa");
+		const first = codes.issue();
+		expect(() => codes.issue()).toThrow(/no new code/);
+		expect(first.read("ALLOW ONCE aaaa")).toBe("accept");
 	});
 
 	it("allows nothing once the request has ended, and never gives a code out again", () => {
@@ -173,10 +187,11 @@ describe.skipIf(!hasScript)("an approval typed at the ACP terminal", () => {
 		);
 		await term.wait(/acp> /);
 		term.type("prompt go\r");
-		term.type(`${(await term.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		const promptPhrase = (await term.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!;
+		term.type(`${promptPhrase}\r`);
 		const answered = (call: string) => notes(out).find((n) => n.answered === call);
 		const outcome = () => notes(out).find((n) => "permissionOutcome" in n)?.permissionOutcome;
-		return { term, answered, outcome, withdrawFirst: () => writeFileSync(trigger, "") };
+		return { root, promptPhrase, term, answered, outcome, withdrawFirst: () => writeFileSync(trigger, "") };
 	}
 
 	it.each([
@@ -216,6 +231,38 @@ describe.skipIf(!hasScript)("an approval typed at the ACP terminal", () => {
 		},
 		60_000,
 	);
+
+	it.each([
+		["a terminal session", []],
+		["a Studio workbench", ["--workbench"]],
+	] as const)(
+		"is not made for the operator when the terminal closes on an open request (%s)",
+		async (_name, flags) => {
+			const { root, term, outcome } = await openAcp("live-permission", flags);
+			await term.wait(REQUEST);
+			await term.close();
+			expect(outcome()).toEqual({ outcome: "cancelled" });
+			expect(recordedPayloads(root, "permission.decided")).toEqual([
+				{ decidedBy: "adapter-default", handlerConsulted: true, decision: "cancelled", optionKind: null },
+			]);
+		},
+		60_000,
+	);
+
+	it("approves one sending of a prompt, and not the same text sent again or at another attachment", async () => {
+		const one = await openAcp("live-permission");
+		const other = await openAcp("live-permission");
+		expect(other.promptPhrase).not.toBe(one.promptPhrase);
+		const [, , answer] = await one.term.wait(REQUEST);
+		one.term.type(`${answer}\r`);
+		await expect.poll(one.outcome, { timeout: 10_000 }).toMatchObject({ optionId: "opt_allow_once" });
+		await one.term.wait(/acp> /);
+		one.term.type("prompt go\r");
+		const [, again] = await one.term.wait(/(APPROVE PROMPT [a-f0-9]{6})[\s\S]*?approval> /);
+		expect(again).not.toBe(one.promptPhrase);
+		one.term.type(`${one.promptPhrase}\r`);
+		await one.term.wait(/Approval phrase did not match/);
+	}, 60_000);
 
 	it("is not completed by a line half typed for the request before it, nor is that line a refusal", async () => {
 		const { term, answered, withdrawFirst } = await openAcp("live-permission-replaced");
@@ -318,6 +365,92 @@ describe.skipIf(!hasScript)("an approval typed at the Codex terminal", () => {
 			expect(askedAgain).toBe(secondId);
 			term.type(`${secondAnswer}\r`);
 			await expect.poll(replies, { timeout: 10_000 }).toEqual(["accept"]);
+		},
+		60_000,
+	);
+
+	async function openCodex(scenario: string, flags: readonly string[]) {
+		const root = temp("endo-confirm-codex-store-");
+		const cwd = temp("endo-confirm-codex-ws-");
+		const wire = join(cwd, "wire.json");
+		const trigger = join(cwd, "go");
+		const term = openTerminal(
+			["codex", "session", ...flags, "--root", root, "--cwd", cwd, "--executable", FAKE_CODEX],
+			{ FAKE_CODEX_SCENARIO: scenario, FAKE_CODEX_LOG_FILE: wire, FAKE_CODEX_TRIGGER_FILE: trigger },
+		);
+		const replies = () =>
+			(
+				JSON.parse(existsSync(wire) ? readFileSync(wire, "utf8") : "[]") as {
+					direction: string;
+					result?: { decision?: string };
+					error?: { code: number };
+				}[]
+			)
+				.filter((entry) => entry.direction === "server-request-reply")
+				.map((entry) => entry.result?.decision ?? entry.error?.code);
+		const prompt = async (text: string) => {
+			await term.wait(/codex> /);
+			term.type(`prompt ${text}\r`);
+			const phrase = (await term.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!;
+			term.type(`${phrase}\r`);
+			return phrase;
+		};
+		return { root, term, replies, prompt, fire: () => writeFileSync(trigger, "") };
+	}
+	const modes = [
+		["a terminal session", []],
+		["a Studio workbench", ["--workbench", "--mode", "strict"]],
+	] as const;
+
+	it.each(modes)(
+		"is not made for the operator when the terminal closes on an open request (%s)",
+		async (_name, flags) => {
+			const { root, term, replies, prompt } = await openCodex("native-approval-cmd", flags);
+			await prompt("pending");
+			await term.wait(CODEX_REQUEST);
+			await term.close();
+			expect(replies()).toEqual(["cancel"]);
+			expect(recordedPayloads(root, "codex.native-approval-resolved")).toEqual([
+				expect.objectContaining({ resolution: "cancelled", code: "no-operator-decision" }),
+			]);
+		},
+		60_000,
+	);
+
+	it.each(modes)(
+		"answers a new request that carries a settled one's ID, with a new code and a new prompt phrase (%s)",
+		async (_name, flags) => {
+			const { term, replies, prompt } = await openCodex("native-approval-cmd,same-server-req-id", flags);
+			const firstPhrase = await prompt("the same text");
+			const [, firstId, firstAnswer] = await term.wait(CODEX_REQUEST);
+			term.type(`${firstAnswer}\r`);
+			await expect.poll(replies, { timeout: 10_000 }).toEqual(["accept"]);
+			expect(await prompt("the same text")).not.toBe(firstPhrase);
+			const [, secondId, secondAnswer] = await term.wait(CODEX_REQUEST);
+			expect(secondId).not.toBe(firstId);
+			term.type(`${secondAnswer}\r`);
+			await expect.poll(replies, { timeout: 10_000 }).toEqual(["accept", "accept"]);
+		},
+		60_000,
+	);
+
+	it.each(modes)(
+		"allows neither of two requests open under one ID, and drops what was half typed (%s)",
+		async (_name, flags) => {
+			const { term, replies, prompt, fire } = await openCodex(
+				"native-approval-cmd,duplicate-server-req-waiting",
+				flags,
+			);
+			await prompt("two under one ID");
+			const [, , answer] = await term.wait(CODEX_REQUEST);
+			term.type(answer!.slice(0, 8));
+			fire();
+			await term.wait(/Codex used this request's ID again[^\n]*Nothing was allowed/);
+			await expect.poll(replies, { timeout: 10_000 }).toEqual(["cancel", -32600]);
+			// What was left on the line does not become the start of the next command.
+			await term.wait(/codex> /);
+			term.type("quit\r");
+			await term.wait(/Closed Codex/);
 		},
 		60_000,
 	);

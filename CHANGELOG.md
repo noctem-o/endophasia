@@ -21,6 +21,18 @@
   and ACP v1.
 
 ### Fixed
+- **Permission requests and approvals: follow-up to the DEVELOP-CLAUDE-001R audit** (ACP and Codex). None of these let anything
+  be allowed that the operator had not allowed.
+  - Closing the terminal on an open native permission request cancels it. It used to be answered, and recorded, as if the
+    operator had refused it. The record of an ACP request names the operator only for what the operator chose.
+  - An ACP agent is told that its open permission request was cancelled before the connection closes.
+  - `APPROVE PROMPT`, `APPROVE STEER` and `APPROVE STOP` carry a new code every time they are asked for. The same text sent
+    again, or at another attachment, used to have the same phrase.
+  - Codex may use a request ID again after that request was settled: the new request is now answered. It used to be shown and
+    then never answered. Two open requests under one ID are both refused, as they are for ACP.
+  - In a Codex terminal session, what was half typed for a request that ended no longer stays on the next line.
+  - Model names with `[`, `]`, `@` or `+`, such as `claude-sonnet-4-6[1m]`, are shown in Studio's attachment list and can join it.
+  - Studio no longer keeps the session or thread ID, usage and plan of an attachment that closed.
 - **DEVELOP-CLAUDE-001R: what an ACP agent reports is shown as it is** ([report](docs/designs/develop-claude-001r.md),
   [attach Claude Code](docs/attach-claude-code.md)). Found by attaching the installed Claude Code and running it live.
   - A native permission request the agent has withdrawn can no longer be allowed at the terminal.

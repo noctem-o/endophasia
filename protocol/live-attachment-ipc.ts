@@ -1,6 +1,7 @@
 import { isWellFormedKindV0 } from "./identity.ts";
 import {
 	ENDO_LIVE_ATTACHMENT_SELECTOR_V0,
+	ENDO_LIVE_MODEL_NAME_V0,
 	type EndoLiveAttachmentHarnessV0,
 	type EndoLiveAttachmentSelectorV0,
 	endoLiveAttachmentRequestClassV0,
@@ -77,8 +78,7 @@ function identityOf(value: unknown): EndoLiveIpcRegistrationV0 | null {
 		typeof id.launchId !== "string" ||
 		!/^[a-f0-9]{16}$/.test(id.launchId) ||
 		(id.harness !== "pi" && id.harness !== "codex" && id.harness !== "acp") ||
-		(id.model !== null &&
-			(typeof id.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}$/.test(id.model))) ||
+		(id.model !== null && (typeof id.model !== "string" || !ENDO_LIVE_MODEL_NAME_V0.test(id.model))) ||
 		typeof id.root !== "string" ||
 		!id.root.startsWith("/") ||
 		id.root.includes("\0") ||

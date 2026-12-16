@@ -58,15 +58,24 @@ export interface AcpLaunchV0 {
 	readonly scope?: ProcessScopeV0;
 }
 
+/**
+ * A handler's answer. `decidedBy: "adapter-default"` marks an answer that nobody chose (there was no operator, or what
+ * the operator chose was refused), so that the record does not say a person did. It is never sent to the agent.
+ */
+export type AcpPermissionHandlerAnswerV0 = acp.RequestPermissionResponse & {
+	readonly decidedBy?: "adapter-default";
+};
 export type AcpPermissionHandlerV0 = (
 	request: acp.RequestPermissionRequest,
 	signal?: AbortSignal,
-) => acp.RequestPermissionResponse | Promise<acp.RequestPermissionResponse>;
+) => AcpPermissionHandlerAnswerV0 | Promise<AcpPermissionHandlerAnswerV0>;
 
 /** Default concurrent pending `session/request_permission` admission limit per ACP session (strictly below Studio's 20-item display bound). */
 export const ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0 = 8;
 /** Hard upper ceiling for configurable `maxPendingPermissions` (never exceeds Studio's 20-item presentation ceiling). */
 export const ACP_MAX_PENDING_PERMISSIONS_CEILING_V0 = 20;
+/** How long `close()` waits for the answers to requests the agent has open to be written. They need no one's input. */
+const ACP_LAST_ANSWERS_MS = 250;
 /** Maximum offered options accepted on one `session/request_permission` request before failing closed as overflow. */
 export const ACP_MAX_PERMISSION_OPTIONS_V0 = 12;
 /** The abort reason a permission handler's signal carries when the agent itself took the request back. */
@@ -320,6 +329,7 @@ type RequestIdV0 = string | number | null;
 class OpenRequestIdsV0 {
 	readonly #open = new Map<RequestIdV0, { count: number; reused: boolean }>();
 	readonly #onReused: (id: RequestIdV0) => void;
+	readonly #onNoneOpen: (() => void)[] = [];
 
 	constructor(onReused: (id: RequestIdV0) => void) {
 		this.#onReused = onReused;
@@ -351,6 +361,16 @@ class OpenRequestIdsV0 {
 		if (open === undefined) return;
 		open.count -= 1;
 		if (open.count === 0) this.#open.delete(id);
+		if (this.#open.size === 0) for (const tell of this.#onNoneOpen.splice(0)) tell();
+	}
+
+	get anyOpen(): boolean {
+		return this.#open.size > 0;
+	}
+
+	/** Resolves when the last request the agent has open is given its answer. */
+	noneOpen(): Promise<void> {
+		return new Promise((resolve) => this.#onNoneOpen.push(resolve));
 	}
 
 	reused(id: RequestIdV0 | undefined): boolean {
@@ -1408,13 +1428,15 @@ export class AcpClientV0 {
 				]);
 				const outcome =
 					answer === ADAPTER_CANCEL || withdrawnByAgent || requestIdReused ? undefined : answer?.outcome;
+				const answeredBy =
+					answer !== ADAPTER_CANCEL && answer?.decidedBy === "adapter-default" ? "adapter-default" : "handler";
 				// Fail closed: only an option the agent actually offered can be selected, and only while the turn the request
 				// belongs to is still the open one, not being cancelled, and the attachment is still open (the agent may have
 				// finished the turn without waiting for its own request).
 				const stillOpen = this.#canApprove(run);
 				if (stillOpen && outcome?.outcome === "cancelled") {
 					// The handler's own explicit cancellation is its decision, and is attributed to it.
-					decidedBy = "handler";
+					decidedBy = answeredBy;
 				} else if (
 					stillOpen &&
 					outcome?.outcome === "selected" &&
@@ -1422,7 +1444,7 @@ export class AcpClientV0 {
 				) {
 					// Rebuilt from the validated id: the handler's own object (which it may still hold) is never returned.
 					response = { outcome: { outcome: "selected", optionId: outcome.optionId } };
-					decidedBy = "handler";
+					decidedBy = answeredBy;
 				}
 			} catch {
 				// A handler that throws decided nothing: cancelled.
@@ -1533,6 +1555,9 @@ export class AcpClientV0 {
 			this.#closed = true;
 			this.#clearSessionOpenGate();
 			this.#cancelPendingPermissions();
+			// The agent is told that its open requests were cancelled before the connection goes, if it still takes answers.
+			if (this.#requestIds.anyOpen)
+				await Promise.race([this.#requestIds.noneOpen(), this.#group.exited, delay(ACP_LAST_ANSWERS_MS)]);
 			try {
 				this.#connection.close();
 			} catch {

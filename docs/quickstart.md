@@ -141,7 +141,7 @@ endo develop --harness codex --project endo.project.<id> --model <model-id>
 
 1. Open the private loopback URL printed in the terminal (it lands directly on **Develop**) and pair it with the one-time code. Type `pair` in the terminal for a fresh code.
 2. Draft a **Prompt** when idle, or request **Steer** / **Queue** (Pi) or **Request stop** during an open run whenever the broker offers them.
-3. In Strict mode, approve on the controlling terminal (e.g. `APPROVE PROMPT <digest>`). **The page can ask; only the terminal approves.** When Codex emits a native tool or file approval request, the page shows an unmistakable read-only pending banner while the controlling terminal handles it fail-closed.
+3. In Strict mode, approve on the controlling terminal (e.g. `APPROVE PROMPT <code>`). **The page can ask; only the terminal approves.** When Codex emits a native tool or file approval request, the page shows an unmistakable read-only pending banner while the controlling terminal handles it fail-closed.
 4. On Pi, send a prepared attempt via `attempt <id>` on the terminal or from the **Task** view — its full brief is shown and requires its own `APPROVE ATTEMPT` phrase, at most once per attempt.
 5. Watch the conversation, folded model-provided reasoning (with explicit `Reasoning summary` vs raw-thinking provenance on Codex), **Course** gauges, live usage and Git worktree changes in **Conversation | Changes**. **Follow** starts on (bounded, paused when hidden, toggleable off), or click **Read session** for an explicit read. Stop with **Ctrl-C**.
 

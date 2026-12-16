@@ -20,8 +20,8 @@ the screenshot refresh.
 
 ## README screenshot refresh
 
-The eight images below are unedited **2560 × 1440 physical pixel** viewport captures at DPR 1. They show the built Studio from
-`706a9253d9510e4801723dda0f717fe276b10610`, including its shipped header mark. They were taken on Arch Linux with Node 22.19.0
+The nine images below are unedited **2560 × 1440 physical pixel** viewport captures at DPR 1. They show the built Studio from
+`0a12ad948d7bcaef4ce513c4fa350407b04683c9`, including its shipped header mark. They were taken on Arch Linux with Node 22.19.0
 and headless Chromium 159.0.8154.58. Develop's Field scenes use the existing manual weather clock at **seed 13, 5.114 s**.
 That frame shows the cloud and rain layers with a local lightning stroke. Coordinator and the ledger use Instrument.
 
@@ -30,6 +30,7 @@ That frame shows the cloud and rain layers with a local lightning stroke. Coordi
 | [Develop hero](readme-hero-field-tempest-2560.png) | Field · Tempest | `hero/readme-hero-field-tempest-2560.png`, Strict Pi workbench with folded reasoning and a group of four tool calls |
 | [Joined exact Stop](develop-multi-attachment-stop-field-tempest-2560.png) | Field · Tempest | `joined/05-exact-stop-sibling-progress-field-tempest-2560.png`, exact Codex Stop and Pi progress under Everyday authority |
 | [Joined review](develop-multi-attachment-review-field-tempest-2560.png) | Field · Tempest | `joined/03-held-pi-native-codex-field-tempest-2560.png`, held Pi prompt and read-only native Codex approval |
+| [ACP permission](develop-acp-permission-field-tempest-2560.png) | Field · Tempest | `acp/readme-acp-permission-field-tempest-2560.png`, a [scripted ACP agent](source/acp-scene-agent.mjs) asks to run a command; the request is read-only in Studio |
 | [Acceptance ledger](readme-instrument-ledger-2560.png) | Instrument | `ledger/readme-instrument-ledger-2560.png`, clean-HEAD receipt comparison with the Course rail and the Strict composer |
 | [Coordinator Attention](coordinator-f1-attention-2560.png) | Instrument | `coordinator/02-desktop-attention-2560.png`, deterministic ranking with current coverage and worktree hazards |
 | [Coordinator Resources](coordinator-f1-resources-2560.png) | Instrument | `coordinator/03-desktop-resources-2560.png`, recorded S1 observations and unknown capacity |
@@ -42,6 +43,7 @@ Use a clean disposable worktree of this docs revision with Node 22, Chromium and
 [capture patch](source/studio-capture.patch) is an opt-in overlay for the existing browser fixtures at this revision.
 It adjusts capture timing and viewport setup, and adds calls to the [capture helper](source/studio-capture.ts).
 The application bundle is built from the regular Studio sources. The browser connects to a loopback Studio host.
+The ACP agent's every word is fixed in its script. It calls no model, reads no project file and is not Claude Code.
 The joined fixture starts separate Studio, Pi and Codex CLI processes over a temporary store with fake harnesses.
 Coordinator runs a sentinel for prohibited model-route calls, and its simulated S2 runner reports a `generation-limit` refusal.
 Session identifiers, temporary fixture paths and read timestamps can vary with the run.
@@ -49,9 +51,9 @@ Session identifiers, temporary fixture paths and read timestamps can vary with t
 ```sh
 npm ci
 out=$(mktemp -d)
-mkdir -p "$out/hero" "$out/joined" "$out/ledger" "$out/coordinator"
-git apply --unidiff-zero --check docs/images/source/studio-capture.patch
-git apply --unidiff-zero docs/images/source/studio-capture.patch
+mkdir -p "$out/hero" "$out/joined" "$out/ledger" "$out/coordinator" "$out/acp"
+git apply --check docs/images/source/studio-capture.patch
+git apply docs/images/source/studio-capture.patch
 
 # The standard test runner disables the GPU. This local launcher enables the WebGL2 path for Tempest.
 cat > "$out/chromium" <<'SH'
@@ -74,8 +76,10 @@ CHROME_BIN=/usr/bin/chromium ENDO_SHOTS_DIR="$out/ledger" \
   npm test -- tests/endo-studio-tasks-browser.test.ts -t 'operator.s, in instrument at 1440 px'
 CHROME_BIN=/usr/bin/chromium ENDO_STUDIO_F1_SHOTS="$out/coordinator" \
   npm test -- tests/coordinator-studio-f1-browser.test.ts
+CHROME_BIN="$out/chromium" ENDO_SHOTS_DIR="$out/acp" \
+  npm test -- tests/develop-acp-studio-browser.test.ts -t 'README ACP scene'
 
-git apply --unidiff-zero --reverse docs/images/source/studio-capture.patch
+git apply --reverse docs/images/source/studio-capture.patch
 ```
 
 Select the exact frames listed in the table. The helper verifies the PNG header and dimensions, DPR, shipped mark and loopback

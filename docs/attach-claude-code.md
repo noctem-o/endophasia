@@ -4,17 +4,31 @@ Claude Code joins Endophasia as an ordinary ACP v1 agent, through the `claude-ag
 bridge, the bridge starts your own unmodified Claude Code, and Claude Code signs in by itself. No Claude credential passes
 through Endophasia.
 
-**Standing on 2026-12-15:** replies, memory, native tools, permissions refused and allowed once, cancellation,
-Strict mode and usage have been seen live with Claude Code 2.1.347 and bridge 0.117.1. See the [acceptance report](designs/develop-claude-001r.md).
+**Standing on 2026-12-16:** replies, memory, native tools, permissions refused and allowed once, cancellation,
+Strict mode and usage have been seen live with Claude Code 2.1.347 and 2.1.348 and bridge 0.117.1. See the
+[acceptance report](designs/develop-claude-001r.md).
+
+## Which account to use
+
+We recommend API billing for now. Anthropic's public guidance prefers API keys for third-party tools, and doesn't clearly say
+how personal subscriptions apply to local tools like this one. We've asked for clarification. Our own live tests used the
+maintainer's subscription; API billing hasn't been tested here yet.
+
+Anthropic's own pages, as read on 2026-12-16: [legal and compliance](https://code.claude.com/docs/en/legal-and-compliance),
+[the Agent SDK with a Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+and [logging in to your Claude account](https://support.claude.com/en/articles/13189465-logging-in-to-your-claude-account).
+They can change, so check them yourself.
 
 ## Before you start
 
-1. **Sign in with Claude Code itself**, in your own terminal. `--claudeai` selects a Claude subscription rather than
-   Console (API) billing:
+1. **Sign in with Claude Code itself**, in your own terminal. `--console` selects Anthropic Console, which bills API use per
+   token:
 
    ```bash
-   claude auth login --claudeai
+   claude auth login --console
    ```
+
+   `--claudeai` selects a Claude subscription instead. `claude auth status` shows which one is in use.
 
 2. **Get the bridge** from the [claude-agent-acp releases](https://github.com/agentclientprotocol/claude-agent-acp/releases).
    The version checked here is 0.117.1. Its release has no build attestation, so compare the hash in the report.
@@ -32,8 +46,9 @@ CLAUDE_CODE_EXECUTABLE="$(command -v claude)" CLAUDE_AGENT_ACP_PROTOCOL=v1 \
 Open the printed address and type the pairing code. Add `--mode strict` to approve every prompt at the terminal, or
 `--join <dir>` (a short path) to share one Studio window with other agents.
 
-Only `PATH`, `HOME` and the variables you name with `--env-pass` reach the agent. **Do not pass `ANTHROPIC_API_KEY`**
-unless you mean to pay per token: it can take the place of your subscription.
+Only `PATH`, `HOME` and the variables you name with `--env-pass` reach the agent. You do not need to pass
+`ANTHROPIC_API_KEY`: the Console sign-in covers API billing. If you do pass one, it can be used instead of the account you signed
+in with.
 
 ## What to know
 

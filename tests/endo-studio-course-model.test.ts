@@ -127,6 +127,16 @@ describe("the live course", () => {
 		expect(lost.lanes[0].text).toMatch(/^Last reported: a run is open\./);
 	});
 
+	it("says a closed attachment is closed, whatever was last reported", () => {
+		for (const last of [status({ run: "active" }), null]) {
+			const closed = liveCourse(state({ status: last, unreachable: true, closed: true }));
+			expect(closed.lanes.map(on)).toEqual([[], []]);
+			expect(closed.lanes[0].state).toBe("closed");
+			expect(closed.lanes[0].text).toBe("This attachment closed: it is no longer joined to this Studio.");
+			expect(closed.lanes[1].text).toBe("Nothing can be requested: this attachment closed.");
+		}
+	});
+
 	it("says what the broker reported: idle, an open run, a disconnection; never more", () => {
 		expect(on(liveCourse(state()).lanes[0])).toEqual(["idle"]);
 		const active = liveCourse(state({ status: status({ run: "active" }) }));

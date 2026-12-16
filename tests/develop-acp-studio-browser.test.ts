@@ -351,6 +351,12 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Wait for the assistant reply to appear in the live conversation.
 		await page.waitFor(`document.body.innerText.includes("ACP turn 1 reply: BROWSER_ACP_PROMPT_CANARY")`, 15_000);
 
+		// ACP v1 has no reply that accepts a prompt: the page says how the turn ended, never that the agent accepted it.
+		await page.waitFor(`${exists("[data-testid=command-card]")}?.dataset.state === "answered"`);
+		const card = await page.text("[data-testid=command-card]");
+		expect(card).toContain("Sent, and the agent ended its turn");
+		expect(card.toLowerCase()).not.toContain("accepted by the runtime");
+
 		// Open the Controls disclosure and verify Steer, Queue, and Stop are clearly marked unavailable.
 		await page.click("[data-testid=controls] > summary");
 		await page.waitFor(`${exists("[data-testid=controls]")}.open === true`);
@@ -360,6 +366,7 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(steerOffer.toLowerCase()).toContain("unavailable");
 		expect(queueOffer.toLowerCase()).toContain("unavailable");
 		expect(stopOffer.toLowerCase()).toContain("unavailable");
+		expect(steerOffer).toContain("ACP v1 exposes");
 
 		// Verify Context panel renders runtime-reported ACP usage & plan summary.
 		await page.waitFor(exists("[data-testid=acp-context-usage]"));
@@ -395,6 +402,151 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 
 		// Zero browser runtime errors!
 		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
+
+	it("says that the agent refused a prompt, with its error code and none of its words, until a turn that ends well", async () => {
+		const root = tempRoot("endo-acp-browser-refused-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-refused-ws-");
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const reg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!reg.ok) throw new Error("failed to register the test attachment");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const row = `[data-testid=rail-item][data-attachment-id="${reg.selector}"]`;
+		await page.waitFor(exists(row));
+		await page.click(row);
+		await selectControlTarget(page, reg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		const card = exists("[data-testid=command-card]");
+		const send = async (text: string) => {
+			await fill(page, composer, text);
+			await page.waitFor(exists("[data-testid=send]:enabled"));
+			await page.click("[data-testid=send]");
+		};
+
+		await send("FAIL_AFTER_PARTIAL please");
+		await page.waitFor(`${card}?.dataset.state === "refused"`);
+		const words = await page.text("[data-testid=command-card]");
+		expect(words).toContain("Sent, and the agent refused it");
+		expect(words).toContain("JSON-RPC error -32000");
+		expect(words).not.toContain("Not sent");
+		expect(words.toLowerCase()).not.toContain("accepted");
+		const fact = exists("[data-testid=context-acp-turn-failure]");
+		await page.waitFor(fact);
+		expect(await page.eval<string>(`${fact}.textContent`)).toContain("refused by the agent: JSON-RPC error -32000");
+		expect(await page.eval<string>("document.documentElement.outerHTML")).not.toContain("SECRET-PROMPT-ERROR");
+
+		await send("a turn that ends well");
+		await page.waitFor(`${card}?.dataset.state === "answered"`);
+		await page.waitFor(`${fact} === null`);
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
+
+	it("hears that an attachment closed, and clears its private text, while a recording is being read", async () => {
+		const root = tempRoot("endo-acp-browser-recording-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-recording-ws-");
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const reg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!reg.ok) throw new Error("failed to register the test attachment");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const row = `[data-testid=rail-item][data-attachment-id="${reg.selector}"]`;
+		await page.waitFor(exists(row));
+		await page.click(row);
+		await selectControlTarget(page, reg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		await fill(page, composer, "PRIVATE_BEHIND_A_RECORDING");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.body.innerText.includes("reply: PRIVATE_BEHIND_A_RECORDING")`);
+
+		await page.click("[data-testid=rail-item][data-attachment-kind=recording]");
+		await page.waitFor(exists("[data-testid=rail-item][data-attachment-kind=recording][data-viewed=true]"));
+		expect(await page.eval<string>(`${exists(row)}.dataset.state`)).not.toBe("closed");
+		reg.deregister();
+		await page.waitFor(`${exists(row)}?.dataset.state === "closed"`, 8_000);
+		// The recording stays open: hearing of the closing moves nothing.
+		expect(
+			await page.eval<boolean>(
+				`${exists("[data-testid=rail-item][data-attachment-kind=recording][data-viewed=true]")} !== null`,
+			),
+		).toBe(true);
+		await page.click(row);
+		await page.waitFor(exists("[data-testid=transcript-empty]"));
+		expect(await page.eval<string>("document.documentElement.outerHTML")).not.toContain("PRIVATE_BEHIND_A_RECORDING");
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
+	}, 60_000);
+
+	it("stops calling a session connected once its attachment has closed, and leaves its sibling current", async () => {
+		const root = tempRoot("endo-acp-browser-closed-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-closed-ws-");
+		const pi = await openPiLiveFixture(root, cwd, () => Date.now(), join(cwd, "pi.log"));
+		owned.push(pi.close);
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const piReg = registry.register({
+			attachmentId: "pi.default",
+			launchId: pi.broker.launchId,
+			harness: "pi",
+			broker: pi.broker,
+		});
+		const acpReg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!piReg.ok || !acpReg.ok) throw new Error("failed to register test attachments");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const words = `${exists("[data-testid=run-strip-words]")}?.textContent`;
+		const row = (id: string) => `[data-testid=rail-item][data-attachment-id="${id}"]`;
+		await page.waitFor(exists(row(acpReg.selector)));
+		await page.click(row(acpReg.selector));
+		await page.waitFor(`${words}?.startsWith("connected")`);
+		await selectControlTarget(page, acpReg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		await fill(page, composer, "PRIVATE_UNTIL_CLOSED");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.body.innerText.includes("reply: PRIVATE_UNTIL_CLOSED")`);
+
+		acpReg.deregister();
+
+		await page.waitFor(`${exists("[data-testid=attachment-rail]")}.innerText.toLowerCase().includes("closed")`);
+		await page.waitFor(`${words}?.startsWith("closed")`, 8_000);
+		expect(await page.text("[data-testid=live-row]")).toContain("closed: no longer joined to this Studio");
+		// The page promises that live text is cleared when the session ends, and this registration cannot come back.
+		await page.waitFor(`!document.body.innerText.includes("PRIVATE_UNTIL_CLOSED")`, 3_000);
+		expect(await page.text("[data-testid=transcript-empty]")).toContain("This attachment closed");
+		// Nothing was unreachable: the registration ended, and it cannot answer again.
+		expect(
+			await page.eval<string[]>(
+				`document.body.textContent.match(/connection unknown|(?:did not|not) answer\\w*|last reported|has not answered/gi) ?? []`,
+			),
+		).toEqual([]);
+		await page.click(row(piReg.selector));
+		await page.waitFor(`${words}?.startsWith("connected")`);
+		// A Follow read can reach the server between the closing and the page hearing of it: 410 is the server saying so.
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
 	}, 60_000);
 
 	it("renders a pending native ACP permission read-only in Review with terminal guidance and zero browser approval buttons", async () => {
@@ -443,6 +595,10 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		const itemText = await page.eval<string>(`${exists("[data-testid=review-item][data-kind=native]")}.innerText`);
 		expect(itemText).toContain("run_shell_check");
 		expect(itemText.toLowerCase()).toContain("attached terminal");
+		// Who decides is said for this harness, the folded explanation included: nothing here belongs to Codex.
+		const wholeItem = await page.eval<string>(`${exists("[data-testid=review-item][data-kind=native]")}.textContent`);
+		expect(wholeItem).toContain("You decide in the attached terminal");
+		expect(wholeItem).not.toContain("Codex");
 
 		// Confirm there is NO approve/allow/deny button inside the native permission card!
 		const buttonCount = await page.eval<number>(

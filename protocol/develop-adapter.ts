@@ -519,6 +519,16 @@ export type EndoDevelopDispatchOutcomeV0 =
 			consequenceObserved: false;
 	  }
 	| {
+			/**
+			 * Written to the runtime, whose protocol has no reply that accepts the operation (ACP v1 answers `session/prompt` only when
+			 * the turn ends). Not an acknowledgement: whether it was read, refused or done is later observation.
+			 */
+			status: "sent";
+			operation: EndoAdapterOperationKindV0;
+			instanceId: string;
+			consequenceObserved: false;
+	  }
+	| {
 			status: "refused";
 			operation: EndoAdapterOperationKindV0;
 			stage: "admission" | "runtime";
@@ -533,6 +543,9 @@ export type EndoDevelopDispatchOutcomeV0 =
 			reason: string;
 			dispatched: true;
 	  };
+
+/** The outcomes of a runtime that does answer a dispatch (Pi, Codex): there is no merely `sent` among them. */
+export type EndoDevelopAnsweredDispatchOutcomeV0 = Exclude<EndoDevelopDispatchOutcomeV0, { status: "sent" }>;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Native approval boundary

@@ -44,6 +44,8 @@ export interface FieldInput {
 	run: "active" | "idle" | "unknown" | null;
 	/** The last attempt did not reach the broker. */
 	unreachable: boolean;
+	/** The attachment closed: it is no longer joined, and will not answer again. */
+	closed: boolean;
 	/** The page is re-reading the broker by itself now (Follow is on, or a request or a check is open). */
 	following: boolean;
 	/** Which live harness is attached, when known. Words only; never text from the conversation. */
@@ -175,6 +177,15 @@ function describe(input: FieldInput): FieldSignal {
 			"no agent is attached to this host; the field drifts on its own and shows no activity.",
 			"No agent is attached to this host.",
 		);
+	if (input.closed)
+		return {
+			...base,
+			motion: "still",
+			tempo: 0,
+			presence: presence * 0.6,
+			words: "Still. This attachment closed: it is no longer joined to this Studio.",
+			state: "This attachment closed: it is no longer joined to this Studio.",
+		};
 	// No answer outranks "not read yet": a first request that failed has been read, and its answer was silence. (The page does not ask
 	// again by itself while it does not know there is a workbench, so "not read yet" would stay on screen.)
 	if (input.unreachable)

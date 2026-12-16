@@ -841,7 +841,8 @@ try {
 			acpOut !== null &&
 				acpOut.sessionId === "smoke-acp-session-1" &&
 				acpOut.proto === 1 &&
-				acpOut.status === "accepted" &&
+				// ACP has no reply that accepts a prompt, so the broker says it was sent and no more.
+				acpOut.status === "sent" &&
 				acpOut.harness === "acp" &&
 				acpOut.text.includes("PACKAGED-ACP-REPLY") &&
 				acpOut.boundary === "process-group" &&

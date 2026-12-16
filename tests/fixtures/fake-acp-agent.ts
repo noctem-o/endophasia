@@ -21,11 +21,27 @@ if (mode === "grandchild" || mode === "ignore-sigterm") {
 
 // What the agent's environment holds: launch.env must be the whole of it.
 note({ leakProbe: process.env.ENDO_ACP_LEAK_PROBE ?? null });
+if (process.env.FAKE_ACP_NOTE_PID === "1") note({ agentPid: process.pid });
 
 let cancelled: (() => void) | undefined;
 let liveTurnCounter = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const sessionId = process.env.FAKE_ACP_SESSION_ID ?? "fake-session-1";
+/** What the client answered to the requests that the modes below write by hand. The SDK sent none of them. */
+const rawAnswers: unknown[] = [];
+const takeRawAnswers = (stream: acp.Stream): acp.Stream => ({
+	writable: stream.writable,
+	readable: stream.readable.pipeThrough(
+		new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+			transform(message, controller) {
+				const raw = message as { id?: unknown; method?: unknown; result?: { outcome?: unknown } };
+				if ((raw.id === "reused" || raw.id === "at-once") && raw.method === undefined)
+					rawAnswers.push(raw.result?.outcome ?? "error");
+				else controller.enqueue(message);
+			},
+		}),
+	),
+});
 // Which optional session methods the agent advertises (FAKE_ACP_CAPS=list,resume,close) and what it reports at open.
 const caps = new Set((process.env.FAKE_ACP_CAPS ?? "").split(",").filter(Boolean));
 const sessionCapabilities: Record<string, unknown> = {};
@@ -456,6 +472,117 @@ const agent = acp
 			});
 			return { stopReason: "end_turn" as const };
 		}
+		if (mode === "live-permission-withdrawn") {
+			// Asks, then takes the request back with `$/cancel_request` while the turn goes on: what an agent does when a
+			// hook or a sibling settles the tool call first. The turn ends only once the trigger file exists.
+			const withdrawal = new AbortController();
+			void ctx.client
+				.request(
+					acp.methods.client.session.requestPermission,
+					{
+						sessionId,
+						toolCall: { toolCallId: "withdrawn_call", title: "run_shell_check", kind: "execute" },
+						options: [
+							{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+							{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+						],
+					},
+					{ cancellationSignal: withdrawal.signal },
+				)
+				.then(
+					(response) => note({ permissionOutcome: response.outcome }),
+					(error: { code?: number }) => note({ permissionError: error.code ?? null }),
+				);
+			await sleep(Number(process.env.FAKE_ACP_WITHDRAW_AFTER_MS ?? "50"));
+			withdrawal.abort();
+			note({ withdrawn: true });
+			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
+			while (trigger !== undefined && !existsSync(trigger)) await sleep(10);
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-replaced") {
+			// Two requests are open at once, so the client queues the second behind the first. The first is then withdrawn and
+			// the second takes its place at the terminal. Each outcome is noted under its own tool call.
+			const withdrawal = new AbortController();
+			const ask = (toolCallId: string, cancellationSignal?: AbortSignal) =>
+				ctx.client
+					.request(
+						acp.methods.client.session.requestPermission,
+						{
+							sessionId,
+							toolCall: { toolCallId, title: toolCallId, kind: "execute" },
+							options: [
+								{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+								{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+							],
+						},
+						cancellationSignal === undefined ? {} : { cancellationSignal },
+					)
+					.then(
+						(response) => note({ answered: toolCallId, outcome: response.outcome }),
+						(error: { code?: number }) => note({ answered: toolCallId, error: error.code ?? null }),
+					);
+			const first = ask("first_call", withdrawal.signal);
+			const second = ask("second_call");
+			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
+			while (trigger !== undefined && !existsSync(trigger)) await sleep(5);
+			withdrawal.abort();
+			await Promise.all([first, second]);
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-withdrawn-at-once") {
+			// The request and its withdrawal in one write: the request is already over when the client first looks at it.
+			const line = (message: unknown) => `${JSON.stringify({ jsonrpc: "2.0", ...(message as object) })}\n`;
+			process.stdout.write(
+				line({
+					id: "at-once",
+					method: "session/request_permission",
+					params: {
+						sessionId,
+						toolCall: { toolCallId: "withdrawn_call", title: "run_shell_check", kind: "execute" },
+						options: [
+							{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+							{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+						],
+					},
+				}) + line({ method: "$/cancel_request", params: { requestId: "at-once" } }),
+			);
+			while (rawAnswers.length < 1) await sleep(5);
+			note({ rawAnswers });
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "permission-id-reused") {
+			// Written by hand, because an SDK agent never gives two open requests one JSON-RPC id. The second message is another
+			// permission request, a request for a method the client does not serve ("other"), or a permission request sent only
+			// once the first was answered ("after-answer"), which reuses nothing.
+			const second = process.env.FAKE_ACP_SECOND ?? "permission";
+			const ask = (toolCallId: string) =>
+				process.stdout.write(
+					`${JSON.stringify({
+						jsonrpc: "2.0",
+						id: "reused",
+						method: "session/request_permission",
+						params: {
+							sessionId,
+							toolCall: { toolCallId, title: toolCallId, kind: "execute" },
+							options: [
+								{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+								{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+							],
+						},
+					})}\n`,
+				);
+			ask("first_call");
+			if (second === "after-answer") while (rawAnswers.length < 1) await sleep(5);
+			else await sleep(Number(process.env.FAKE_ACP_SECOND_AFTER_MS ?? "100"));
+			if (second === "other")
+				process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: "reused", method: "fake/unserved" })}\n`);
+			else ask("second_call");
+			note({ reused: true });
+			while (rawAnswers.length < 2) await sleep(5);
+			note({ rawAnswers });
+			return { stopReason: "end_turn" as const };
+		}
 		if (mode === "live-open-truncate") {
 			liveTurnCounter += 1;
 			// 35 alternating parts (17 thought/text pairs = 34, plus a 35th thought split across 3 chunks):
@@ -542,9 +669,16 @@ const agent = acp
 			note({ permissionOutcome: response.outcome });
 			return { stopReason: "end_turn" as const };
 		}
-		if (mode === "live-hold") {
+		if (mode.startsWith("prompt-refuse:")) {
+			note({ refusing: true });
+			throw new acp.RequestError(Number(mode.slice("prompt-refuse:".length)), "SECRET-PROMPT-ERROR", {
+				reason: "SECRET-PROMPT-DATA",
+			});
+		}
+		if (mode === "live-hold" || mode === "live-hold-then-refuse") {
 			liveTurnCounter += 1;
 			const turn = liveTurnCounter;
+			if (mode === "live-hold-then-refuse" && turn > 1) throw new acp.RequestError(-32603, "SECRET-PROMPT-ERROR");
 			note({ liveHoldStarted: turn, pid: process.pid, promptText });
 			await update({
 				sessionUpdate: "agent_thought_chunk",
@@ -917,9 +1051,11 @@ const agent = acp
 		return { stopReason: "end_turn" as const };
 	})
 	.connect(
-		acp.ndJsonStream(
-			Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-			Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+		takeRawAnswers(
+			acp.ndJsonStream(
+				Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+				Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+			),
 		),
 	);
 

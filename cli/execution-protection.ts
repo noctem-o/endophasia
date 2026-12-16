@@ -45,10 +45,10 @@ const PRIVILEGED_SOCKETS: readonly (readonly [string, string])[] = [
  * The findings for this host, most decisive first. The first is always present: it is the reason no session grant can be issued, and
  * the others would each void a boundary that shared them with the agent.
  */
-export function hostExecutionLimitationsV0(facts: HostFactsV0 = HOST): string[] {
+export function hostExecutionLimitationsV0(facts: HostFactsV0 = HOST, agent = "Pi"): string[] {
 	const uid = facts.uid();
 	const lines = [
-		`No attested execution boundary is available for this launch. Pi runs as your account${uid === null ? "" : ` (uid ${uid})`}, with your files, credentials, terminal and network. A session grant would let a page cause anything that account can do.`,
+		`No attested execution boundary is available for this launch. ${agent} runs as your account${uid === null ? "" : ` (uid ${uid})`}, with your files, credentials, terminal and network. A session grant would let a page cause anything that account can do.`,
 	];
 	if (uid === 0) lines.push("This process is root: nothing on this host is outside the agent's reach.");
 	const seen = new Set<string>();
@@ -66,7 +66,8 @@ export function hostExecutionLimitationsV0(facts: HostFactsV0 = HOST): string[] 
 	return lines;
 }
 
-export function hostExecutionProtectionV0(facts: HostFactsV0 = HOST): EndoExecutionProtectionV0 {
+/** `agent` is how the sentences name what was launched; it starts a sentence. */
+export function hostExecutionProtectionV0(facts: HostFactsV0 = HOST, agent = "Pi"): EndoExecutionProtectionV0 {
 	return {
 		observe: (): EndoExecutionProtectionStatusV0 => ({
 			state: "not-enforced",
@@ -74,7 +75,7 @@ export function hostExecutionProtectionV0(facts: HostFactsV0 = HOST): EndoExecut
 			mechanism: null,
 			session: null,
 			workspaceRoot: null,
-			limitations: hostExecutionLimitationsV0(facts),
+			limitations: hostExecutionLimitationsV0(facts, agent),
 		}),
 	};
 }

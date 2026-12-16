@@ -69,6 +69,9 @@ export function requestWords(c: WorkbenchCommand): RequestWords {
 				detail:
 					"A reply from Pi, not a result. Follow the run in the conversation; a run Pi reports as completed is not verification, and the task's status is yours.",
 			};
+		// `sent` and `answered` are ACP's, which carries no attempt. Were one seen here, no reply from Pi was.
+		case "sent":
+		case "answered":
 		case "unknown":
 			return {
 				head: "Recorded as sent, once. Pi's reply was not seen or not recognised",

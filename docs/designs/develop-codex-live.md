@@ -233,7 +233,7 @@ Following operator review of head `7d01719597fd412bb1aa20e4120753d319bf6a80`, fo
   2. At `approval>`, type the exact `APPROVE PROMPT <6-hex>` phrase to authorize prompt dispatch only.
   3. Confirm `[NATIVE CODEX APPROVAL REQUEST]` prints `Request`, `Kind`, `Scope`, `Turn`, `Item`, and `Summary`.
   4. **Denial pass:** Type `NO` at `native-approval>` → verify `cat "$TMP/repo/greeting.txt"` remains `hello world`.
-  5. **One-time acceptance pass:** Repeat step 1–2, then type `ALLOW ONCE` at `native-approval>` → verify `cat "$TMP/repo/greeting.txt"` becomes `hello endophasia`, and confirm `<TMP>/store/events/events.log` records `codex.native-approval-requested`, `codex.native-approval-resolved` (`resolution: "accepted"`, `scope: "once"`), and separate tool-execution events.
+  5. **One-time acceptance pass:** Repeat step 1–2, then type the `ALLOW ONCE <code>` line it shows at `native-approval>` → verify `cat "$TMP/repo/greeting.txt"` becomes `hello endophasia`, and confirm `<TMP>/store/events/events.log` records `codex.native-approval-requested`, `codex.native-approval-resolved` (`resolution: "accepted"`, `scope: "once"`), and separate tool-execution events.
   6. Type `quit` and remove `"$TMP"`.
 
 ### 8.4 Second independent adversarial review (`042a37be-3e0f-4cb2-8282-743cb842dd36`)

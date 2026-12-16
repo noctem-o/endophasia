@@ -13,8 +13,8 @@
 
 import { randomBytes } from "node:crypto";
 import {
+	type EndoDevelopAnsweredDispatchOutcomeV0,
 	type EndoDevelopAuthorityProofV0,
-	type EndoDevelopDispatchOutcomeV0,
 	type EndoDevelopNativeApprovalDecisionV0,
 	type EndoDevelopNativeApprovalRequestV0,
 	type EndoDevelopOperationRequestV0,
@@ -192,12 +192,16 @@ export class CodexLiveControllerV0 {
 		signal?: AbortSignal,
 		context?: unknown,
 		expectedIdleEpoch?: number,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		return this.#requestGoverned({ kind: "prompt", message }, signal, context, expectedIdleEpoch);
 	}
 
 	/** Request operator terminal approval and dispatch a targeted interruption (`turn/interrupt`). */
-	requestStop(targetTurnId: string, signal?: AbortSignal, context?: unknown): Promise<EndoDevelopDispatchOutcomeV0> {
+	requestStop(
+		targetTurnId: string,
+		signal?: AbortSignal,
+		context?: unknown,
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		return this.#requestGoverned({ kind: "stop", targetTurnId }, signal, context);
 	}
 
@@ -208,7 +212,7 @@ export class CodexLiveControllerV0 {
 		signal?: AbortSignal,
 		context?: unknown,
 		expectedRunEpoch?: number,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		return this.#requestGoverned({ kind: "steer", message, targetTurnId }, signal, context, expectedRunEpoch);
 	}
 
@@ -217,7 +221,7 @@ export class CodexLiveControllerV0 {
 		signal?: AbortSignal,
 		context?: unknown,
 		expectedEpoch?: number,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		const task = this.#approvalQueue.then(() => this.#runGoverned(request, signal, context, expectedEpoch));
 		this.#approvalQueue = task.catch(() => {});
 		return task;
@@ -228,7 +232,7 @@ export class CodexLiveControllerV0 {
 		signal?: AbortSignal,
 		context?: unknown,
 		expectedEpoch?: number,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		if (
 			expectedEpoch !== undefined &&
 			(request.kind === "prompt" ? this.adapter.promptIdleEpoch : this.adapter.runEpoch) !== expectedEpoch

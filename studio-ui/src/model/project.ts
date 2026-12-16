@@ -232,11 +232,11 @@ export function reduceProject(state: ProjectState, action: ProjectAction): Proje
 // --- words ---------------------------------------------------------------------------------------------------------------------
 
 export const REASON_WORDS: Readonly<Record<string, string>> = {
-	"no-directory": "Pi's launch directory could not be read.",
-	"not-a-repository": "Not a Git worktree: Pi's launch directory is not inside a repository.",
+	"no-directory": "The launch directory could not be read.",
+	"not-a-repository": "Not a Git worktree: the launch directory is not inside a repository.",
 	"bare-repository": "That is a bare repository: it has no working tree to show.",
 	ownership: "Git declined this repository because another user owns it.",
-	"scope-mismatch": "Git's working tree does not contain Pi's launch directory, so nothing was read.",
+	"scope-mismatch": "Git's working tree does not contain the launch directory, so nothing was read.",
 	"git-not-found": "Git could not be run: no Git executable was found.",
 	"git-failed": "Git could not read this repository.",
 	"git-timeout": "Git did not answer in time.",

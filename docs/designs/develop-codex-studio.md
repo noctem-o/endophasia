@@ -40,7 +40,7 @@ Rather than modifying Pi's `WorkbenchBrokerV0` or `PiInterventionDeskV0`, `DEVEL
 | Boundary | Enforcement |
 |---|---|
 | Strict-only Codex control | `mode` is fixed `strict`; `sessionControl.state` is always `none`; `POST session-control/revoke` returns `409 no-session-control`; CLI rejects `--mode everyday` and `--mode protected`. |
-| Terminal-only native approvals | No browser native-approval decision route exists (returns `404 not-found`); `CodexNativeApprovals` renders zero buttons; only controlling-terminal `ALLOW ONCE` / `CANCEL` / decline decides Codex `ServerRequest`s, strictly one-time only. |
+| Terminal-only native approvals | No browser native-approval decision route exists (returns `404 not-found`); `CodexNativeApprovals` renders zero buttons; only controlling-terminal `ALLOW ONCE <code>` (single-use, bound to the request shown) / `CANCEL` / decline decides Codex `ServerRequest`s, strictly one-time only. |
 | Browser STOP preemption | Requesting STOP from Studio while the terminal is paused on `native-approval>` preempts the local readline prompt so the operator can confirm `APPROVE STOP <digest>` without deadlock; Codex's `turn/interrupt` then cancels the pending native approval. |
 | Unsupported operations | `queue` returns `409 not-offered`; `attempt/propose` returns `409 not-offered` (Codex prepared-attempt execution remains out of scope for v0); `intervention/check` returns `409 not-offered`. |
 | Unpaired privacy | Unpaired `GET status` redacts `threadId`, `activeTurnId`, `usage`, `pendingNativeApprovals`, `recentNativeApprovals`, `command`, and `interventions`; private routes return `401 grant-required`. |

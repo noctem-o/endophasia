@@ -262,7 +262,7 @@ export function ConnectionGlyph({ state }: { state: string }): ReactElement {
 	const body =
 		state === "connected" ? (
 			<path d={path} fill="currentColor" />
-		) : state === "disconnected" ? (
+		) : state === "disconnected" || state === "closed" ? (
 			<path d={path} {...RING} strokeWidth="1.3" />
 		) : (
 			<path d={path} {...RING} strokeWidth="1.3" strokeDasharray="1.6 1.6" />

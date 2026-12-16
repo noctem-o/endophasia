@@ -143,7 +143,7 @@ endo develop --harness acp --agent-command /path/to/acp-agent --cwd /path/to/wor
 - **Default (`--mode everyday`):** Prints a one-time pairing code carrying standing session authority for idle-only `prompt` on this ACP attachment (no arbitrary send/time ceilings unless `--authority-lifetime` or `--authority-max-sends` is set). Native ACP `session/request_permission` requests are **never** covered by Everyday authority.
 - **Strict (`--mode strict`):** Every prompt requires explicit per-message confirmation on the controlling terminal (`APPROVE PROMPT <digest>` or 4-char `--confirm short` code).
 - **Terminal commands (`acp>`):** `pair` | `control` | `revoke` | `cancel` | `status` | `view` | `prompt <text>` | `unjoin` | `quit`
-- **Native permission prompt (`native-permission>`):** Type `ALLOW ONCE` to select an offered `allow_once` option, `CANCEL` to return `{ outcome: "cancelled" }`, or anything else to deny once (`reject_once` if offered, else `cancelled`).
+- **Native permission prompt (`native-permission>`):** Type the `ALLOW ONCE <code>` line shown (a new single-use code each time a request is shown) to select an offered `allow_once` option, `CANCEL` to return `{ outcome: "cancelled" }`, or anything else to deny once (`reject_once` if offered, else `cancelled`).
 
 ## 5. Explicit Limitations and Non-Goals (Tranche 1)
 

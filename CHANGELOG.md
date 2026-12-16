@@ -20,6 +20,23 @@
   then by Everyday-first standing session authority (`DEVELOP-EVERYDAY-FIRST-001`, `#206`), which is now the default across Pi, Codex
   and ACP v1.
 
+### Fixed
+- **DEVELOP-CLAUDE-001R: what an ACP agent reports is shown as it is** ([report](docs/designs/develop-claude-001r.md),
+  [attach Claude Code](docs/attach-claude-code.md)). Found by attaching the installed Claude Code and running it live.
+  - A native permission request the agent has withdrawn can no longer be allowed at the terminal.
+  - Two open permission requests under one JSON-RPC ID are both cancelled: an answer could have been for either.
+  - Studio says that a closed attachment is closed, not connected and not unreachable (Pi, Codex and ACP), and no longer says
+    that an ACP agent accepted a prompt.
+  - Studio clears a closed attachment's live text, steer and queue text included, as the page says it does (Pi, Codex and ACP).
+  - A native permission notice and the terminal no longer name Codex or Pi in an ACP session.
+  - The terminal names the agent's permission mode and effort, and says when a refusal means the agent is signed out.
+  - Model names with a context suffix, such as `claude-sonnet-4-6[1m]`, are accepted.
+  - **Allowing a native permission request now takes the line shown with it**, `ALLOW ONCE` and a single-use code (ACP and Codex).
+    A line typed for one request can no longer allow the next.
+  - A prompt to an ACP agent is recorded as sent, and then answered, refused (with the agent's JSON-RPC error code) or unknown,
+    never as accepted.
+  - Studio notices that a joined attachment closed, and clears its private text, while a recording is open.
+
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a
   labelled fallback to Canvas 2D Storm. Contours remains the default; Rain and Storm keep their renderer. See

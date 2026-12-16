@@ -21,6 +21,7 @@ import {
 import type { ActivityDescriptor, DescriptorBasis } from "../../../protocol/private-activity.ts";
 import { nextStep, requestWords, shortAttempt } from "../model/attempt-request.ts";
 import { presentLiveWorkbenchSession, presentPairedSessionInformation } from "../model/develop-session.ts";
+import { lower } from "../model/ledger.ts";
 import { REASON_WORDS } from "../model/project.ts";
 import {
 	type Disclosure,
@@ -31,7 +32,9 @@ import {
 	reasoningParts,
 } from "../model/reasoning.ts";
 import {
+	agentRefusalWords,
 	authorisedStepWords,
+	CLOSED_WORDS,
 	CONTROL_END_WORDS,
 	commandOpen,
 	commandWords,
@@ -75,8 +78,11 @@ import { ProjectBlock, TaskCluster, TaskPanel } from "./Tasks.tsx";
 
 export type Workbench = ReturnType<typeof useWorkbench>;
 const clock = (at: Date | null): string => (at === null ? "" : at.toLocaleTimeString([], { hour12: false }));
-const lower = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
 export const shortSession = (alias: string): string => alias.replace(/^endo\.session\./, "");
+
+/** What the connection's mark shows: what the broker last said, unless it did not answer or the attachment closed. */
+const connectionOf = ({ status, unreachable, closed }: Workbench["state"]): string =>
+	closed ? "closed" : status === null || unreachable ? "unknown" : status.connection;
 
 /** The Connected row of the session rail. */
 export function LiveRow({
@@ -88,8 +94,8 @@ export function LiveRow({
 	selected: boolean;
 	onSelect(): void;
 }): ReactElement {
-	const { status, unreachable } = wb.state;
-	const connection = status === null || unreachable ? "unknown" : status.connection;
+	const { status, unreachable, closed } = wb.state;
+	const connection = connectionOf(wb.state);
 	const harness = harnessDisplayName(status?.harness);
 	const fallbackName =
 		status?.harness === "codex" ? "codex session" : status?.harness === "acp" ? "acp session" : "pi session";
@@ -108,16 +114,18 @@ export function LiveRow({
 			<span className="session-state">
 				<span className="state state-life" data-conn={connection}>
 					<ConnectionGlyph state={connection} />
-					<span>{runStripWords(status, unreachable)}</span>
+					<span>{runStripWords(status, unreachable, closed)}</span>
 				</span>
 			</span>
-			<SurfaceTag session={presentLiveWorkbenchSession(status, unreachable)} />
+			<SurfaceTag session={presentLiveWorkbenchSession(status, unreachable, closed)} />
 			<span className="session-meta">
 				{connection === "connected"
 					? `${harness} · admitted by this broker`
 					: connection === "disconnected"
 						? `${harness} · no admitted connection now`
-						: `${harness} · connection unknown`}{" "}
+						: connection === "closed"
+							? `${harness} · closed`
+							: `${harness} · connection unknown`}{" "}
 				· live text is private
 			</span>
 		</button>
@@ -698,12 +706,28 @@ function Transcript({
 			) : null}
 			{out.length === 0 ? (
 				<div className="develop-empty" data-testid="transcript-empty">
-					<h3>No messages seen yet</h3>
-					<p>
-						This conversation shows what the attached process has received since the workbench started. Anything
-						said before that, and anything this page is not paired to read, is not available here. Pair this page
-						to read the conversation.
-					</p>
+					{wb.state.closed ? (
+						<>
+							<h3>No messages held here</h3>
+							<p>{CLOSED_WORDS} Its live text was cleared from this page.</p>
+						</>
+					) : wb.state.unreachable ? (
+						<>
+							<h3>No messages held here</h3>
+							<p>
+								The attached process is not answering. Its live text is cleared from this page when it closes.
+							</p>
+						</>
+					) : (
+						<>
+							<h3>No messages seen yet</h3>
+							<p>
+								This conversation shows what the attached process has received since the workbench started.
+								Anything said before that, and anything this page is not paired to read, is not available here.
+								Pair this page to read the conversation.
+							</p>
+						</>
+					)}
 				</div>
 			) : (
 				<ol className="transcript" aria-label="Conversation" data-testid="transcript">
@@ -767,13 +791,24 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 			</section>
 		);
 	}
+	// ACP v1 answers a prompt only when the turn ends: it is sent, and then answered or refused. Nothing accepts it.
+	const replies = wb.state.status?.harness !== "acp";
+	const agentRefused = c.reason === "agent-refused";
 	return (
 		<section className="command-card" data-testid="command-card" data-state={c.state} aria-label="Prompt status">
 			<p>
 				<strong>{commandWords(c)}</strong>
-				{c.state === "refused" && c.reason !== null ? <span>: {REFUSAL_WORDS[c.reason] ?? c.reason}</span> : null}
+				{agentRefused && c.errorCode != null ? (
+					<span>: {agentRefusalWords(c.errorCode)}.</span>
+				) : c.state === "refused" && c.reason !== null ? (
+					<span>: {REFUSAL_WORDS[c.reason] ?? c.reason}</span>
+				) : null}
 				{c.state === "accepted" ? (
 					<span> (a reply from the runtime, not a result: follow the run above)</span>
+				) : c.state === "sent" ? (
+					<span> (ACP has no reply that accepts a prompt: follow the run above)</span>
+				) : c.state === "answered" ? (
+					<span> (the turn's end, not a result: read the run above)</span>
 				) : null}
 			</p>
 			<ol className="chain" aria-label="Steps">
@@ -781,8 +816,20 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 				<li data-done={c.approved} data-by={c.authorizedBy ?? ""}>
 					{authorisedStepWords(c.authorizedBy)}
 				</li>
-				<li data-done={c.state === "dispatching" || c.state === "accepted" || c.state === "unknown"}>sent</li>
-				<li data-done={c.state === "accepted"}>accepted by the runtime</li>
+				<li
+					data-done={
+						replies
+							? c.state === "dispatching" || c.state === "accepted" || c.state === "unknown"
+							: c.state === "sent" || c.state === "answered" || agentRefused
+					}
+				>
+					sent
+				</li>
+				{replies ? (
+					<li data-done={c.state === "accepted"}>accepted by the runtime</li>
+				) : (
+					<li data-done={c.state === "answered" || agentRefused}>answered by the agent</li>
+				)}
 			</ol>
 			{c.state === "awaiting-approval" ? (
 				<>
@@ -1696,8 +1743,8 @@ export function LiveConversation({
 	const { state } = wb;
 	const operation = controls === undefined ? wb : (controls?.wb ?? null);
 	const recipient = controls?.name;
-	const words = runStripWords(state.status, state.unreachable);
-	const connection = state.status === null || state.unreachable ? "unknown" : state.status.connection;
+	const words = runStripWords(state.status, state.unreachable, state.closed);
+	const connection = connectionOf(state);
 	const paired = state.grant !== null;
 	const connected = connection === "connected";
 	const view = controls === undefined ? project.state.view : "conversation";
@@ -2096,6 +2143,18 @@ export function LiveContext({
 									<dd className="mono">{acp.lastStopReason}</dd>
 								</div>
 							) : null}
+							{acp.lastTurnFailure != null ? (
+								<div className="fact">
+									<dt>last turn</dt>
+									<dd data-testid="context-acp-turn-failure">
+										{acp.lastTurnFailure.errorCode !== null
+											? `refused by the agent: ${agentRefusalWords(acp.lastTurnFailure.errorCode)}`
+											: acp.lastTurnFailure.kind === "process-ended"
+												? "outcome unknown: the agent's process ended first"
+												: "outcome unknown: no valid answer was seen"}
+									</dd>
+								</div>
+							) : null}
 							{acp.cancelState !== "none" ? (
 								<div className="fact">
 									<dt>cancel status</dt>
@@ -2122,7 +2181,9 @@ export function LiveContext({
 							) : (
 								<>
 									{clock(wb.state.statusAt)} <span className="dim">(browser clock)</span>
-									{wb.state.unreachable ? (
+									{wb.state.closed ? (
+										<span className="dim"> · this attachment has closed since</span>
+									) : wb.state.unreachable ? (
 										<span className="dim"> · the broker has not answered since</span>
 									) : null}
 								</>
@@ -2205,7 +2266,7 @@ export function LiveContext({
 			</details>
 			<details className="more block" data-testid="source-capabilities">
 				<summary>Source and capabilities</summary>
-				<SurfaceView session={presentLiveWorkbenchSession(status, wb.state.unreachable)} />
+				<SurfaceView session={presentLiveWorkbenchSession(status, wb.state.unreachable, wb.state.closed)} />
 				<ActivityDescriptorView descriptor={wb.state.activityDescriptor} />
 				<h4>Where the text lives</h4>
 				<p className="dim small">

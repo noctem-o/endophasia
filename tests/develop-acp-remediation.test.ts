@@ -1689,7 +1689,7 @@ describe("D05 — Bound native permission admission and queued work", () => {
 
 		// Trigger 24 simultaneous ACP native permission requests against the 8-item admission limit.
 		const d1 = await ctrl.requestPrompt("flood 24 permissions");
-		expect(d1.status).toBe("accepted");
+		expect(d1.status).toBe("sent");
 
 		// Wait until all 8 admitted slots are held AND all 16 overflow requests have been rejected fail-closed.
 		await pollUntil(
@@ -1745,7 +1745,7 @@ describe("D05 — Bound native permission admission and queued work", () => {
 		// Turn 2: recovery on next eligible turn admits a fresh permission cleanly!
 		heldResolvers.length = 0;
 		const d2 = await ctrl.requestPrompt("turn 2 recovery");
-		expect(d2.status).toBe("accepted");
+		expect(d2.status).toBe("sent");
 		await pollUntil(
 			() => heldResolvers.length === 1,
 			(ok) => ok,

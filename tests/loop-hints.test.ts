@@ -34,7 +34,7 @@ describe("attachSummaryV0", () => {
 	it("with control served, does not claim no prompt was sent: the workbench sends without --prompt (WORK-CYCLE-001B)", () => {
 		const text = attachSummaryV0({ ...base, prompt: null, control: true }).join("\n");
 		expect(text).not.toMatch(/no prompt was sent/);
-		expect(text).toContain("no --prompt was given");
+		expect(text).toContain("no --prompt was sent");
 		expect(text).toContain("endo attempt show");
 	});
 

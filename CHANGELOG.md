@@ -43,6 +43,10 @@
   - A prompt to an ACP agent is recorded as sent, and then answered, refused (with the agent's JSON-RPC error code) or unknown,
     never as accepted.
   - Studio notices that a joined attachment closed, and clears its private text, while a recording is open.
+- **An early Ctrl-C on `endo harness attach --control` closes the session properly** (Pi; `endo develop` uses the same path). The command said
+  it was ready before it listened for signals, and with `--prompt` it did not listen until Pi had answered, for up to a minute. Ctrl-C in
+  that time left the session recorded as `idle` and printed no cleanup report. It now listens first, and a prompt Pi had not answered is
+  reported as `unanswered`.
 
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a

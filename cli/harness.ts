@@ -280,7 +280,7 @@ export async function harnessStudyCommand(argv: readonly string[]): Promise<void
 function summarize(
 	parsed: ParsedV0,
 	piSessionId: string | null,
-	prompt: { disposition: string; settled: boolean | null } | null,
+	prompt: { disposition: string | null; settled: boolean | null } | null,
 	waitMs: number,
 ): void {
 	for (const line of attachSummaryV0({
@@ -490,7 +490,20 @@ async function attachWithControl(
 	const desk = new PiInterventionDeskV0(session, key);
 	let server: EndoControlServerV0 | null = null;
 	let workbench: WorkbenchHandleV0 | null = null;
+	// "unanswered": the prompt was sent and the session was ended before Pi answered it. Null: none was sent.
 	let disposition: string | null = null;
+	// Before anything says the session is ready: until these exist, a signal ends this process at once, the recording keeps
+	// the session as "idle", and nothing says what became of Pi's processes.
+	// Each signal is taken once, so a second Ctrl-C still ends a close that hangs.
+	let stopped = false;
+	const signalled = new Promise<void>((done) => {
+		const stop = () => {
+			stopped = true;
+			done();
+		};
+		process.once("SIGINT", stop);
+		process.once("SIGTERM", stop);
+	});
 	try {
 		server = await startEndoControlServerV0(parsed.root, desk, session.owner.attachment);
 		if (parsed.switches.has("--workbench"))
@@ -509,12 +522,14 @@ async function attachWithControl(
 			});
 		process.stderr.write(`serving control at ${server.path} (endo steer … ${parsed.root})\n`);
 		const prompt = parsed.flags.get("--prompt");
-		if (prompt !== undefined) disposition = await session.prompt(prompt);
-		const signalled = new Promise<void>((done) => {
-			process.once("SIGINT", () => done());
-			process.once("SIGTERM", () => done());
-		});
-		await Promise.race([server.closeRequested, signalled]);
+		const ended = Promise.race([server.closeRequested, signalled]);
+		if (prompt !== undefined && !stopped) {
+			const answer = session.prompt(prompt);
+			// Closing the session fails a prompt Pi has not answered; by then nothing waits for it.
+			answer.catch(() => {});
+			disposition = await Promise.race([answer, ended.then(() => "unanswered")]);
+		}
+		await ended;
 		await desk.finish({ final: true });
 	} finally {
 		await workbench?.stop();
@@ -531,7 +546,12 @@ async function attachWithControl(
 		state,
 	});
 	// The control path does not wait for the run to settle: acceptance is all it can report.
-	summarize(parsed, session.piSessionId, disposition === null ? null : { disposition, settled: null }, 0);
+	summarize(
+		parsed,
+		session.piSessionId,
+		disposition === null ? null : { disposition: disposition === "unanswered" ? null : disposition, settled: null },
+		0,
+	);
 }
 
 const DEVELOP_VALUE_FLAGS = new Set([

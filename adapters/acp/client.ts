@@ -1339,8 +1339,7 @@ export class AcpClientV0 {
 		let decidedBy: "adapter-default" | "handler" = "adapter-default";
 		let handlerConsulted = false;
 		const withdrawn = () =>
-			withdrawal.aborted &&
-			(withdrawal.reason as { code?: unknown } | undefined)?.code === REQUEST_CANCELLED_CODE;
+			withdrawal.aborted && (withdrawal.reason as { code?: unknown } | undefined)?.code === REQUEST_CANCELLED_CODE;
 		let withdrawnByAgent = withdrawn();
 		if (
 			!this.#canApprove(run) ||

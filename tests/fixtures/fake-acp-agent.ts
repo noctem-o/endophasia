@@ -35,7 +35,8 @@ const takeRawAnswers = (stream: acp.Stream): acp.Stream => ({
 		new TransformStream<acp.AnyMessage, acp.AnyMessage>({
 			transform(message, controller) {
 				const raw = message as { id?: unknown; method?: unknown; result?: { outcome?: unknown } };
-				if ((raw.id === "reused" || raw.id === "at-once") && raw.method === undefined) rawAnswers.push(raw.result?.outcome ?? "error");
+				if ((raw.id === "reused" || raw.id === "at-once") && raw.method === undefined)
+					rawAnswers.push(raw.result?.outcome ?? "error");
 				else controller.enqueue(message);
 			},
 		}),

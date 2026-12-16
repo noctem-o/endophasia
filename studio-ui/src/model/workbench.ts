@@ -729,7 +729,12 @@ export const MODE_WORDS: Readonly<Record<"everyday" | "protected" | "strict", st
 };
 
 /** The prompt's state line. A send a session authority authorised is never worded as approved by the operator. */
-export function commandWords(c: { state: string; authorizedBy: "terminal" | "session-grant" | null }): string {
+export function commandWords(c: {
+	state: string;
+	authorizedBy: "terminal" | "session-grant" | null;
+	reason?: string | null;
+}): string {
+	if (c.state === "refused" && c.reason === "agent-refused") return "Sent, and the agent refused it";
 	if (c.state === "dispatching" && c.authorizedBy === "session-grant")
 		return "Authorised by the session authority. Sending to the runtime";
 	return COMMAND_WORDS[c.state] ?? c.state;
@@ -738,11 +743,22 @@ export function commandWords(c: { state: string; authorizedBy: "terminal" | "ses
 export const COMMAND_WORDS: Readonly<Record<string, string>> = {
 	"awaiting-approval": "Waiting for you to approve it in the attached terminal",
 	dispatching: "Approved. Sending to the runtime",
+	sent: "Sent to the agent",
 	accepted: "Accepted by the runtime",
+	answered: "Sent, and the agent ended its turn",
 	unknown:
 		"Sent, but the runtime's reply was not seen. It may have started: check the conversation before sending another",
 	refused: "Not sent",
 };
+/** ACP's code for authentication required. Agents also use it when a plan does not cover the request. */
+const ACP_AUTH_REQUIRED_CODE = -32000;
+/** What an agent's refusal says: its JSON-RPC error code, and what ACP means by it. The agent's own message is not relayed. */
+export function agentRefusalWords(errorCode: number): string {
+	return errorCode === ACP_AUTH_REQUIRED_CODE
+		? `JSON-RPC error ${errorCode}, ACP's code for authentication required. Check the sign-in and the plan in the agent's own tool`
+		: `JSON-RPC error ${errorCode}. The agent's own message is not shown here`;
+}
+
 export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
 	"stale-prompt-target": "the original idle target changed before dispatch",
 	withdrawn: "it was withdrawn before it was approved",

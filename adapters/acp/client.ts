@@ -251,6 +251,8 @@ interface OpenRun {
 	sent: boolean;
 	stopRequested: boolean;
 	updates: Record<string, number>;
+	/** Whether the whole request was written to the agent's input. Settles once: false if the turn ended before it was. */
+	readonly written: PromiseWithResolvers<boolean>;
 }
 
 /** Always a fresh object: a response handed to the SDK must not be shared or mutable from elsewhere. */
@@ -368,6 +370,7 @@ function withRawSessionUpdates(
 	onUpdate: (params: unknown) => void,
 	waitForSessionOpen: () => Promise<void> | null,
 	requestIds: OpenRequestIdsV0,
+	onPromptWrite: (write: Promise<void>) => void,
 ): acp.Stream {
 	// Only a well-formed JSON-RPC 2.0 notification is taken as an update. Anything else naming the method is left to the
 	// SDK, which rejects a malformed envelope; it is never counted as activity.
@@ -431,7 +434,9 @@ function withRawSessionUpdates(
 	const writable = new WritableStream<acp.AnyMessage>({
 		write(message) {
 			trackOutbound(message);
-			return innerWriter.write(message);
+			const write = innerWriter.write(message);
+			if ("method" in message && message.method === acp.methods.agent.session.prompt) onPromptWrite(write);
+			return write;
 		},
 		close() {
 			return innerWriter.close();
@@ -561,6 +566,14 @@ export class AcpClientV0 {
 			(params) => this.#onUpdate(params),
 			() => this.#sessionOpenGate,
 			this.#requestIds,
+			(write) => {
+				// The one open run is the one being written: prompt() allows no second while it is open.
+				const written = this.#run?.written;
+				write.then(
+					() => written?.resolve(true),
+					() => written?.resolve(false),
+				);
+			},
 		);
 		this.#connection = acp
 			.client({ name: "endophasia-acp" })
@@ -1039,7 +1052,12 @@ export class AcpClientV0 {
 			throw new TypeError("the ACP attachment is closed");
 		if (this.#run !== null) throw new TypeError("a prompt turn is already open");
 		// State first, then evidence: `onEvent` is caller code and can re-enter this client from inside record().
-		const run: OpenRun = { sent: false, stopRequested: false, updates: Object.create(null) };
+		const run: OpenRun = {
+			sent: false,
+			stopRequested: false,
+			updates: Object.create(null),
+			written: Promise.withResolvers(),
+		};
 		this.#run = run;
 		let requested: EndoEventV0;
 		try {
@@ -1094,6 +1112,8 @@ export class AcpClientV0 {
 			response = await Promise.race([request, this.#exitedEarly("session/prompt")]);
 		} catch (error) {
 			throw await this.#promptFailed(run, error);
+		} finally {
+			run.written.resolve(false);
 		}
 		if (this.#run !== run) {
 			// The exit handler already closed this run as interrupted; a late answer is not a completion.
@@ -1152,6 +1172,14 @@ export class AcpClientV0 {
 			});
 		}
 		return classified;
+	}
+
+	/**
+	 * Whether the open turn's `session/prompt` was written to the agent's input: resolves when it was, or when the turn ended
+	 * first. Written is all ACP lets a client know before the answer; it does not say that the agent read it.
+	 */
+	promptWritten(): Promise<boolean> {
+		return this.#run?.written.promise ?? Promise.resolve(false);
 	}
 
 	/**

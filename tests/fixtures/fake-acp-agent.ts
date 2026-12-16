@@ -21,6 +21,7 @@ if (mode === "grandchild" || mode === "ignore-sigterm") {
 
 // What the agent's environment holds: launch.env must be the whole of it.
 note({ leakProbe: process.env.ENDO_ACP_LEAK_PROBE ?? null });
+if (process.env.FAKE_ACP_NOTE_PID === "1") note({ agentPid: process.pid });
 
 let cancelled: (() => void) | undefined;
 let liveTurnCounter = 0;
@@ -646,9 +647,16 @@ const agent = acp
 			note({ permissionOutcome: response.outcome });
 			return { stopReason: "end_turn" as const };
 		}
-		if (mode === "live-hold") {
+		if (mode.startsWith("prompt-refuse:")) {
+			note({ refusing: true });
+			throw new acp.RequestError(Number(mode.slice("prompt-refuse:".length)), "SECRET-PROMPT-ERROR", {
+				reason: "SECRET-PROMPT-DATA",
+			});
+		}
+		if (mode === "live-hold" || mode === "live-hold-then-refuse") {
 			liveTurnCounter += 1;
 			const turn = liveTurnCounter;
+			if (mode === "live-hold-then-refuse" && turn > 1) throw new acp.RequestError(-32603, "SECRET-PROMPT-ERROR");
 			note({ liveHoldStarted: turn, pid: process.pid, promptText });
 			await update({
 				sessionUpdate: "agent_thought_chunk",

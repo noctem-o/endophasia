@@ -351,10 +351,10 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		// Wait for the assistant reply to appear in the live conversation.
 		await page.waitFor(`document.body.innerText.includes("ACP turn 1 reply: BROWSER_ACP_PROMPT_CANARY")`, 15_000);
 
-		// ACP v1 has no reply that accepts a prompt: the page says it was sent, never that the agent accepted it.
-		await page.waitFor(`${exists("[data-testid=command-card]")}?.dataset.state === "accepted"`);
+		// ACP v1 has no reply that accepts a prompt: the page says how the turn ended, never that the agent accepted it.
+		await page.waitFor(`${exists("[data-testid=command-card]")}?.dataset.state === "answered"`);
 		const card = await page.text("[data-testid=command-card]");
-		expect(card).toContain("Sent to the agent");
+		expect(card).toContain("Sent, and the agent ended its turn");
 		expect(card.toLowerCase()).not.toContain("accepted by the runtime");
 
 		// Open the Controls disclosure and verify Steer, Queue, and Stop are clearly marked unavailable.
@@ -401,6 +401,52 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(await page.text(panel)).not.toContain("1,200");
 
 		// Zero browser runtime errors!
+		expect(page.seen.problems).toEqual([]);
+	}, 60_000);
+
+	it("says that the agent refused a prompt, with its error code and none of its words, until a turn that ends well", async () => {
+		const root = tempRoot("endo-acp-browser-refused-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-refused-ws-");
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const reg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!reg.ok) throw new Error("failed to register the test attachment");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const row = `[data-testid=rail-item][data-attachment-id="${reg.selector}"]`;
+		await page.waitFor(exists(row));
+		await page.click(row);
+		await selectControlTarget(page, reg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		const card = exists("[data-testid=command-card]");
+		const send = async (text: string) => {
+			await fill(page, composer, text);
+			await page.waitFor(exists("[data-testid=send]:enabled"));
+			await page.click("[data-testid=send]");
+		};
+
+		await send("FAIL_AFTER_PARTIAL please");
+		await page.waitFor(`${card}?.dataset.state === "refused"`);
+		const words = await page.text("[data-testid=command-card]");
+		expect(words).toContain("Sent, and the agent refused it");
+		expect(words).toContain("JSON-RPC error -32000");
+		expect(words).not.toContain("Not sent");
+		expect(words.toLowerCase()).not.toContain("accepted");
+		const fact = exists("[data-testid=context-acp-turn-failure]");
+		await page.waitFor(fact);
+		expect(await page.eval<string>(`${fact}.textContent`)).toContain("refused by the agent: JSON-RPC error -32000");
+		expect(await page.eval<string>("document.documentElement.outerHTML")).not.toContain("SECRET-PROMPT-ERROR");
+
+		await send("a turn that ends well");
+		await page.waitFor(`${card}?.dataset.state === "answered"`);
+		await page.waitFor(`${fact} === null`);
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 

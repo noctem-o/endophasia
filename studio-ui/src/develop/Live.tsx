@@ -32,6 +32,7 @@ import {
 	reasoningParts,
 } from "../model/reasoning.ts";
 import {
+	agentRefusalWords,
 	authorisedStepWords,
 	CLOSED_WORDS,
 	CONTROL_END_WORDS,
@@ -790,19 +791,24 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 			</section>
 		);
 	}
-	// ACP v1 answers a prompt only when the turn ends, so nothing has accepted it: it was sent, and that is all.
+	// ACP v1 answers a prompt only when the turn ends: it is sent, and then answered or refused. Nothing accepts it.
 	const replies = wb.state.status?.harness !== "acp";
+	const agentRefused = c.reason === "agent-refused";
 	return (
 		<section className="command-card" data-testid="command-card" data-state={c.state} aria-label="Prompt status">
 			<p>
-				<strong>{c.state === "accepted" && !replies ? "Sent to the agent" : commandWords(c)}</strong>
-				{c.state === "refused" && c.reason !== null ? <span>: {REFUSAL_WORDS[c.reason] ?? c.reason}</span> : null}
+				<strong>{commandWords(c)}</strong>
+				{agentRefused && c.errorCode != null ? (
+					<span>: {agentRefusalWords(c.errorCode)}.</span>
+				) : c.state === "refused" && c.reason !== null ? (
+					<span>: {REFUSAL_WORDS[c.reason] ?? c.reason}</span>
+				) : null}
 				{c.state === "accepted" ? (
-					<span>
-						{replies
-							? " (a reply from the runtime, not a result: follow the run above)"
-							: " (ACP has no reply that accepts a prompt: follow the run above)"}
-					</span>
+					<span> (a reply from the runtime, not a result: follow the run above)</span>
+				) : c.state === "sent" ? (
+					<span> (ACP has no reply that accepts a prompt: follow the run above)</span>
+				) : c.state === "answered" ? (
+					<span> (the turn's end, not a result: read the run above)</span>
 				) : null}
 			</p>
 			<ol className="chain" aria-label="Steps">
@@ -810,8 +816,20 @@ function CommandCard({ wb, mutate }: { wb: Workbench; mutate: boolean }): ReactE
 				<li data-done={c.approved} data-by={c.authorizedBy ?? ""}>
 					{authorisedStepWords(c.authorizedBy)}
 				</li>
-				<li data-done={c.state === "dispatching" || c.state === "accepted" || c.state === "unknown"}>sent</li>
-				{replies ? <li data-done={c.state === "accepted"}>accepted by the runtime</li> : null}
+				<li
+					data-done={
+						replies
+							? c.state === "dispatching" || c.state === "accepted" || c.state === "unknown"
+							: c.state === "sent" || c.state === "answered" || agentRefused
+					}
+				>
+					sent
+				</li>
+				{replies ? (
+					<li data-done={c.state === "accepted"}>accepted by the runtime</li>
+				) : (
+					<li data-done={c.state === "answered" || agentRefused}>answered by the agent</li>
+				)}
 			</ol>
 			{c.state === "awaiting-approval" ? (
 				<>
@@ -2123,6 +2141,18 @@ export function LiveContext({
 								<div className="fact">
 									<dt>last stop reason</dt>
 									<dd className="mono">{acp.lastStopReason}</dd>
+								</div>
+							) : null}
+							{acp.lastTurnFailure != null ? (
+								<div className="fact">
+									<dt>last turn</dt>
+									<dd data-testid="context-acp-turn-failure">
+										{acp.lastTurnFailure.errorCode !== null
+											? `refused by the agent: ${agentRefusalWords(acp.lastTurnFailure.errorCode)}`
+											: acp.lastTurnFailure.kind === "process-ended"
+												? "outcome unknown: the agent's process ended first"
+												: "outcome unknown: no valid answer was seen"}
+									</dd>
 								</div>
 							) : null}
 							{acp.cancelState !== "none" ? (

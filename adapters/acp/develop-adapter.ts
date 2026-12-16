@@ -177,6 +177,8 @@ export interface AcpLiveViewV0 {
 	readonly runActive: boolean;
 	readonly localRunRef: string | null;
 	readonly lastStopReason: AcpStopReasonV0 | null;
+	/** Why the last turn ended without a stop reason. Null when it had one, and while a turn is open. */
+	readonly lastTurnFailure: AcpTurnFailureV0 | null;
 	readonly cancelState: AcpCancelSettlementStateV0;
 	readonly pendingPermissions: readonly AcpLivePendingPermissionV0[];
 	readonly recentPermissions: readonly AcpRecentPermissionV0[];
@@ -221,6 +223,8 @@ export interface AcpDevelopAdapterOptionsV0 {
 	readonly requestTimeoutMs?: number;
 	/** Prompt turn wait timeout. Default: 600_000 ms. On timeout, attachment stays blocked until turn settles or closes. */
 	readonly promptTimeoutMs?: number;
+	/** How long a dispatch waits for the agent's input to take the whole prompt before its outcome is unknown. Default: 5_000 ms. */
+	readonly promptWriteTimeoutMs?: number;
 	/** Teardown grace period per close stage. Default: 2_000 ms. */
 	readonly closeGraceMs?: number;
 	/** Max single NDJSON line bytes accepted from stdout. Default: 4 MiB. */
@@ -264,6 +268,14 @@ function summarizeCleanup(cleanup: ProcessCleanupV0 | null): EndoAdapterProcessC
 		scopeName: null,
 	};
 }
+
+/**
+ * How a turn ended when the agent gave no stop reason. `agent-refused` is the agent's own answer, with its JSON-RPC error code:
+ * its message and data are never kept. The others are what was seen from here, and leave the turn's outcome unknown.
+ */
+export type AcpTurnFailureV0 =
+	| { readonly kind: "agent-refused"; readonly errorCode: number }
+	| { readonly kind: "process-ended" | "no-valid-answer"; readonly errorCode: null };
 
 /** ACP v1 `ErrorCode`: authentication is required before the operation can be performed. */
 const ACP_AUTH_REQUIRED_CODE = -32000;
@@ -478,6 +490,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#promptEpoch = 0;
 	#promptUncertain = false;
 	#lastStopReason: AcpStopReasonV0 | null = null;
+	#lastTurnFailure: AcpTurnFailureV0 | null = null;
 	#cancelState: AcpCancelSettlementStateV0 = "none";
 
 	#opening = false;
@@ -608,6 +621,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			runActive: this.runActive,
 			localRunRef: this.#activeRun?.localRef ?? null,
 			lastStopReason: this.#lastStopReason,
+			lastTurnFailure: this.#lastTurnFailure,
 			cancelState: this.#cancelState,
 			pendingPermissions: [...this.#pendingPermissions.values()].map((e) => ({
 				...e.view,
@@ -1203,6 +1217,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		}
 
 		this.#promptInFlight = false;
+		this.#lastTurnFailure = null;
+		const written = this.#client.promptWritten();
 		this.#emitObservation(
 			{
 				kind: "lifecycle",
@@ -1242,15 +1258,25 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			},
 		);
 
+		// ACP v1 answers `session/prompt` only when the turn ends, so nothing here has accepted it, and there is no native turn ID.
+		// What can be known now is whether the agent's input took the whole request.
+		let timer: NodeJS.Timeout | undefined;
+		const sent = await Promise.race([
+			written,
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), this.#o.promptWriteTimeoutMs ?? 5_000);
+			}),
+		]);
+		clearTimeout(timer);
+		if (sent) {
+			return { status: "sent", operation: "prompt", instanceId: dispatchedInstance, consequenceObserved: false };
+		}
 		return {
-			status: "accepted",
+			status: "unknown",
 			operation: "prompt",
 			instanceId: dispatchedInstance,
-			disposition: "started",
-			// ACP v1 reports no native turn ID; never fabricate one from localRef.
-			turnId: null,
-			receiptId: null,
-			consequenceObserved: false,
+			reason: "The prompt was not seen to be written whole to the agent's input.",
+			dispatched: true,
 		};
 	}
 
@@ -1678,6 +1704,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 		} else if (outcome.kind === "refused") {
 			this.#lastStopReason = null;
+			this.#lastTurnFailure = { kind: "agent-refused", errorCode: outcome.code };
 			lifecycleEvent = "turn-failed";
 			turnState = "failed";
 			detail =
@@ -1686,6 +1713,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					: `Agent refused session/prompt (JSON-RPC error ${outcome.code}).`;
 		} else if (outcome.kind === "interrupted") {
 			this.#lastStopReason = null;
+			this.#lastTurnFailure = { kind: "process-ended", errorCode: null };
 			lifecycleEvent = "turn-interrupted";
 			turnState = "interrupted";
 			basis = "controller-observed";
@@ -1693,6 +1721,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			detail = `ACP agent process exited during open turn (code=${String(outcome.exit.code)}, signal=${String(outcome.exit.signal)}).`;
 		} else {
 			this.#lastStopReason = null;
+			this.#lastTurnFailure = { kind: "no-valid-answer", errorCode: null };
 			lifecycleEvent = "turn-failed";
 			turnState = "unclassified";
 			basis = "controller-observed";

@@ -17,8 +17,8 @@ import { realpathSync } from "node:fs";
 import type { EndoCandidateIdentityReadingV0 } from "../../protocol/coordinator-coordination.ts";
 import {
 	type EndoAdapterAuthorityMechanismV0,
+	type EndoDevelopAnsweredDispatchOutcomeV0,
 	type EndoDevelopAuthorityProofV0,
-	type EndoDevelopDispatchOutcomeV0,
 	type EndoDevelopOperationRequestV0,
 	endoAdapterSessionKeyV0,
 } from "../../protocol/develop-adapter.ts";
@@ -119,7 +119,7 @@ export type EndoAssignmentDispatchOutcomeV0 =
 			readonly attemptId: string;
 			readonly assignmentId: string;
 			readonly authorization: EndoDevelopAdapterAuthorizationV0;
-			readonly transportOutcome: EndoDevelopDispatchOutcomeV0;
+			readonly transportOutcome: EndoDevelopAnsweredDispatchOutcomeV0;
 			readonly outcomeRecord: EndoDevelopAdapterOutcomeV0 | null;
 			readonly routeClaimed: true;
 	  }
@@ -661,13 +661,24 @@ export async function dispatchEndoAssignmentAttemptV0(
 	}
 
 	// Harness transport delivery (strictly OUTSIDE `coordination.lock.<n>`).
-	let transportOutcome: EndoDevelopDispatchOutcomeV0;
+	let transportOutcome: EndoDevelopAnsweredDispatchOutcomeV0;
 	try {
-		transportOutcome = await options.adapter.dispatch(plan.request, authorityProof, {
+		const outcome = await options.adapter.dispatch(plan.request, authorityProof, {
 			mode: "production",
 			...options.admissionOptions,
 			nowMs: now(),
 		});
+		// Sent to a runtime that has no reply accepting it: an outcome record knows accepted, refused and unknown, and this is unknown.
+		transportOutcome =
+			outcome.status === "sent"
+				? {
+						status: "unknown",
+						operation: outcome.operation,
+						instanceId: outcome.instanceId,
+						reason: "Sent. The runtime's protocol has no reply that accepts it.",
+						dispatched: true,
+					}
+				: outcome;
 	} catch (error) {
 		transportOutcome = {
 			status: "unknown",

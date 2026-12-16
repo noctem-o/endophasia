@@ -149,6 +149,10 @@
     document measures that cost and leaves what to do about it as the operator's decision.
 
 ### Fixed
+- **A/A host inspection no longer fails when an unrelated process exits during its scan.** The visible-owner scan listed `/proc` with
+  `opendir`, which throws when a process exits while the kernel is listing it, so a launch or readiness check could be refused
+  (`PROCESS_OR_FILE_UNAVAILABLE`, `identity-changed`) on a busy host. It now lists names only. A process that exits before its
+  descriptors are read still leaves sole ownership `UNAVAILABLE`, and no admission rule changed.
 - **Workbench polish, from the first real-task session (2026-11-11).**
   - Model-provided reasoning and the message still being written now appear as they grow, instead of in three-second blocks. While a
     message is being written, Follow reads every second, and each newly read block is revealed over about a second. Display only: nothing

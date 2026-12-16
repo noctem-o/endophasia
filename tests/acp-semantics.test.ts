@@ -677,6 +677,85 @@ describe("a permission request the agent withdraws ($/cancel_request)", () => {
 	});
 });
 
+describe("a permission request whose JSON-RPC id the agent uses again while it is open", () => {
+	// A response and a `$/cancel_request` both name a request by its id alone. With two open under one id, neither the agent
+	// nor the client can tell which one an approval was for, and a withdrawal reaches only the newer.
+	const reuse = async (env: Record<string, string>) => {
+		const consulted: string[] = [];
+		const signals: (AbortSignal | undefined)[] = [];
+		const approve: (() => void)[] = [];
+		const { client, events } = await attach(
+			"permission-id-reused",
+			env,
+			{},
+			{
+				permissionHandler: (request, signal) => {
+					consulted.push(request.toolCall.toolCallId);
+					signals.push(signal);
+					return new Promise((resolve) => {
+						approve.push(() => resolve({ outcome: { outcome: "selected", optionId: "opt_allow_once" } }));
+					});
+				},
+			},
+		);
+		const turn = client.prompt("go");
+		for (let waited = 0; !notes().some((note) => note.reused === true) && waited < 300; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		// The person answers the prompt they were shown, after the id was used again.
+		for (const answer of approve) answer();
+		expect((await turn).stopReason).toBe("end_turn");
+		const answers = notes().find((note) => "rawAnswers" in note)?.rawAnswers;
+		const decided = find(events, "permission.decided").map((event) => event.payload);
+		return { consulted, signals, answers, decided };
+	};
+
+	it.each(["0", "100"])("cancels both, and asks nobody about the second (sent %s ms later)", async (after) => {
+		const { consulted, signals, answers, decided } = await reuse({ FAKE_ACP_SECOND_AFTER_MS: after });
+		expect(answers).toEqual([{ outcome: "cancelled" }, { outcome: "cancelled" }]);
+		expect(consulted).not.toContain("second_call");
+		for (const signal of signals) expect(signal?.reason).toBe("request-id-reused");
+		expect(decided).toHaveLength(2);
+		for (const payload of decided)
+			expect(payload).toMatchObject({ decision: "cancelled", decidedBy: "adapter-default", requestIdReused: true });
+	});
+
+	it("cancels it when the second request is for another method, which would hide it from a withdrawal too", async () => {
+		const { consulted, signals, answers, decided } = await reuse({ FAKE_ACP_SECOND: "other" });
+		expect(consulted).toEqual(["first_call"]);
+		expect(signals[0]?.reason).toBe("request-id-reused");
+		expect(answers).toEqual(expect.arrayContaining([{ outcome: "cancelled" }, "error"]));
+		expect(decided).toEqual([
+			{
+				decidedBy: "adapter-default",
+				handlerConsulted: true,
+				decision: "cancelled",
+				optionKind: null,
+				requestIdReused: true,
+			},
+		]);
+	});
+});
+
+it("accepts an id the agent uses again once its first request was answered", async () => {
+	const consulted: string[] = [];
+	const { client } = await attach(
+		"permission-id-reused",
+		{ FAKE_ACP_SECOND: "after-answer" },
+		{},
+		{
+			permissionHandler: (request) => {
+				consulted.push(request.toolCall.toolCallId);
+				return { outcome: { outcome: "selected", optionId: "opt_allow_once" } };
+			},
+		},
+	);
+	expect((await client.prompt("go")).stopReason).toBe("end_turn");
+	expect(consulted).toEqual(["first_call", "second_call"]);
+	const allowed = { outcome: "selected", optionId: "opt_allow_once" };
+	expect(notes().find((note) => "rawAnswers" in note)?.rawAnswers).toEqual([allowed, allowed]);
+});
+
 describe("observation is evidence, not authority", () => {
 	it("completes cancellation, and answers pending permissions, when the observer throws", async () => {
 		let throwOnCancel = false;

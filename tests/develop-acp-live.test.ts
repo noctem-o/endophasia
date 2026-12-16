@@ -1257,6 +1257,23 @@ describe("ACP live transcript and terminal session regressions", () => {
 		await waitOut(/Closed ACP session/);
 	}, 30_000);
 
+	it("says at the terminal that a request's id was used again, and drops a half-typed answer to it", async () => {
+		const { type, waitOut } = openAcpTerminal({
+			FAKE_ACP_MODE: "permission-id-reused",
+			FAKE_ACP_SECOND_AFTER_MS: "1500",
+		});
+		await waitOut(/ACP live session ready/);
+		type("prompt go\r");
+		type(`${(await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		await waitOut(/native-permission> /);
+		type("ALLOW ON");
+		await waitOut(/The agent used this request's ID again, so an answer could be for either\. Nothing was allowed\./);
+		type("status\r");
+		await waitOut(/"connection"/);
+		type("quit\r");
+		await waitOut(/Closed ACP session/);
+	}, 30_000);
+
 	it("bounds non-ASCII tool Path and Command fields by UTF-8 bytes so Studio wire gate accepts the page", () => {
 		const tx = new AcpLiveTranscriptV0();
 		const cjkPath = `/${"漢".repeat(200)}/file.ts`; // > 600 UTF-8 bytes, < 256 UTF-16 code units
@@ -2577,4 +2594,36 @@ describe("a native permission request the agent withdraws", () => {
 		writeFileSync(trigger, "");
 		await fx.adapter.close();
 	});
+});
+
+it("records a native permission request whose id the agent used again under that reason, and shows no second one", async () => {
+	const shown: (string | null)[] = [];
+	let reason: unknown;
+	const fx = createAdapterFixture({
+		mode: "permission-id-reused",
+		onNativePermissionRequest: (request, signal) =>
+			new Promise((resolve) => {
+				shown.push(request.toolCallId);
+				signal.addEventListener("abort", () => {
+					reason = signal.reason;
+					resolve(null);
+				});
+			}),
+	});
+	await fx.adapter.open();
+	const controller = new AcpLiveControllerV0({
+		adapter: fx.adapter,
+		approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+	});
+	expect((await controller.requestPrompt("go")).status).toBe("accepted");
+	for (let waited = 0; fx.adapter.liveView().recentPermissions.length === 0 && waited < 300; waited++)
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	const view = fx.adapter.liveView();
+	expect(view.pendingPermissions).toEqual([]);
+	expect(view.recentPermissions.map((r) => [r.resolution, r.chosenOptionKind, r.code])).toEqual([
+		["cancelled", null, "request-id-reused"],
+	]);
+	expect(reason).toBe("request-id-reused");
+	expect(shown).toHaveLength(1);
+	await fx.adapter.close();
 });

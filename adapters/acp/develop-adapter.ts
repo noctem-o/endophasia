@@ -79,7 +79,6 @@ import {
 	ACP_DEFAULT_MAX_PENDING_PERMISSIONS_V0,
 	ACP_MAX_PENDING_PERMISSIONS_CEILING_V0,
 	ACP_MAX_PERMISSION_OPTIONS_V0,
-	ACP_PERMISSION_WITHDRAWN_V0,
 	AcpClientV0,
 	type AcpInitializeEvidenceV0,
 	type AcpLiveUpdateEventV0,
@@ -87,6 +86,7 @@ import {
 	type AcpSessionCapabilitiesV0,
 	AcpTimeoutErrorV0,
 	type AcpTurnSettlementV0,
+	acpPermissionEndedByAgentV0,
 } from "./client.ts";
 import { acpConfigurationDigestV0, fingerprintAcpRuntimeV0, resolveAcpExecutableV0 } from "./identity.ts";
 import {
@@ -1868,10 +1868,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		const run = this.#activeRun;
 		const requestInstance = this.#instanceId;
 		const abort = new AbortController();
-		const onClientAbort = () =>
-			abort.abort(
-				clientSignal?.reason === ACP_PERMISSION_WITHDRAWN_V0 ? ACP_PERMISSION_WITHDRAWN_V0 : "client-cancelled",
-			);
+		const onClientAbort = () => abort.abort(acpPermissionEndedByAgentV0(clientSignal) ?? "client-cancelled");
 		if (clientSignal !== undefined) {
 			if (clientSignal.aborted) onClientAbort();
 			else clientSignal.addEventListener("abort", onClientAbort, { once: true });
@@ -1928,7 +1925,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			recordRecent(
 				"cancelled",
 				null,
-				abort.signal.reason === ACP_PERMISSION_WITHDRAWN_V0 ? ACP_PERMISSION_WITHDRAWN_V0 : "stale-attachment",
+				acpPermissionEndedByAgentV0(abort.signal) ?? "stale-attachment",
 				parsed.toolCallId,
 			);
 			this.#emitObservation(

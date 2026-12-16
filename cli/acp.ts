@@ -18,7 +18,7 @@ import { randomInt } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
-import { ACP_PERMISSION_WITHDRAWN_V0 } from "../adapters/acp/client.ts";
+import { ACP_PERMISSION_WITHDRAWN_V0, acpPermissionEndedByAgentV0 } from "../adapters/acp/client.ts";
 import { AcpLiveControllerV0, type AcpOperationApproverV0 } from "../adapters/acp/controller.ts";
 import {
 	AcpDevelopAdapterV0,
@@ -548,11 +548,16 @@ function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0
 	);
 }
 
-/** A permission prompt ended because the agent took its request back: say so, and drop whatever was typed as its answer. */
-function endWithdrawnPermissionPrompt(rl: Interface, signal: AbortSignal, write: (text: string) => void): void {
-	if (signal.reason !== ACP_PERMISSION_WITHDRAWN_V0) return;
+/** A permission prompt ended because of something the agent did: say what, and drop whatever was typed as its answer. */
+function endPermissionPromptEndedByAgent(rl: Interface, signal: AbortSignal, write: (text: string) => void): void {
+	const ended = acpPermissionEndedByAgentV0(signal);
+	if (ended === undefined) return;
 	rl.write(null, { ctrl: true, name: "u" });
-	write("\nThe agent withdrew this permission request. Nothing was allowed.\n");
+	write(
+		ended === ACP_PERMISSION_WITHDRAWN_V0
+			? "\nThe agent withdrew this permission request. Nothing was allowed.\n"
+			: "\nThe agent used this request's ID again, so an answer could be for either. Nothing was allowed.\n",
+	);
 }
 
 async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
@@ -620,7 +625,7 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 					const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
 					return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
 				} catch {
-					endWithdrawnPermissionPrompt(rl, combinedSignal, write);
+					endPermissionPromptEndedByAgent(rl, combinedSignal, write);
 					return null;
 				}
 			},
@@ -878,7 +883,7 @@ async function runAcpWorkbenchWithWriter(
 							if (localAbort.signal.aborted && !combinedSignal.aborted) {
 								return { kind: "preempted" as const };
 							}
-							endWithdrawnPermissionPrompt(rl, combinedSignal, write);
+							endPermissionPromptEndedByAgent(rl, combinedSignal, write);
 							return { kind: "aborted" as const };
 						} finally {
 							if (nativePromptAbort === localAbort) nativePromptAbort = null;

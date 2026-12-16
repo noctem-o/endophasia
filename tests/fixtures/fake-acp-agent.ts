@@ -26,6 +26,20 @@ let cancelled: (() => void) | undefined;
 let liveTurnCounter = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const sessionId = process.env.FAKE_ACP_SESSION_ID ?? "fake-session-1";
+/** What the client answered to the requests that mode `permission-id-reused` writes by hand. The SDK sent none of them. */
+const rawAnswers: unknown[] = [];
+const takeRawAnswers = (stream: acp.Stream): acp.Stream => ({
+	writable: stream.writable,
+	readable: stream.readable.pipeThrough(
+		new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+			transform(message, controller) {
+				const raw = message as { id?: unknown; method?: unknown; result?: { outcome?: unknown } };
+				if (raw.id === "reused" && raw.method === undefined) rawAnswers.push(raw.result?.outcome ?? "error");
+				else controller.enqueue(message);
+			},
+		}),
+	),
+});
 // Which optional session methods the agent advertises (FAKE_ACP_CAPS=list,resume,close) and what it reports at open.
 const caps = new Set((process.env.FAKE_ACP_CAPS ?? "").split(",").filter(Boolean));
 const sessionCapabilities: Record<string, unknown> = {};
@@ -482,6 +496,38 @@ const agent = acp
 			note({ withdrawn: true });
 			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
 			while (trigger !== undefined && !existsSync(trigger)) await sleep(10);
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "permission-id-reused") {
+			// Written by hand, because an SDK agent never gives two open requests one JSON-RPC id. The second message is another
+			// permission request, a request for a method the client does not serve ("other"), or a permission request sent only
+			// once the first was answered ("after-answer"), which reuses nothing.
+			const second = process.env.FAKE_ACP_SECOND ?? "permission";
+			const ask = (toolCallId: string) =>
+				process.stdout.write(
+					`${JSON.stringify({
+						jsonrpc: "2.0",
+						id: "reused",
+						method: "session/request_permission",
+						params: {
+							sessionId,
+							toolCall: { toolCallId, title: toolCallId, kind: "execute" },
+							options: [
+								{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+								{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+							],
+						},
+					})}\n`,
+				);
+			ask("first_call");
+			if (second === "after-answer") while (rawAnswers.length < 1) await sleep(5);
+			else await sleep(Number(process.env.FAKE_ACP_SECOND_AFTER_MS ?? "100"));
+			if (second === "other")
+				process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: "reused", method: "fake/unserved" })}\n`);
+			else ask("second_call");
+			note({ reused: true });
+			while (rawAnswers.length < 2) await sleep(5);
+			note({ rawAnswers });
 			return { stopReason: "end_turn" as const };
 		}
 		if (mode === "live-open-truncate") {
@@ -945,9 +991,11 @@ const agent = acp
 		return { stopReason: "end_turn" as const };
 	})
 	.connect(
-		acp.ndJsonStream(
-			Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-			Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+		takeRawAnswers(
+			acp.ndJsonStream(
+				Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+				Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+			),
 		),
 	);
 

@@ -278,6 +278,7 @@ const declared: readonly AcpLossEntryV0[] = [
 			"offered option kinds",
 			"whether a turn was open",
 			"whether the session matched",
+			"whether its JSON-RPC id was already in use by an open request",
 		],
 		lost: ["option ids and names", "the tool call title and content", "raw input"],
 	},
@@ -294,6 +295,7 @@ const declared: readonly AcpLossEntryV0[] = [
 			"decidedBy (adapter default or handler)",
 			"whether a handler was consulted",
 			"whether the agent withdrew the request before it was answered",
+			"whether the agent used the request's JSON-RPC id again before it was answered",
 		],
 		lost: ["the selected option id"],
 		qualification:

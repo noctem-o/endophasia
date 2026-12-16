@@ -71,6 +71,15 @@ export const ACP_MAX_PENDING_PERMISSIONS_CEILING_V0 = 20;
 export const ACP_MAX_PERMISSION_OPTIONS_V0 = 12;
 /** The abort reason a permission handler's signal carries when the agent itself took the request back. */
 export const ACP_PERMISSION_WITHDRAWN_V0 = "withdrawn-by-agent";
+/** The abort reason when the agent used the request's JSON-RPC id again before it was answered: an answer could be for either. */
+export const ACP_PERMISSION_ID_REUSED_V0 = "request-id-reused";
+/** Why the agent itself ended a request that was waiting for an answer; undefined for every other reason a signal aborts. */
+export const acpPermissionEndedByAgentV0 = (
+	signal: AbortSignal | undefined,
+): typeof ACP_PERMISSION_WITHDRAWN_V0 | typeof ACP_PERMISSION_ID_REUSED_V0 | undefined =>
+	signal?.reason === ACP_PERMISSION_WITHDRAWN_V0 || signal?.reason === ACP_PERMISSION_ID_REUSED_V0
+		? signal.reason
+		: undefined;
 
 export interface AcpPermissionOverflowInfoV0 {
 	readonly reason: "pending-limit" | "option-limit";
@@ -299,6 +308,54 @@ function withBoundedLines(readable: ReadableStream<Uint8Array>, maxLineBytes: nu
 	);
 }
 
+type RequestIdV0 = string | number | null;
+
+/**
+ * The JSON-RPC ids of the agent's requests that this client has not answered yet. The SDK keeps one entry per id, so a second open
+ * request of ANY method under an id takes the entry over: `$/cancel_request` then reaches only the newer one, and nothing once that
+ * one is answered. An id stays `reused` until every request under it was answered.
+ */
+class OpenRequestIdsV0 {
+	readonly #open = new Map<RequestIdV0, { count: number; reused: boolean }>();
+	readonly #onReused: (id: RequestIdV0) => void;
+
+	constructor(onReused: (id: RequestIdV0) => void) {
+		this.#onReused = onReused;
+	}
+
+	static #id(message: unknown): RequestIdV0 | undefined {
+		if (!isRecord(message) || message.jsonrpc !== "2.0") return undefined;
+		const { id } = message;
+		return typeof id === "string" || typeof id === "number" || id === null ? id : undefined;
+	}
+
+	received(message: unknown): void {
+		const id = OpenRequestIdsV0.#id(message);
+		if (id === undefined || !("method" in (message as object))) return;
+		const open = this.#open.get(id);
+		if (open === undefined) {
+			this.#open.set(id, { count: 1, reused: false });
+			return;
+		}
+		open.count += 1;
+		open.reused = true;
+		this.#onReused(id);
+	}
+
+	sent(message: unknown): void {
+		const id = OpenRequestIdsV0.#id(message);
+		if (id === undefined || "method" in (message as object)) return;
+		const open = this.#open.get(id);
+		if (open === undefined) return;
+		open.count -= 1;
+		if (open.count === 0) this.#open.delete(id);
+	}
+
+	reused(id: RequestIdV0 | undefined): boolean {
+		return id !== undefined && this.#open.get(id)?.reused === true;
+	}
+}
+
 /**
  * The SDK's client app installs its own session-update router, which parses every `session/update` with a closed
  * union and throws on a variant it does not know: the update is logged to the console and dropped before any
@@ -310,6 +367,7 @@ function withRawSessionUpdates(
 	stream: acp.Stream,
 	onUpdate: (params: unknown) => void,
 	waitForSessionOpen: () => Promise<void> | null,
+	requestIds: OpenRequestIdsV0,
 ): acp.Stream {
 	// Only a well-formed JSON-RPC 2.0 notification is taken as an update. Anything else naming the method is left to the
 	// SDK, which rejects a malformed envelope; it is never counted as activity.
@@ -336,6 +394,7 @@ function withRawSessionUpdates(
 	let sawOpenResponse = false;
 	const trackOutbound = (message: unknown): void => {
 		const inspect = (entry: unknown): void => {
+			requestIds.sent(entry);
 			if (
 				isRecord(entry) &&
 				entry.jsonrpc === "2.0" &&
@@ -395,6 +454,7 @@ function withRawSessionUpdates(
 								else take(entry);
 							} else {
 								matchOpenResponse(entry);
+								requestIds.received(entry);
 								rest.push(entry);
 							}
 						}
@@ -412,6 +472,7 @@ function withRawSessionUpdates(
 						take(message);
 					} else {
 						matchOpenResponse(message);
+						requestIds.received(message);
 						controller.enqueue(message);
 					}
 				},
@@ -439,6 +500,9 @@ export class AcpClientV0 {
 	readonly #closeGraceMs: number;
 	readonly #maxPendingPermissions: number;
 	readonly #pendingPermissions = new Set<() => void>();
+	/** What ends the permission request waiting under a JSON-RPC id, when the agent uses that id again. */
+	readonly #endOnReusedId = new Map<RequestIdV0, () => void>();
+	readonly #requestIds = new OpenRequestIdsV0((id) => this.#endOnReusedId.get(id)?.());
 	#permissionOverflowCount = 0;
 	// Null-prototype: a variant named `constructor` or `__proto__` must count as itself, not as an inherited property.
 	readonly #updates: Record<string, number> = Object.create(null);
@@ -496,10 +560,13 @@ export class AcpClientV0 {
 			),
 			(params) => this.#onUpdate(params),
 			() => this.#sessionOpenGate,
+			this.#requestIds,
 		);
 		this.#connection = acp
 			.client({ name: "endophasia-acp" })
-			.onRequest(acp.methods.client.session.requestPermission, (ctx) => this.#onPermission(ctx.params, ctx.signal))
+			.onRequest(acp.methods.client.session.requestPermission, (ctx) =>
+				this.#onPermission(ctx.params, ctx.signal, ctx.requestId),
+			)
 			.connect(stream);
 		void this.#connection.closed.catch(() => {}).then(() => this.#onConnectionClosed());
 	}
@@ -1203,6 +1270,7 @@ export class AcpClientV0 {
 	async #onPermission(
 		request: acp.RequestPermissionRequest,
 		withdrawal: AbortSignal,
+		requestId: RequestIdV0 | undefined,
 	): Promise<acp.RequestPermissionResponse> {
 		// After the agent was declared gone (or the stream closed, or close() began) a request, typically from a descendant
 		// that kept stdout open, is not the agent's: no authority event is recorded for it, the handler is not consulted,
@@ -1223,6 +1291,8 @@ export class AcpClientV0 {
 		// Two options sharing an id cannot be told apart by the agent from the answer: nothing is selected.
 		const duplicateIds =
 			!optionLimitExceeded && new Set(offered.map((option) => option.optionId)).size !== offered.length;
+		// The agent could not tell which of two open requests under one id an approval was for: neither is approved.
+		let requestIdReused = this.#requestIds.reused(requestId);
 		const pendingLimitExceeded = this.#pendingPermissions.size >= this.#maxPendingPermissions;
 		const requested = this.#recorder.record("permission.requested", {
 			toolCallId: opaqueIdRefV0(request.toolCall?.toolCallId) ?? null,
@@ -1232,6 +1302,7 @@ export class AcpClientV0 {
 			...(duplicateIds ? { duplicateOptionIds: true } : {}),
 			...(optionLimitExceeded ? { optionLimitExceeded: true, optionCount: rawOptions.length } : {}),
 			...(pendingLimitExceeded ? { pendingLimitExceeded: true } : {}),
+			...(requestIdReused ? { requestIdReused: true } : {}),
 		});
 		const run = this.#run;
 		let response: acp.RequestPermissionResponse = cancelledResponse();
@@ -1242,12 +1313,13 @@ export class AcpClientV0 {
 		let withdrawnByAgent = false;
 		if (
 			!this.#canApprove(run) ||
+			requestIdReused ||
 			duplicateIds ||
 			optionLimitExceeded ||
 			pendingLimitExceeded ||
 			request.sessionId !== this.#sessionId
 		) {
-			// No open turn, a turn being cancelled, a closing attachment, ambiguous/excessive options, admission limit
+			// No open turn, a turn being cancelled, a closing attachment, an id used twice, ambiguous/excessive options, admission limit
 			// saturation, or another session's id: nothing here can be approved, and the handler is not consulted.
 			if (
 				this.#canApprove(run) &&
@@ -1284,7 +1356,13 @@ export class AcpClientV0 {
 				handlerAbort.abort(ACP_PERMISSION_WITHDRAWN_V0);
 				cancel();
 			};
+			const onReusedId = () => {
+				requestIdReused = true;
+				handlerAbort.abort(ACP_PERMISSION_ID_REUSED_V0);
+				cancel();
+			};
 			this.#pendingPermissions.add(cancel);
+			if (requestId !== undefined) this.#endOnReusedId.set(requestId, onReusedId);
 			withdrawal.addEventListener("abort", onWithdrawn, { once: true });
 			if (withdrawal.aborted) onWithdrawn();
 			try {
@@ -1297,7 +1375,8 @@ export class AcpClientV0 {
 					),
 					cancelled,
 				]);
-				const outcome = answer === ADAPTER_CANCEL || withdrawnByAgent ? undefined : answer?.outcome;
+				const outcome =
+					answer === ADAPTER_CANCEL || withdrawnByAgent || requestIdReused ? undefined : answer?.outcome;
 				// Fail closed: only an option the agent actually offered can be selected, and only while the turn the request
 				// belongs to is still the open one, not being cancelled, and the attachment is still open (the agent may have
 				// finished the turn without waiting for its own request).
@@ -1320,6 +1399,7 @@ export class AcpClientV0 {
 				withdrawal.removeEventListener("abort", onWithdrawn);
 				handlerAbort.abort("settled");
 				this.#pendingPermissions.delete(cancel);
+				if (requestId !== undefined) this.#endOnReusedId.delete(requestId);
 			}
 		}
 		const chosen = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
@@ -1332,6 +1412,7 @@ export class AcpClientV0 {
 				decision: selected === undefined ? "cancelled" : "selected",
 				optionKind: selected === undefined ? null : (shortText(selected.kind, 32) ?? null),
 				...(withdrawnByAgent ? { withdrawnByAgent: true } : {}),
+				...(requestIdReused ? { requestIdReused: true } : {}),
 			},
 			"authority-decision",
 			[requested.id],

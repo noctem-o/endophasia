@@ -450,6 +450,49 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () => 
 		expect(page.seen.problems).toEqual([]);
 	}, 60_000);
 
+	it("hears that an attachment closed, and clears its private text, while a recording is being read", async () => {
+		const root = tempRoot("endo-acp-browser-recording-store-");
+		initEndoEventStoreV0(root);
+		const cwd = tempRoot("endo-acp-browser-recording-ws-");
+		const acp = await openAcpFixture(root, cwd, "live-multi");
+		owned.push(acp.close);
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const reg = registry.register({
+			attachmentId: "acp.default",
+			launchId: acp.broker.launchId,
+			harness: "acp",
+			broker: acp.broker,
+		});
+		if (!reg.ok) throw new Error("failed to register the test attachment");
+		const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
+		const page = await openDevelop(baseUrl);
+		const row = `[data-testid=rail-item][data-attachment-id="${reg.selector}"]`;
+		await page.waitFor(exists(row));
+		await page.click(row);
+		await selectControlTarget(page, reg.selector);
+		await pairPage(page, acp.broker.issuePairingCode({ control: true }).code);
+		await fill(page, composer, "PRIVATE_BEHIND_A_RECORDING");
+		await page.waitFor(exists("[data-testid=send]:enabled"));
+		await page.click("[data-testid=send]");
+		await page.waitFor(`document.body.innerText.includes("reply: PRIVATE_BEHIND_A_RECORDING")`);
+
+		await page.click("[data-testid=rail-item][data-attachment-kind=recording]");
+		await page.waitFor(exists("[data-testid=rail-item][data-attachment-kind=recording][data-viewed=true]"));
+		expect(await page.eval<string>(`${exists(row)}.dataset.state`)).not.toBe("closed");
+		reg.deregister();
+		await page.waitFor(`${exists(row)}?.dataset.state === "closed"`, 8_000);
+		// The recording stays open: hearing of the closing moves nothing.
+		expect(
+			await page.eval<boolean>(
+				`${exists("[data-testid=rail-item][data-attachment-kind=recording][data-viewed=true]")} !== null`,
+			),
+		).toBe(true);
+		await page.click(row);
+		await page.waitFor(exists("[data-testid=transcript-empty]"));
+		expect(await page.eval<string>("document.documentElement.outerHTML")).not.toContain("PRIVATE_BEHIND_A_RECORDING");
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
+	}, 60_000);
+
 	it("stops calling a session connected once its attachment has closed, and leaves its sibling current", async () => {
 		const root = tempRoot("endo-acp-browser-closed-store-");
 		initEndoEventStoreV0(root);

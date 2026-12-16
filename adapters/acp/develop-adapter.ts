@@ -1861,7 +1861,10 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			parsed.sessionId !== this.#sessionId ||
 			parsed.malformedReason !== null
 		) {
-			const code = parsed.malformedReason !== null ? "unknown-approval-kind" : "stale-attachment";
+			const code =
+				parsed.malformedReason !== null
+					? "unknown-approval-kind"
+					: (acpPermissionEndedByAgentV0(clientSignal) ?? "stale-attachment");
 			recordRecent("cancelled", null, code, parsed.toolCallId);
 			this.#emitObservation(
 				{

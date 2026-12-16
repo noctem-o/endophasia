@@ -583,7 +583,8 @@ describe("the frontend's source", () => {
 			/return \(\) => \{\s*life\.abort\(\);\s*if \(timer !== undefined\) clearTimeout\(timer\);\s*document\.removeEventListener\("visibilitychange", visible\);\s*\};\s*\}, \[active, routed\]\);/,
 		);
 		expect(sources["App.tsx"]).toContain('const liveDevelop = workspace === "develop" && routedView === "live";');
-		expect(sources["App.tsx"]).toContain("const directory = useAttachmentDirectory(liveDevelop);");
+		// The list is read on all of DEVELOP, so that an attachment that closes behind a recording is seen to. Sessions are read on live only.
+		expect(sources["App.tsx"]).toContain('const directory = useAttachmentDirectory(workspace === "develop");');
 		expect(sources["App.tsx"]).toMatch(
 			/<WorkbenchSlot\s+key=\{entry\.selector\}\s+selector=\{entry\.selector\}\s+active=\{liveDevelop && entry\.broker === "available"\}/,
 		);

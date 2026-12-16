@@ -45,12 +45,17 @@ unless you mean to pay per token: it can take the place of your subscription.
   { "permissions": { "defaultMode": "default" } }
   ```
 
-- **Where permissions are answered.** Only in the terminal: `ALLOW ONCE`, `CANCEL`, or anything else to deny. Studio shows
-  the request and has no button for it. If Claude withdraws a request, the terminal says so and nothing is allowed.
+- **Where permissions are answered.** Only in the terminal: the `ALLOW ONCE` line it shows, `CANCEL`, or anything else to deny.
+  The line ends in a new four-character code each time, so it allows that one request and no other. If it does not match,
+  nothing is decided and the request is shown again. Studio shows the request and has no button for it. If Claude withdraws a
+  request, the terminal says so and nothing is allowed.
+- **What Studio says of a prompt.** Sent, then answered or refused. Nothing says that Claude accepted it, because ACP has no such
+  reply. After a refusal Studio shows the error code, not Claude's own message.
 - **Stopping.** Type `cancel` in the terminal. Studio's Stop stays unavailable, because ACP v1 cannot name the turn to stop
   or confirm that it stopped.
 - **Model.** The model shown is the one *selected*, often an alias such as `opus`. It does not prove which model answered.
 - **Usage.** Studio shows context use and Claude's own cost estimate when they are reported. Plan limits and actual billing
   are not shown; use `/usage` in Claude Code.
-- **"Agent refused session/prompt (… authentication required)".** Claude Code is signed out. Sign in as above and attach
-  again.
+- **A refusal with code -32000 ("authentication required").** Usually Claude Code is signed out: sign in as above and attach
+  again. The bridge uses the same code when your plan does not cover the request, so if you are signed in, check the plan in
+  Claude Code.

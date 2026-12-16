@@ -27,7 +27,7 @@ let cancelled: (() => void) | undefined;
 let liveTurnCounter = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const sessionId = process.env.FAKE_ACP_SESSION_ID ?? "fake-session-1";
-/** What the client answered to the requests that mode `permission-id-reused` writes by hand. The SDK sent none of them. */
+/** What the client answered to the requests that the modes below write by hand. The SDK sent none of them. */
 const rawAnswers: unknown[] = [];
 const takeRawAnswers = (stream: acp.Stream): acp.Stream => ({
 	writable: stream.writable,
@@ -35,7 +35,7 @@ const takeRawAnswers = (stream: acp.Stream): acp.Stream => ({
 		new TransformStream<acp.AnyMessage, acp.AnyMessage>({
 			transform(message, controller) {
 				const raw = message as { id?: unknown; method?: unknown; result?: { outcome?: unknown } };
-				if (raw.id === "reused" && raw.method === undefined) rawAnswers.push(raw.result?.outcome ?? "error");
+				if ((raw.id === "reused" || raw.id === "at-once") && raw.method === undefined) rawAnswers.push(raw.result?.outcome ?? "error");
 				else controller.enqueue(message);
 			},
 		}),
@@ -527,6 +527,27 @@ const agent = acp
 			while (trigger !== undefined && !existsSync(trigger)) await sleep(5);
 			withdrawal.abort();
 			await Promise.all([first, second]);
+			return { stopReason: "end_turn" as const };
+		}
+		if (mode === "live-permission-withdrawn-at-once") {
+			// The request and its withdrawal in one write: the request is already over when the client first looks at it.
+			const line = (message: unknown) => `${JSON.stringify({ jsonrpc: "2.0", ...(message as object) })}\n`;
+			process.stdout.write(
+				line({
+					id: "at-once",
+					method: "session/request_permission",
+					params: {
+						sessionId,
+						toolCall: { toolCallId: "withdrawn_call", title: "run_shell_check", kind: "execute" },
+						options: [
+							{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+							{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+						],
+					},
+				}) + line({ method: "$/cancel_request", params: { requestId: "at-once" } }),
+			);
+			while (rawAnswers.length < 1) await sleep(5);
+			note({ rawAnswers });
 			return { stopReason: "end_turn" as const };
 		}
 		if (mode === "permission-id-reused") {

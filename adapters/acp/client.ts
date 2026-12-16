@@ -1338,7 +1338,10 @@ export class AcpClientV0 {
 		// refused, threw, or lost a race to cancel/close did not decide.
 		let decidedBy: "adapter-default" | "handler" = "adapter-default";
 		let handlerConsulted = false;
-		let withdrawnByAgent = false;
+		const withdrawn = () =>
+			withdrawal.aborted &&
+			(withdrawal.reason as { code?: unknown } | undefined)?.code === REQUEST_CANCELLED_CODE;
+		let withdrawnByAgent = withdrawn();
 		if (
 			!this.#canApprove(run) ||
 			requestIdReused ||
@@ -1365,7 +1368,8 @@ export class AcpClientV0 {
 				} catch {}
 			}
 		} else if (this.#options.permissionHandler === undefined) {
-			const reject = offered.find((option) => option.kind === "reject_once");
+			// Nobody waits for the answer to a request already withdrawn: it is cancelled, not declined.
+			const reject = withdrawnByAgent ? undefined : offered.find((option) => option.kind === "reject_once");
 			if (reject !== undefined) response = { outcome: { outcome: "selected", optionId: reject.optionId } };
 		} else {
 			handlerConsulted = true;
@@ -1379,7 +1383,7 @@ export class AcpClientV0 {
 			});
 			// The turn may well go on without this request, so `canApprove` cannot tell: nobody is waiting for the answer.
 			const onWithdrawn = () => {
-				if ((withdrawal.reason as { code?: unknown } | undefined)?.code !== REQUEST_CANCELLED_CODE) return;
+				if (!withdrawn()) return;
 				withdrawnByAgent = true;
 				handlerAbort.abort(ACP_PERMISSION_WITHDRAWN_V0);
 				cancel();

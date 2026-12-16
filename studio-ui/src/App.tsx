@@ -72,7 +72,9 @@ export function App(): ReactElement {
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const liveDevelop = workspace === "develop" && routedView === "live";
-	const directory = useAttachmentDirectory(liveDevelop);
+	// The list alone is also read while a recording is (no session is): the rail still shows the live attachments, and one that closes
+	// must be seen to, and must drop its private text.
+	const directory = useAttachmentDirectory(workspace === "develop");
 	const routed = directory.kind === "routed";
 	const develop = useDevelop(workspace === "develop", routed ? "joined" : observe.streams);
 	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");

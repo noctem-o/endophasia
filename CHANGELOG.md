@@ -31,6 +31,11 @@
   - A native permission notice and the terminal no longer name Codex or Pi in an ACP session.
   - The terminal names the agent's permission mode and effort, and says when a refusal means the agent is signed out.
   - Model names with a context suffix, such as `claude-sonnet-4-6[1m]`, are accepted.
+  - **Allowing a native permission request now takes the line shown with it**, `ALLOW ONCE` and a single-use code (ACP and Codex).
+    A line typed for one request can no longer allow the next.
+  - A prompt to an ACP agent is recorded as sent, and then answered, refused (with the agent's JSON-RPC error code) or unknown,
+    never as accepted.
+  - Studio notices that a joined attachment closed, and clears its private text, while a recording is open.
 
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a

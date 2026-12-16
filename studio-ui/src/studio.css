@@ -4725,7 +4725,9 @@ body:has(.develop[data-atmosphere="storm"]) .topbar {
 	.develop[data-appearance="field"] .turn {
 		grid-template-columns: 6.5rem minmax(0, 1fr);
 	}
+	/* One column, as at every width: its role word is out of the flow, so a first column would hold the tool's own line. */
 	.develop[data-appearance="field"] .turn-tool {
+		grid-template-columns: minmax(0, 1fr);
 		padding-left: calc(6.5rem + 14px);
 	}
 }

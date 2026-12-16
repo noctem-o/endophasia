@@ -115,16 +115,17 @@ Open the private loopback address it prints, enter the pairing code from the ter
 
 ## Work with a live agent
 
-The live workbench attaches to [Pi](https://github.com/earendil-works/pi) (reference runtime) or **Codex** (local App Server), which you install and configure separately; Endophasia never installs, updates or patches either harness. It requires **Linux with `/proc` and a controlling terminal** — stdin and stderr must both be that terminal, and piped or redirected approval input is refused.
+The live workbench attaches to [Pi](https://github.com/earendil-works/pi) (reference runtime), **Codex** (local App Server) or an **ACP v1** agent such as Claude Code, which you install and configure separately; Endophasia never installs, updates or patches them. It requires **Linux with `/proc` and a controlling terminal** — stdin and stderr must both be that terminal, and piped or redirected approval input is refused.
 
 ```sh
 endo doctor
 cd /path/to/project
 endo develop                        # live Pi workbench (reference runtime)
-endo develop --harness codex        # live Codex workbench (Strict-only; alias: endo codex session --workbench)
+endo develop --harness codex        # live Codex workbench (alias: endo codex session --workbench)
+endo develop --harness acp --agent-command <agent> -- <agent-args>   # live ACP v1 workbench
 ```
 
-For Pi, `endo develop` is `endo harness attach --control --workbench` in one word, without `--prompt` (every prompt is requested from the page and authorised on the terminal). For Codex, `endo develop --harness codex` (or `endo codex session --workbench`) starts an isolated local Codex App Server (`CODEX_HOME` with inherited MCP servers disabled at startup) behind the same paired workbench surface. A session needs neither a registered project nor a task; when you want tasks, attempts and receipts beside the conversation, register once and name it:
+For Pi, `endo develop` is `endo harness attach --control --workbench` in one word, without `--prompt` (prompts come from the page). For Codex, `endo develop --harness codex` (or `endo codex session --workbench`) starts an isolated local Codex App Server (`CODEX_HOME` with inherited MCP servers disabled at startup) behind the same paired workbench surface. To attach Claude Code, follow [its guide](attach-claude-code.md). A session needs neither a registered project nor a task; when you want tasks, attempts and receipts beside the conversation, register once and name it:
 
 ```sh
 endo project add --name "My project" --path /path/to/project
@@ -134,14 +135,15 @@ endo develop --harness codex --project endo.project.<id> --model <model-id>
 
 | Harness | Modes | Live controls | Current boundaries |
 | :--- | :--- | :--- | :--- |
-| **Pi** (`endo develop`) | Requests **Everyday** (narrow attested sandbox only); otherwise **Strict** | `PROMPT`, `STEER`, `QUEUE`, `STOP`, prepared-attempt send (`attempt <id>`) | Terminal approval governs dispatch, not Pi's tools |
-| **Codex** (`endo develop --harness codex`) | **Strict-only** (no Everyday grants; `--mode everyday\|protected` refused) | `PROMPT`, targeted `turn/interrupt` (`STOP`), read-only pending native approval banner | Native Codex tool and file approvals are answered on the terminal: allowed once (the `ALLOW ONCE` line shown, with its single-use code), cancelled or declined; never session-wide; over-long or unsupported requests are declined, and any requested widening of scope or permissions is withheld; no `STEER`, `QUEUE` or prepared-attempt dispatch yet; legacy stores share a single-writer lock; E4 permits distinct concurrent attachment writers |
+| **Pi** (`endo develop`) | **Everyday** (default) or **Strict** | `PROMPT`, `STEER`, `QUEUE`, `STOP`, prepared-attempt send (`attempt <id>`) | Terminal approval governs dispatch, not Pi's tools |
+| **Codex** (`endo develop --harness codex`) | **Everyday** (default) or **Strict** | `PROMPT`, targeted `turn/interrupt` (`STOP`), read-only pending native approval banner | Native Codex tool and file approvals are answered on the terminal: allowed once (the `ALLOW ONCE` line shown, with its single-use code), cancelled or declined; never session-wide; over-long or unsupported requests are declined, and any requested widening of scope or permissions is withheld; no `STEER`, `QUEUE` or prepared-attempt dispatch yet; legacy stores share a single-writer lock; E4 permits distinct concurrent attachment writers |
+| **ACP v1** (`endo develop --harness acp`) | **Everyday** (default) or **Strict** | `PROMPT` while idle; cancel from the terminal; read-only pending permission banner | Native permissions are answered on the terminal, one at a time; no `STEER`, `QUEUE`, page Stop or prepared-attempt dispatch |
 
-**Modes** ([DEVELOP-UX-002](../research/develop-ux/DEVELOP-UX-002.md)). On Pi, `endo develop` *requests* **Everyday**: one terminal authorisation grants bounded page-driven prompts, steers, queues and stops in one workspace (the control grant defaults to 30 minutes and 200 sends) — *only* while Endophasia verifies an enforced sandboxed session. Today that attested configuration is narrow: stock Pi 1.5.2 with local `Ornith-1.5-9B-Q8_0` through the governed relay, no tools, ephemeral session, read-only workspace snapshot, no credentials and no unrestricted network. Its recording relay admits one model exchange of at most 128 completion tokens, and passing `--project` skips Everyday preparation entirely. Everywhere else — and always on Codex — the workbench runs in **Strict** (each request approved on the terminal) and states why. Use `--mode strict` to ask for Strict outright, `--mode protected` to refuse to start where protection cannot be enforced, or `--confirm short` to approve non-attempt Strict requests with a four-character code shown on the terminal.
+**Modes** ([Everyday-first authority](designs/develop-everyday-first-001.md)). `endo develop` starts in **Everyday** on every harness: typing the pairing code gives that page session authority, so the prompts and other controls it offers are sent without a terminal approval each time. It has no time or send limit unless you set one with `--authority-lifetime` or `--authority-max-sends`, and you can give it up from the page or revoke it on the terminal. `--mode strict` approves each request on the terminal instead; add `--confirm short` to approve non-attempt requests with a four-character code. Native tool approvals and prepared attempts always need their own answer on the terminal. `--protection none|workspace|restricted` is a separate choice about containment (default `none`), and `--mode protected` means Everyday with `restricted`, which refuses to start where that protection is not observed as enforced.
 
 1. Open the private loopback URL printed in the terminal (it lands directly on **Develop**) and pair it with the one-time code. Type `pair` in the terminal for a fresh code.
 2. Draft a **Prompt** when idle, or request **Steer** / **Queue** (Pi) or **Request stop** during an open run whenever the broker offers them.
-3. In Strict mode, approve on the controlling terminal (e.g. `APPROVE PROMPT <code>`). **The page can ask; only the terminal approves.** When Codex emits a native tool or file approval request, the page shows an unmistakable read-only pending banner while the controlling terminal handles it fail-closed.
+3. In Strict mode, approve on the controlling terminal (e.g. `APPROVE PROMPT <code>`). **The page can ask; only the terminal approves.** In either mode, when Codex or an ACP agent asks for native approval, the page shows an unmistakable read-only pending banner while the controlling terminal handles it fail-closed.
 4. On Pi, send a prepared attempt via `attempt <id>` on the terminal or from the **Task** view — its full brief is shown and requires its own `APPROVE ATTEMPT` phrase, at most once per attempt.
 5. Watch the conversation, folded model-provided reasoning (with explicit `Reasoning summary` vs raw-thinking provenance on Codex), **Course** gauges, live usage and Git worktree changes in **Conversation | Changes**. **Follow** starts on (bounded, paused when hidden, toggleable off), or click **Read session** for an explicit read. Stop with **Ctrl-C**.
 
@@ -153,11 +155,11 @@ Observe selection is read-only and does not retarget workbench control.
 Choose Pi's provider, model or binary with `--provider`, `--model` and `--pi`; choose Codex's model, reasoning effort, sandbox mode or binary with `--model`, `--effort`, `--sandbox` and `--executable`. Approved dispatches perform real agent work and may incur provider costs.
 
 > [!WARNING]
-> Terminal approval governs *dispatch*. It **does not sandbox the tools Pi or Codex runs** (Codex's own `--sandbox` flag
+> Terminal approval governs *dispatch*. It **does not sandbox the tools Pi, Codex or an ACP agent runs** (Codex's own `--sandbox` flag
 > is native to the Codex runtime, separate from Endophasia's dispatch gate). Likewise, `endo attempt check`
 > runs your command with your permissions, and a repository's test suite is that repository's code.
 
-Guides: [live workbench](develop-workbench.md) · [adapter contract](designs/develop-adapter-contract.md) · [Codex live](designs/develop-codex-live.md) · [Codex in Studio](designs/develop-codex-studio.md) · [projects and tasks](develop-tasks.md) · [sending an attempt](designs/develop-attempt-workbench.md) · [private activity](private-activity.md) · [process containment](live-process-containment.md).
+Guides: [live workbench](develop-workbench.md) · [adapter contract](designs/develop-adapter-contract.md) · [Codex live](designs/develop-codex-live.md) · [Codex in Studio](designs/develop-codex-studio.md) · [ACP v1 live](designs/develop-acp-live-001.md) · [Claude Code](attach-claude-code.md) · [projects and tasks](develop-tasks.md) · [sending an attempt](designs/develop-attempt-workbench.md) · [private activity](private-activity.md) · [process containment](live-process-containment.md).
 
 ## More ways in
 
@@ -183,10 +185,10 @@ endo studio ./recordings
 ```sh
 endo codex check ./recordings --cwd /path/to/project              # offline App Server protocol check; zero model turns
 endo codex session ./recordings --cwd /path/to/project --model <id> --effort low
-endo codex session ./recordings --cwd /path/to/project --workbench # same Strict-only browser workbench as endo develop --harness codex
+endo codex session ./recordings --cwd /path/to/project --workbench # same browser workbench as endo develop --harness codex
 ```
 
-Spawns a local Codex App Server in an isolated conservative `CODEX_HOME` (inherited MCP servers disabled before startup, preserving read-only local auth). Every prompt, targeted `turn/interrupt` and native Codex approval request is confirmed on the controlling terminal; the terminal can allow a supported native request once, unsupported requests are declined, and any requested widening of scope is withheld. See [Codex live integration](designs/develop-codex-live.md) and [Codex in Studio](designs/develop-codex-studio.md).
+Spawns a local Codex App Server in an isolated conservative `CODEX_HOME` (inherited MCP servers disabled before startup, preserving read-only local auth). Without `--workbench` the session is Strict: every prompt, targeted `turn/interrupt` and native Codex approval request is confirmed on the controlling terminal; the terminal can allow a supported native request once, unsupported requests are declined, and any requested widening of scope is withheld. See [Codex live integration](designs/develop-codex-live.md) and [Codex in Studio](designs/develop-codex-studio.md).
 
 </details>
 

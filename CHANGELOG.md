@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Documentation
+- **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and
+  [docs/quickstart.md](docs/quickstart.md) now cover `main` through `2712826c17`: Claude Code over ACP, session information and opt-in
+  Coordinator live observation. The quickstart no longer says that Codex is Strict-only. The
+  [Claude Code guide](docs/attach-claude-code.md) recommends API billing for now and says why. All README Studio images are
+  re-rendered, with a new one of an ACP agent waiting for permission, and the README shows the CI status of `main`.
 - **README, status and visual refresh (December 2026).** Reconciled [README.md](README.md), [docs/status.md](docs/status.md) and
   [docs/images/README.md](docs/images/README.md) with `main` through `3e91cfceb2` (Everyday-first default authority across Pi, Codex
   and ACP v1; Studio supervisory rail, review surface and targeted Stop; joined multi-attachment Studio `--join`; and ACP v1 live
@@ -33,6 +38,8 @@
   - In a Codex terminal session, what was half typed for a request that ended no longer stays on the next line.
   - Model names with `[`, `]`, `@` or `+`, such as `claude-sonnet-4-6[1m]`, are shown in Studio's attachment list and can join it.
   - Studio no longer keeps the session or thread ID, usage and plan of an attachment that closed.
+- **Tool rows in Field use the whole reading column on very wide screens.** Above 2200 px their text was squeezed into a narrow
+  column and wrapped every word or two.
 - **DEVELOP-CLAUDE-001R: what an ACP agent reports is shown as it is** ([report](docs/designs/develop-claude-001r.md),
   [attach Claude Code](docs/attach-claude-code.md)). Found by attaching the installed Claude Code and running it live.
   - A native permission request the agent has withdrawn can no longer be allowed at the terminal.

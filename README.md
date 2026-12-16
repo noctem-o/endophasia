@@ -15,7 +15,9 @@
 
 <p align="center">
   <a href="#what-works-today"><img src="https://img.shields.io/badge/status-experimental-637d69?style=flat-square" alt="Status: experimental"></a>
+  <a href="https://github.com/noctem-o/endophasia/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/noctem-o/endophasia/ci.yml?branch=main&amp;label=ci&amp;style=flat-square" alt="CI status of the main branch"></a>
   <a href="#develop"><img src="https://img.shields.io/badge/live%20harnesses-Pi%20%C2%B7%20Codex%20%C2%B7%20ACP%20v1-536c85?style=flat-square" alt="Live harnesses: Pi, Codex and ACP v1"></a>
+  <a href="docs/attach-claude-code.md"><img src="https://img.shields.io/badge/ACP%20agents%20tested-Claude%20Code%20%C2%B7%20Antigravity-7a6a86?style=flat-square" alt="ACP agents tested live: Claude Code and Antigravity"></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/node-%E2%89%A522.19-4c5966?style=flat-square" alt="Node 22.19 or later"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-94765e?style=flat-square" alt="License: Apache 2.0"></a>
 </p>
@@ -167,6 +169,9 @@ read one ledger of what holds at `HEAD`.
 <a href="docs/images/develop-multi-attachment-review-field-tempest-2560.png"><img src="docs/images/develop-multi-attachment-review-field-tempest-2560.png" width="100%" alt="Joined Studio in Field with Tempest. The rail shows Reading pi.default while controls act on codex.default. The open review surface shows a held Pi prompt with Release disabled and a read-only native Codex command-execution approval with no decision buttons."></a>
 <p><sub><strong>Supervisory review and separate read and control targets</strong> (Field appearance, Tempest atmosphere with synthetic joined Pi + Codex). While reading <code>pi.default</code> and controlling <code>codex.default</code>, the review surface shows the held Pi prompt beside a native Codex approval that can only be decided in the terminal.</sub></p>
 
+<a href="docs/images/develop-acp-permission-field-tempest-2560.png"><img src="docs/images/develop-acp-permission-field-tempest-2560.png" width="100%" alt="Joined Studio in Field with Tempest, attached to a scripted ACP agent. The review surface shows a request to run npm test -- retry with the note resolve in attached terminal and no decision buttons. Below it are two short turns with tool rows, a reported plan and reasoning summaries, and a card reading Sent to the agent, not yet answered."></a>
+<p><sub><strong>An ACP agent waiting for permission</strong> (Field appearance, Tempest atmosphere with a scripted agent that calls no model). The agent wants to run a command. Studio shows the request, and only the attached terminal can answer it. The prompt is marked as sent, because ACP has no reply that accepts one.</sub></p>
+
 <a id="coordinator"></a>
 ### Coordinate
 
@@ -239,7 +244,7 @@ global verification.
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Pi** | Yes (`develop`) | Everyday (default) & Strict | Prompt, Steer, Queue, Exact Stop (Pi 1.7.0 run guard), prepared attempts | Yes (`--join`) | Recorded sessions, trajectory diff, replay | Synthetic + installed Pi 1.0–1.7 studies & CI acceptance |
 | **Codex** | Yes (`--harness codex`) | Everyday (default) & Strict; native approvals one-time on terminal only | Prompt, Exact Stop (`turn/interrupt`); no Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + Codex CLI trials; concurrent installed acceptance pending |
-| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged smoke; partial real installed-agent acceptance on Antigravity `agy 1.5.26` (`permissions`/`plan` unverified); Claude Code 2.1.347 live |
+| **ACP v1** | Yes (`--harness acp`) | Everyday (default) & Strict; native `request_permission` one-time on terminal only | Idle-only Prompt, terminal-only Cancel; no Steer / Queue / attempts | Yes (`--join`) | Recorded sessions | Synthetic + Chromium + packaged smoke; partial real installed-agent acceptance on Antigravity `agy 1.5.26` (`permissions`/`plan` unverified); Claude Code 2.1.347 and 2.1.348 live, native permissions included |
 | **DeepSeek Harness** | No | — | — | No | Cold import with explicit loss accounting | Pinned `dsh-v0.2.1-rc.2` captures |
 | **Oh My Pi** | No | — | — | No | Saved-session metadata, read in place | Local OMP 18.x format-3 verification |
 
@@ -312,6 +317,23 @@ endo develop --harness codex                                       # Codex App S
 endo develop --harness acp --agent-command <agent> -- <agent-args> # ACP v1 workbench (Everyday default)
 ```
 
+<a id="claude-code"></a>
+**Attach Claude Code.** It joins as an ACP agent through the
+[`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) bridge, which runs your own installed Claude Code:
+
+```sh
+CLAUDE_CODE_EXECUTABLE="$(command -v claude)" CLAUDE_AGENT_ACP_PROTOCOL=v1 \
+  endo develop --harness acp --agent-command /path/to/claude-agent-acp \
+  --env-pass CLAUDE_CODE_EXECUTABLE --env-pass CLAUDE_AGENT_ACP_PROTOCOL
+```
+
+> [!NOTE]
+> **Using Claude Code?** We recommend API billing for now: sign in with `claude auth login --console`. Anthropic's public
+> guidance prefers API keys for third-party tools, and doesn't clearly say how personal subscriptions apply to local tools
+> like this one. We've asked for clarification. Our own live tests used the maintainer's subscription; API billing hasn't been
+> tested here yet. Either way, Claude Code handles the sign-in, and Endophasia never sees your credentials.
+> The [Claude Code guide](docs/attach-claude-code.md) has the details.
+
 **Supervise multiple live agents in one Studio window (Linux).** Start one joined Studio listener over a shared concurrent
 store, then join independent terminal sessions into it. Each terminal keeps its own pairing code, authority and native
 approvals:
@@ -339,7 +361,7 @@ multi-agent store in a temporary directory, serves the paired workspace and prin
 endpoint stands in for a model, and the script exits non-zero if anything contacts it.
 
 > [!NOTE]
-> **npm lags far behind.** As checked on 8 December 2026, npm's `latest` tag is the CLI-only `0.1.0-alpha.1` and `alpha` is
+> **npm lags far behind.** As checked on 16 December 2026, npm's `latest` tag is the CLI-only `0.1.0-alpha.1` and `alpha` is
 > `0.1.0-alpha.2` (22 October 2026), with an early read-only browser page. Everyday-first authority, Codex, ACP v1, joined
 > multi-attachment Studio, the Coordinator and the newer Studio workspaces all need a source build. The source manifest still
 > reads `0.1.0-alpha.2`, so the version string does not distinguish a source build. See [docs/install.md](docs/install.md).
@@ -391,7 +413,7 @@ Design records: [work attempts](docs/designs/develop-work-attempts.md) · [recei
 <a id="current-state"></a>
 ## What works today
 
-Baseline: `main` at `3e91cfceb2` (8 December 2026). Maturity labels are not interchangeable: **Implemented** (on `main` with
+Baseline: `main` at `2712826c17` (16 December 2026). Maturity labels are not interchangeable: **Implemented** (on `main` with
 operator surface and deterministic tests), **Library** (implemented and tested, no CLI/Studio command yet), **Experimental**
 (works, explicitly non-authoritative or opt-in), **Design only** (specification without implementation). Row-by-row evidence
 and limits live in [docs/status.md](docs/status.md).
@@ -403,11 +425,13 @@ and limits live in [docs/status.md](docs/status.md).
 | | Everyday-first standing session authority, Strict mode & independent `--protection` profile | Implemented | `develop [--mode everyday\|strict\|protected] [--protection …]` |
 | | Live Pi workbench (prompt, steer, queue, Pi 1.7.0 exact Stop guard, prepared-attempt dispatch) | Implemented | `develop` |
 | | Live Codex App Server (offline check, terminal session, Everyday/Strict workbench, exact `turn/interrupt`, terminal-only native approvals) | Implemented | `codex check\|session`, `develop --harness codex` |
-| | Live ACP v1 operational adapter & workbench (idle-only prompt, terminal-only native permissions, bounded tool/message lifecycles) | Implemented (synthetic/Chromium/packaged verified; partial real installed acceptance on `agy 1.5.26`) | `acp session`, `develop --harness acp` |
+| | Live ACP v1 operational adapter & workbench (idle-only prompt, terminal-only native permissions, bounded tool/message lifecycles) | Implemented (synthetic/Chromium/packaged verified; live with Claude Code 2.1.347–2.1.348, native permissions included; partial on Antigravity `agy 1.5.26`) | `acp session`, `develop --harness acp` |
 | | Joined multi-attachment Studio & supervisory rail / review surface (Pi, Codex, ACP v1) | Implemented (Linux; installed-provider acceptance pending) | `studio --join`, `develop --join` |
+| | Session information: a live attachment's configuration, resources and authority, each labelled by source | Implemented ([record](docs/designs/develop-session-observation-001.md)) | Context panel in `develop` |
 | | Concurrent attachments in one E4 `per-attachment-v1` store | Implemented (installed-provider acceptance pending) | `store init\|migrate\|status` |
 | | Governed protected execution of a prepared attempt | Implemented (offline v2 template) | `attempt protected-run` |
 | **Coordinate** | Status projection, Mission Board, OpenClaw status plugin, Studio F1 deterministic views | Implemented (read-only; zero model calls) | `coordinator status`, `workspace open` |
+| | Live observation of joined workbenches, granted at both terminals and expiring | Experimental (Linux, opt-in, shows active, idle or unknown only; independent acceptance open) | `studio --join <dir> --project <id>` ([record](docs/designs/coordinator-live-observation-001c.md)) |
 | | Coordination intent: assignments, dependencies, candidates, worktrees, advisory reviews | Implemented (records only) | `assign`, `dep`, `candidate`, `worktree`, `review` |
 | | Governed dispatch of assignment-linked attempts (E2) | Library | None yet |
 | | S1 schedule ledger, zero-token health observations & M1 local model pool | Implemented (no timer installed; local endpoints only) | `schedule`, `scheduler tick`, `resource`, `coordinator pool` |
@@ -420,7 +444,7 @@ and limits live in [docs/status.md](docs/status.md).
 | | Bubblewrap protected experiments (`v0`–`v3`) and read-only Protected Experiment Inspector | Implemented (Linux); evaluation experimental | `experiment protected-run\|protected-report`, `studio --protected-runs` |
 | | Scratch copies, governed continuation, A/A workflow | Library and research scripts | Source-tree APIs |
 
-**Not shipped:** full real installed-agent ACP acceptance (remaining `agy` native permission/plan probes), Studio F2 operator actions,
+**Not shipped:** full real installed-agent ACP acceptance (Antigravity native permission and plan probes; several real agents side by side), Studio F2 operator actions,
 operator-facing assignment-linked dispatch, autonomous agent collaboration, ordinary serving-time activation capture, governed
 experiment execution from Evolve, an `endo web` command and a native desktop app. Push event delivery remains deferred.
 Studio's **Research** and **Hardware** tabs are explicit placeholders.
@@ -548,7 +572,7 @@ product track does not wait on neural cognition research succeeding.
 | **F2** guided operator actions (*next product milestone*) | Candidate model and cognition-contract evaluation (*under research*) | **G1/G2** execution governance and workspace lifecycle safety (*planned*) |
 | | Showing advisory value beyond deterministic rules (*unproven*) | Continued trust-boundary hardening (*ongoing*) |
 
-**Next execution gates:** the remaining installed-agent acceptance for ACP v1 (`agy acp` permissions and plans) and installed-provider
+**Next execution gates:** the remaining installed-agent acceptance for ACP v1 (Antigravity permissions and plans) and installed-provider
 multi-attachment acceptance, followed by operator-mediated heterogeneous collaboration with exact-candidate handoffs and
 independent host verification. An operator-facing E2 dispatch command remains planned.
 

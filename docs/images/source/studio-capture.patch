@@ -1,36 +1,164 @@
 diff --git a/tests/coordinator-studio-f1-browser.test.ts b/tests/coordinator-studio-f1-browser.test.ts
-index 6335d80548..6fdce9e4f0 100644
+index 6335d80548..8fccc54739 100644
 --- a/tests/coordinator-studio-f1-browser.test.ts
 +++ b/tests/coordinator-studio-f1-browser.test.ts
-@@ -25,0 +26 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+@@ -24,6 +24,7 @@ import { DevelopCoordinationGitV0 } from "../adapters/develop/coordination.ts";
+ import { endoStartOnDevelopV0 } from "../cockpit-http/host.ts";
+ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+ import { EndoWorkspaceHostV0 } from "../cockpit-http/workspace-host.ts";
 +import { captureStudio, HEIGHT, WIDTH } from "../docs/images/source/studio-capture.ts";
-@@ -458,0 +460,6 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
+ import { parseEndoCoordinatorModelPoolV0 } from "../protocol/coordinator-model-pool.ts";
+ import {
+ 	ENDO_DEVELOP_AUTOMATION_LEASE_SCHEMA_V0,
+@@ -456,15 +457,22 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
+ 					if (!shotDir) return;
+ 					await page.eval("document.fonts.ready.then(() => true)");
+ 					await page.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
 +					if (/^0[2-5]-desktop-/.test(name)) {
 +						await page.resize(WIDTH, HEIGHT);
 +						writeFileSync(join(shotDir, `${name}-2560.png`), await captureStudio(page, [pairingCode]));
 +						await page.resize(1440, 900);
 +						return;
 +					}
-@@ -464,0 +472 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
+ 					writeFileSync(join(shotDir, `${name}.png`), await page.screenshot());
+ 				};
+ 
+ 				const page = await browser!.open(1440, 900);
+ 				await page.goto(`${server.baseUrl}/`);
+ 				await page.waitFor("document.querySelector('[data-testid=pair-code]')");
 +				const pairingCode = host.issuePairingCode().code;
-@@ -467 +475 @@ describe.skipIf(!haveGit || (executable === null && !requireBrowser))(
+ 				await page.eval(`(() => {
+ 					const el = document.querySelector('[data-testid=pair-code]');
 -					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(host.issuePairingCode().code)});
 +					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(pairingCode)});
+ 					el.dispatchEvent(new Event('input', { bubbles: true }));
+ 				})()`);
+ 				await page.click("[data-testid=pair-submit]");
+diff --git a/tests/develop-acp-studio-browser.test.ts b/tests/develop-acp-studio-browser.test.ts
+index 39e23c6937..612e1b81af 100644
+--- a/tests/develop-acp-studio-browser.test.ts
++++ b/tests/develop-acp-studio-browser.test.ts
+@@ -23,6 +23,7 @@ import { buildAcpNativePermissionDecisionV0 } from "../adapters/acp/native-permi
+ import { AcpWorkbenchBrokerV0 } from "../adapters/acp/workbench.ts";
+ import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
+ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
++import { captureStudio, HEIGHT, selectTempest, WIDTH } from "../docs/images/source/studio-capture.ts";
+ import { ENDO_WORKBENCH_SESSION_INFORMATION_QUERY_V0 } from "../protocol/workbench-http.ts";
+ import { initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+ import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
+@@ -113,13 +114,14 @@ async function openAcpFixture(
+ 	mode: string,
+ 	onNativePermissionRequest?: AcpNativePermissionHandlerV0,
+ 	extraEnv: Record<string, string> = {},
++	agent = FAKE_ACP,
+ ) {
+ 	const adapter = new AcpDevelopAdapterV0({
+ 		root,
+ 		attachmentId: "acp.default",
+ 		projectScope: realpathSync(cwd),
+ 		command: process.execPath,
+-		args: [FAKE_ACP],
++		args: [agent],
+ 		env: {
+ 			PATH: process.env.PATH ?? "",
+ 			HOME: process.env.HOME ?? "",
+@@ -404,6 +406,60 @@ suite("ACP-L13 — Real-browser Studio multi-attachment ACP integration", () =>
+ 		expect(page.seen.problems).toEqual([]);
+ 	}, 60_000);
+ 
++	it.runIf(process.env.ENDO_SHOTS_DIR !== undefined)(
++		"README ACP scene: a permission waits for the terminal",
++		async () => {
++			const root = tempRoot("endo-acp-scene-store-");
++			initEndoEventStoreV0(root);
++			const cwd = tempRoot("endo-acp-scene-ws-");
++			const scene = fileURLToPath(new URL("../docs/images/source/acp-scene-agent.mjs", import.meta.url));
++			const acp = await openAcpFixture(root, cwd, "scene", () => new Promise(() => {}), {}, scene);
++			owned.push(acp.close);
++			const registry = new EndoLiveAttachmentRegistryV0();
++			const reg = registry.register({
++				attachmentId: "acp.default",
++				launchId: acp.broker.launchId,
++				harness: "acp",
++				broker: acp.broker,
++			});
++			if (!reg.ok) throw new Error("failed to register the scene's attachment");
++			const { baseUrl } = await serve(root, { ui, digestKey: LIVE_FIXTURE_KEY, liveAttachments: registry });
++			const page = await browser.open();
++			tabs.push(page);
++			await page.resize(WIDTH, HEIGHT);
++			await page.goto(`${baseUrl}/`);
++			await page.settled();
++			if (!(await page.eval<boolean>(`Boolean(${exists("[data-testid=develop]")})`)))
++				await page.click("button[data-workspace=develop]");
++			const row = `[data-testid=rail-item][data-attachment-id="${reg.selector}"]`;
++			await page.waitFor(exists(row));
++			await page.click(row);
++			await selectControlTarget(page, reg.selector);
++			const code = acp.broker.issuePairingCode({ control: true }).code;
++			await pairPage(page, code);
++			const send = async (text: string) => {
++				await fill(page, composer, text);
++				await page.waitFor(exists("[data-testid=send]:enabled"));
++				await page.click("[data-testid=send]");
++			};
++			await send("Retries can wait for hours after an outage. Find out why.");
++			await page.waitFor("document.body.innerText.includes('never capped')");
++			await page.waitFor(`${exists("[data-testid=command-card]")}?.dataset.state === "answered"`);
++			await send("Yes, cap it at 30 seconds and keep the jitter.");
++			await page.waitFor(exists("[data-testid=review-item][data-kind=native]"), 15_000);
++			await page.waitFor("document.body.innerText.includes('The cap is in place')", 15_000);
++			await page.click("[data-testid=appearance-field]");
++			await selectTempest(page);
++			await page.eval("window.scrollTo({ top: 0, behavior: 'instant' })");
++			writeFileSync(
++				join(process.env.ENDO_SHOTS_DIR!, "readme-acp-permission-field-tempest-2560.png"),
++				await captureStudio(page, [code]),
++			);
++			expect(page.seen.problems).toEqual([]);
++		},
++		60_000,
++	);
++
+ 	it("says that the agent refused a prompt, with its error code and none of its words, until a turn that ends well", async () => {
+ 		const root = tempRoot("endo-acp-browser-refused-store-");
+ 		initEndoEventStoreV0(root);
 diff --git a/tests/develop-multi-attachment-studio-browser.test.ts b/tests/develop-multi-attachment-studio-browser.test.ts
-index 1dfe7047df..63b49da196 100644
+index 3f5f4f2ac7..c3f02df20a 100644
 --- a/tests/develop-multi-attachment-studio-browser.test.ts
 +++ b/tests/develop-multi-attachment-studio-browser.test.ts
-@@ -8,0 +9 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+ import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+ import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
+ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 +import { captureStudio, HEIGHT, selectTempest, WIDTH } from "../docs/images/source/studio-capture.ts";
-@@ -97 +98 @@ async function openDevelop(base: string, page?: Page) {
+ import type { EndoLiveAttachmentsV0 } from "../protocol/live-attachments.ts";
+ import { type EndoWorkbenchRunTargetV0, endoWorkbenchRunPinV0 } from "../protocol/workbench-http.ts";
+ import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
+@@ -94,7 +95,7 @@ async function openDevelop(base: string, page?: Page) {
+ 	if (page === undefined) {
+ 		page = await browser.open();
+ 		tabs.push(page);
 -		if (process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM !== "1") await page.reducedMotion();
 +		if (output === undefined && process.env.ENDO_MULTI_ATTACHMENT_FIELD_STORM !== "1") await page.reducedMotion();
-@@ -1013,0 +1015 @@ suite("Studio over independently joined CLI processes", () => {
-+			const pairingCodes = [pCode[1]!, unused[1]!, cCode[1]!];
-@@ -1019 +1021 @@ suite("Studio over independently joined CLI processes", () => {
+ 	}
+ 	await page.goto(`${base}/`);
+ 	await page.settled();
+@@ -1070,15 +1071,25 @@ suite("Studio over independently joined CLI processes", () => {
+ 		expect(await page.text("[data-testid=authority-mode]")).toContain("Strict");
+ 
+ 		const rows: CaptureRow[] = [];
++		const pairingCodes = [pCode[1]!, unused[1]!, cCode[1]!];
+ 		const capture = async (scene: string, screenshotAt: number, expandedReview = false) => {
+ 			rows.push(
+ 				...(await captureMatrix(page, scene, {
+ 					conversation: true,
+ 					screenshotAt,
+ 					expandedReview,
 -					pairingCodes: [pCode[1]!, unused[1]!, cCode[1]!],
 +					pairingCodes,
-@@ -1021,0 +1024,9 @@ suite("Studio over independently joined CLI processes", () => {
+ 				})),
+ 			);
 +			if (output && (scene === "03-held-pi-native-codex" || scene === "05-exact-stop-sibling-progress")) {
 +				await page.resize(WIDTH, HEIGHT);
 +				await page.click("[data-testid=appearance-field]");
@@ -40,28 +168,61 @@ index 1dfe7047df..63b49da196 100644
 +				await page.click("[data-testid=appearance-instrument]");
 +				await page.waitFor("document.querySelector('#develop-workspace')?.dataset.appearance === 'instrument'");
 +			}
+ 		};
+ 		const showReview = async (open: boolean) => {
+ 			const head = "[data-testid=review-dock-head]";
 diff --git a/tests/endo-studio-density-shots.test.ts b/tests/endo-studio-density-shots.test.ts
 index 3d19ab30a2..3df88633a0 100644
 --- a/tests/endo-studio-density-shots.test.ts
 +++ b/tests/endo-studio-density-shots.test.ts
-@@ -14,0 +15 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+@@ -12,11 +12,12 @@ import { GitProjectInspectorV0 } from "../adapters/git/project-inspector.ts";
+ import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+ import type { RpcEventV0 } from "../adapters/rpc-jsonl/rpc-connection.ts";
+ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 +import { captureStudio, HEIGHT, selectTempest, WIDTH } from "../docs/images/source/studio-capture.ts";
-@@ -19 +20 @@ import { OTHER_KEY } from "./cockpit-keyed.ts";
+ import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
+ import { removeTempRoots } from "./cockpit-fixtures.ts";
+ import { serve, stopServers } from "./cockpit-http-fixtures.ts";
+ import { OTHER_KEY } from "./cockpit-keyed.ts";
 -import { SYNTHETIC_CONVERSATION } from "./develop-reasoning-fixtures.ts";
 +import { assistant, SYNTHETIC_CONVERSATION } from "./develop-reasoning-fixtures.ts";
-@@ -135 +136,2 @@ async function open(
+ import { cleanGitFixtures, commitedRepo, demoRepo, haveGit } from "./git-fixtures.ts";
+ import { developStore } from "./studio-develop-fixtures.ts";
+ import { Approval, FakeDesk, FakeSession } from "./workbench-fixtures.ts";
+@@ -132,7 +133,8 @@ async function open(
+ 			"document.querySelector('.field-canvas') && document.querySelector('.field-canvas').dataset.state !== 'loading'",
+ 		);
+ 	}
 -	await fill(page, "[data-testid=pair-code]", broker.issuePairingCode().code);
 +	const pairingCode = broker.issuePairingCode().code;
 +	await fill(page, "[data-testid=pair-code]", pairingCode);
-@@ -144 +146 @@ async function open(
+ 	await page.click("[data-testid=pair-submit]");
+ 	await page.waitFor("document.querySelector('[data-testid=composer]')");
+ 	await page.waitFor("document.querySelectorAll('[data-testid=reasoning]').length >= 5");
+@@ -141,7 +143,7 @@ async function open(
+ 		await page.waitFor("document.querySelector('[data-testid=project-header]')?.dataset.state === 'ready'");
+ 	}
+ 	await toBottom(page);
 -	return { session, broker, server, page, approval };
 +	return { session, broker, server, page, approval, pairingCode };
-@@ -165,0 +168,4 @@ const HERO_CONVERSATION: RpcEventV0[] = [
+ }
+ 
+ /** The README hero's conversation: the synthetic one, its last turn's tool calls carrying the arguments and outputs Pi reports. */
+@@ -163,6 +165,10 @@ const HERO_CONVERSATION: RpcEventV0[] = [
+ 	...call("h2", "edit", { path: "src/parser/lexer.ts" }, "Edited src/parser/lexer.ts"),
+ 	...call("h3", "bash", { command: "npm test -- tests/parser.test.ts" }, "15 passed"),
+ 	...call("h4", "bash", { command: "git status --short" }, " M src/parser/lexer.ts"),
 +	assistant([
 +		{ type: "thinking", thinking: "Remember the line when a string opens so the error points to its first line." },
 +		{ type: "text", text: "The error now names the line where the string opens. All 15 parser tests pass." },
 +	]),
-@@ -224,7 +230,5 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+ ];
+ 
+ const LONG_DRAFT = Array.from(
+@@ -221,24 +227,16 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+ 			await shot(page, `${a}-unreachable-1440`);
+ 		}, 120_000);
+ 	}
 -	// The README hero (docs/images/readme-hero-field-storm-1440.png): Field at 1440x900 with Storm chosen, a run open, the Course
 -	// gauges, folded reasoning, the last turn's tool calls unfolded with the first one opened, and the worktree's changes in Context.
 -	it("field: README hero, Storm, a run open, a tool call opened", async () => {
@@ -74,28 +235,39 @@ index 3d19ab30a2..3df88633a0 100644
 +	it("field: README hero, Tempest, a run open", async () => {
 +		const { page, pairingCode } = await open("field", WIDTH, HEIGHT, { conversation: HERO_CONVERSATION });
 +		await selectTempest(page);
-@@ -232,4 +236 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+ 		await page.waitFor(
 -			"document.querySelector('#develop-workspace').dataset.atmosphere === 'storm' && document.querySelector('.weather-rain') !== null && document.querySelector('.weather-rain').dataset.state !== 'loading'",
 -		);
 -		await page.eval(
 -			"(() => { const group = [...document.querySelectorAll('details.turn-body')].findLast((d) => /tool calls/.test(d.querySelector('summary')?.textContent ?? '')); group.querySelector('summary').click(); group.dataset.hero = 'tools'; })()",
 +			"[...document.querySelectorAll('details.turn-body:not([open]) > summary')].some(e => e.textContent.includes('4 tool calls'))",
-@@ -237,3 +238 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+ 		);
 -		await page.waitFor("document.querySelector('[data-hero=tools] .tool-disclosure')");
 -		await page.eval("document.querySelector('[data-hero=tools] .tool-disclosure summary').click()");
 -		await page.waitFor("document.querySelector('[data-hero=tools] .tool-disclosure[open] dl')");
 +		await page.waitFor("document.querySelector('.live-scroll').textContent.includes('All 15 parser tests pass.')");
-@@ -241,2 +240 @@ describe.runIf(out !== "" && executable !== null && haveGit)("DEVELOP density (s
+ 		await toBottom(page);
 -		await new Promise((r) => setTimeout(r, 2500));
 -		await shot(page, "readme-hero-field-storm-1440");
 +		writeFileSync(join(out, "readme-hero-field-tempest-2560.png"), await captureStudio(page, [pairingCode]));
+ 	}, 120_000);
+ });
 diff --git a/tests/endo-studio-tasks-browser.test.ts b/tests/endo-studio-tasks-browser.test.ts
 index c4af901b38..1bfa4d9fa3 100644
 --- a/tests/endo-studio-tasks-browser.test.ts
 +++ b/tests/endo-studio-tasks-browser.test.ts
-@@ -15,0 +16 @@ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
+@@ -13,6 +13,7 @@ import { GitRevisionObserverV0 } from "../adapters/git/revision-observer.ts";
+ import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
+ import { endoDevelopObservationsV0 } from "../cli/develop-service.ts";
+ import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 +import { captureStudio, HEIGHT, WIDTH } from "../docs/images/source/studio-capture.ts";
-@@ -978,0 +980,10 @@ suite("an attempt with a verification plan: the acceptance ledger in the Task vi
+ import {
+ 	type EndoDevelopReceiptV0,
+ 	type EndoReceiptCurrentV0,
+@@ -976,6 +977,16 @@ suite("an attempt with a verification plan: the acceptance ledger in the Task vi
+ 				"document.querySelector('[data-testid=attempt-acceptance]').scrollIntoView({ block: 'center' })",
+ 			);
+ 			await shot(page, `plan-${appearance}-ledger-${width}`);
 +			const out = process.env.ENDO_SHOTS_DIR;
 +			if (out && appearance === "instrument" && width === 1440) {
 +				await page.resize(WIDTH, HEIGHT);
@@ -106,3 +278,6 @@ index c4af901b38..1bfa4d9fa3 100644
 +				writeFileSync(join(out, "readme-instrument-ledger-2560.png"), await captureStudio(page));
 +				await page.resize(width, height);
 +			}
+ 			await page.eval("document.querySelector('[data-testid=planned-checks]').scrollIntoView({ block: 'center' })");
+ 			await shot(page, `plan-${appearance}-checks-${width}`);
+ 			await page.eval("document.querySelector('[data-testid=attempt]').scrollIntoView({ block: 'center' })");

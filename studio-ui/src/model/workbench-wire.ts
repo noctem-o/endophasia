@@ -11,7 +11,15 @@ import { type Check, count, eitherNull, list, obj, one, shape } from "./compare-
 
 import { isPrivateActivity, validActivityDescriptor } from "./private-activity-wire.ts";
 
-export type WorkbenchCommandState = "awaiting-approval" | "dispatching" | "accepted" | "refused" | "unknown";
+/** `accepted` is a runtime's reply to the request (Pi, Codex). ACP has none: there a prompt is `sent`, and `answered` when its turn ends. */
+export type WorkbenchCommandState =
+	| "awaiting-approval"
+	| "dispatching"
+	| "sent"
+	| "accepted"
+	| "answered"
+	| "refused"
+	| "unknown";
 export interface WorkbenchCommand {
 	proposalId: string;
 	state: WorkbenchCommandState;
@@ -29,6 +37,8 @@ export interface WorkbenchCommand {
 	 * on it is never sent again), and why it could not be, when it could not. Null for a typed prompt.
 	 */
 	attempt: CommandAttempt | null;
+	/** ACP only: the JSON-RPC error code of an agent that refused the prompt. Its message is never relayed. */
+	errorCode?: number | null;
 }
 export interface CommandAttempt {
 	attemptId: string;
@@ -226,6 +236,8 @@ export interface AcpStatusInfo {
 		| "transport-lost"
 		| "process-ended";
 	lastStopReason: string | null;
+	/** Why the last turn ended without a stop reason. Absent from an attachment older than it. */
+	lastTurnFailure?: { kind: "agent-refused" | "process-ended" | "no-valid-answer"; errorCode: number | null } | null;
 	contextUsage: {
 		used: number;
 		size: number;
@@ -352,27 +364,38 @@ const REASONS = [
 	"attempt-changed",
 	"attempt-not-recorded",
 ];
+const errorCode: Check = eitherNull((n) => Number.isSafeInteger(n));
+
+const commandShape = (
+	scoped: boolean,
+	states: readonly string[],
+	reasons: readonly string[],
+): Record<string, Check> => ({
+	proposalId: (x) => typeof x === "string" && /^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(x),
+	state: one("awaiting-approval", "dispatching", ...states, "refused", "unknown"),
+	approved: bool,
+	authorizedBy: eitherNull(one("terminal", "session-grant")),
+	reason: eitherNull(one(...REASONS, ...reasons, ...(scoped ? ["stale-prompt-target"] : []))),
+	disposition: eitherNull(one("started", "queued", "handled")),
+	bytes: (n) => count(n) && n <= 16384,
+	digestPrefix: (x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
+	expiresAtMs: count,
+	attempt: eitherNull((x) =>
+		shape(x, {
+			attemptId: (y) => typeof y === "string" && /^endo\.attempt\.[0-9a-f]{32}$/.test(y),
+			taskId: (y) => typeof y === "string" && y.length <= 128,
+			bound: bool,
+			refusal: eitherNull(one(...ATTEMPT_REFUSALS)),
+		}),
+	),
+});
 
 const readCommandShape = (v: unknown, scoped: boolean) =>
-	shape(v, {
-		proposalId: (x) => typeof x === "string" && /^endo\.evidence\.workbench-prompt-[0-9a-f]{32}$/.test(x),
-		state: one("awaiting-approval", "dispatching", "accepted", "refused", "unknown"),
-		approved: bool,
-		authorizedBy: eitherNull(one("terminal", "session-grant")),
-		reason: eitherNull(scoped ? one(...REASONS, "stale-prompt-target") : one(...REASONS)),
-		disposition: eitherNull(one("started", "queued", "handled")),
-		bytes: (n) => count(n) && n <= 16384,
-		digestPrefix: (x) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x),
-		expiresAtMs: count,
-		attempt: eitherNull((x) =>
-			shape(x, {
-				attemptId: (y) => typeof y === "string" && /^endo\.attempt\.[0-9a-f]{32}$/.test(y),
-				taskId: (y) => typeof y === "string" && y.length <= 128,
-				bound: bool,
-				refusal: eitherNull(one(...ATTEMPT_REFUSALS)),
-			}),
-		),
-	});
+	shape(v, commandShape(scoped, ["accepted"], [])) ||
+	(shape(v, { ...commandShape(scoped, ["sent", "answered"], ["agent-refused"]), errorCode }) &&
+		// ACP carries no attempt. An agent's refusal names its code, and nothing else carries one.
+		v.attempt === null &&
+		(v.reason === "agent-refused") === (v.errorCode !== null));
 
 const INTERVENTION_REASONS = [
 	...REASONS,
@@ -559,49 +582,58 @@ const acpRecentPermission: Check = (r) =>
 		resolvedAtMs: count,
 	});
 const acpInfo: Check = (a) =>
+	shape(a, acpInfoShape) ||
 	shape(a, {
-		protocolVersion: eitherNull(count),
-		agentName: eitherNull(text(128)),
-		agentTitle: eitherNull(text(128)),
-		agentVersion: eitherNull(text(64)),
-		fingerprintConfidence: one("strong", "reduced", "unidentified"),
-		model: eitherNull(text(128)),
-		currentModeId: eitherNull(text(128)),
-		sessionId: eitherNull(text(256)),
-		connectionReason: eitherNull(text(300)),
-		cancelState: one(
-			"none",
-			"requested",
-			"notification-sent",
-			"agent-reported-cancelled",
-			"completed-despite-cancel",
-			"transport-lost",
-			"process-ended",
+		...acpInfoShape,
+		lastTurnFailure: eitherNull(
+			(f) =>
+				shape(f, { kind: one("agent-refused"), errorCode: (n) => Number.isSafeInteger(n) }) ||
+				shape(f, { kind: one("process-ended", "no-valid-answer"), errorCode: (n) => n === null }),
 		),
-		lastStopReason: eitherNull(text(64)),
-		contextUsage: eitherNull((u) =>
-			shape(u, {
-				used: count,
-				size: count,
-				cost: eitherNull((c) =>
-					shape(c, {
-						amount: (n) => typeof n === "number" && Number.isFinite(n) && n >= 0,
-						currency: text(16),
-					}),
-				),
-			}),
-		),
-		plan: eitherNull((p) =>
-			shape(p, {
-				total: count,
-				pending: count,
-				inProgress: count,
-				completed: count,
-			}),
-		),
-		pendingNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpPendingPermission)(x),
-		recentNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpRecentPermission)(x),
 	});
+const acpInfoShape: Record<string, Check> = {
+	protocolVersion: eitherNull(count),
+	agentName: eitherNull(text(128)),
+	agentTitle: eitherNull(text(128)),
+	agentVersion: eitherNull(text(64)),
+	fingerprintConfidence: one("strong", "reduced", "unidentified"),
+	model: eitherNull(text(128)),
+	currentModeId: eitherNull(text(128)),
+	sessionId: eitherNull(text(256)),
+	connectionReason: eitherNull(text(300)),
+	cancelState: one(
+		"none",
+		"requested",
+		"notification-sent",
+		"agent-reported-cancelled",
+		"completed-despite-cancel",
+		"transport-lost",
+		"process-ended",
+	),
+	lastStopReason: eitherNull(text(64)),
+	contextUsage: eitherNull((u) =>
+		shape(u, {
+			used: count,
+			size: count,
+			cost: eitherNull((c) =>
+				shape(c, {
+					amount: (n) => typeof n === "number" && Number.isFinite(n) && n >= 0,
+					currency: text(16),
+				}),
+			),
+		}),
+	),
+	plan: eitherNull((p) =>
+		shape(p, {
+			total: count,
+			pending: count,
+			inProgress: count,
+			completed: count,
+		}),
+	),
+	pendingNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpPendingPermission)(x),
+	recentNativePermissions: (x) => Array.isArray(x) && x.length <= 20 && list(acpRecentPermission)(x),
+};
 
 const statusBase = {
 	schemaVersion: one("endo.workbench-status.v0"),
@@ -623,7 +655,7 @@ const timestamp: Check = (x) => count(x) && (x as number) <= 8_640_000_000_000_0
 const configurationId =
 	(limit: number): Check =>
 	(x) =>
-		typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/.test(x);
+		typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+@[\]-]*$/.test(x);
 const configOption: Check = (x) =>
 	obj(x) &&
 	shape(x, {

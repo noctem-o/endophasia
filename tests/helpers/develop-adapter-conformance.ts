@@ -21,6 +21,8 @@ import {
 export interface DevelopAdapterConformanceDriverV0 {
 	readonly name: string;
 	readonly mode: "production" | "fixture";
+	/** How this runtime's protocol answers a dispatched prompt: by default it accepts it. `sent`: it has no such reply (ACP v1). */
+	readonly dispatchAnswer?: "accepted" | "sent";
 	/** Create a fresh, connected, directly owned adapter ready for a baseline prompt. */
 	createReady(): Promise<{
 		adapter: EndoDevelopLiveAdapterV0;
@@ -257,9 +259,9 @@ export function runDevelopAdapterConformanceSuiteV0(driver: DevelopAdapterConfor
 				const req: EndoDevelopOperationRequestV0 = { kind: "prompt", message: "hello conformance" };
 				const proof = ctx.authorize(req);
 				const outcome = await ctx.adapter.dispatch(req, proof, { mode: driver.mode, nowMs: ctx.nowMs() });
-				expect(outcome.status).toBe("accepted");
-				if (outcome.status === "accepted") {
-					// Acceptance is NEVER proof of consumption or completion.
+				expect(outcome.status).toBe(driver.dispatchAnswer ?? "accepted");
+				if (outcome.status === "accepted" || outcome.status === "sent") {
+					// Neither acceptance nor sending is EVER proof of consumption or completion.
 					expect(outcome.consequenceObserved).toBe(false);
 				}
 

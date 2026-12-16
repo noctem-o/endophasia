@@ -344,6 +344,8 @@ export interface ReviewItem {
 	scope: string;
 	/** What follows from it. */
 	consequence: string;
+	/** For a native request: the harness whose own protocol settles it, where the page has a name for it. */
+	decidedBy?: "Codex";
 	/** Who can authorise it. A policy that requires the attached terminal says so here. */
 	approval: "terminal" | "session-grant" | "stage" | "evidence";
 	expiresAtMs: number | null;
@@ -520,6 +522,7 @@ export function reviewItems(
 			out.push({
 				id: `native:${n.requestId}`,
 				kind: "native",
+				decidedBy: "Codex",
 				action: `${n.approvalKind} requested by Codex`,
 				target: `${status.attachment} · ${n.nativeMethod}`,
 				scope: `scope: ${n.requestedScope === "once" ? "one-time only" : n.requestedScope} · one request, one decision`,

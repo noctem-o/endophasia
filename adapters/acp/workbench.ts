@@ -59,7 +59,7 @@ import {
 	endoProjectRouteV0,
 } from "../../runtime/contracts/workspace-routes.ts";
 import { type AcpApprovalPromptV0, AcpLiveControllerV0, type AcpOperationApproverV0 } from "./controller.ts";
-import type { AcpCancelSettlementStateV0, AcpDevelopAdapterV0 } from "./develop-adapter.ts";
+import type { AcpCancelSettlementStateV0, AcpDevelopAdapterV0, AcpTurnFailureV0 } from "./develop-adapter.ts";
 import { AcpLiveTranscriptV0, LIVE_TRANSCRIPT_SCHEMA_V3 } from "./live-transcript.ts";
 import { ACP_MAX_PERMISSION_SUMMARY_CHARS_V0 } from "./native-permissions.ts";
 
@@ -102,6 +102,8 @@ export interface AcpWorkbenchInfoV0 {
 	readonly connectionReason: string | null;
 	readonly cancelState: AcpCancelSettlementStateV0;
 	readonly lastStopReason: string | null;
+	/** Why the last turn ended without a stop reason: at most a JSON-RPC error code, never the agent's words. Paired pages only. */
+	readonly lastTurnFailure: AcpTurnFailureV0 | null;
 	readonly contextUsage: {
 		readonly used: number;
 		readonly size: number;
@@ -117,7 +119,21 @@ export interface AcpWorkbenchInfoV0 {
 	readonly recentNativePermissions: readonly AcpWorkbenchRecentPermissionV0[];
 }
 
-export type AcpWorkbenchCommandStateV0 = "awaiting-approval" | "dispatching" | "accepted" | "refused" | "unknown";
+/**
+ * What can be known of one prompt over ACP v1, in order. Nothing here is an acceptance, because ACP has no reply that accepts:
+ * - `dispatching`: authorised here, and being written to the agent's input.
+ * - `sent`: written. Whether the agent read it is not known.
+ * - `answered`: the agent ended the turn with a stop reason. That is the turn's end, not proof of what it did.
+ * - `refused`: not sent, or (reason `agent-refused`) sent and answered with a JSON-RPC error.
+ * - `unknown`: sent in whole or in part, and no valid answer was seen. It is never sent again.
+ */
+export type AcpWorkbenchCommandStateV0 =
+	| "awaiting-approval"
+	| "dispatching"
+	| "sent"
+	| "answered"
+	| "refused"
+	| "unknown";
 
 export interface AcpWorkbenchCommandViewV0 {
 	proposalId: string;
@@ -125,11 +141,14 @@ export interface AcpWorkbenchCommandViewV0 {
 	approved: boolean;
 	authorizedBy: EndoWorkbenchAuthorizedByV0;
 	reason: string | null;
-	disposition: "started" | "queued" | "handled" | null;
+	/** Always null: ACP v1 reports no disposition for a prompt. */
+	disposition: null;
 	bytes: number;
 	digestPrefix: string;
 	expiresAtMs: number;
 	attempt: null;
+	/** The agent's JSON-RPC error code, when it refused this prompt. */
+	errorCode: number | null;
 }
 
 export interface AcpWorkbenchApprovalContextV0 {
@@ -185,6 +204,8 @@ interface ActivePromptRecord {
 	readonly sessionKey: string;
 	readonly instanceId: string;
 	readonly abort: AbortController;
+	/** The turn this prompt opened has ended: its state is final. */
+	settled: boolean;
 	withdrawn: boolean;
 	timedOut: boolean;
 	grantLost: boolean;
@@ -265,6 +286,10 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 	readonly #stopLiveUpdates: () => void;
 
 	#command: ActivePromptRecord | null = null;
+	/** The page's request that was approved last, until its turn opens. Null when the terminal's own prompt was. */
+	#approved: ActivePromptRecord | null = null;
+	/** The page's request whose turn is open. ACP allows one open turn, so a turn's end is this request's end. */
+	#openTurn: ActivePromptRecord | null = null;
 	readonly #promptNonces = new Map<string, { view: AcpWorkbenchCommandViewV0; grant: string }>();
 	#ended = false;
 	#disposed = false;
@@ -344,6 +369,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 
 		const approveOperation: AcpOperationApproverV0 = async (prompt, signal, context) => {
 			const ctx = (context as ApprovalBridgeContext | undefined) ?? null;
+			this.#approved = ctx?.record ?? null;
 			const covered =
 				ctx !== null && ctx.record.grant !== null && this.#granted(ctx.record.grant)
 					? this.#authority.authorize(ctx.record.grant, "prompt")
@@ -459,7 +485,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			onAfterDispatch: (_message, outcome) => {
 				const pending = pendingDispatchedPrompt;
 				pendingDispatchedPrompt = null;
-				if (outcome.status === "accepted" && pending !== null) {
+				if (outcome.status === "sent" && pending !== null) {
 					this.transcript.pushUserPrompt(pending);
 				}
 			},
@@ -487,6 +513,8 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			if (obs.body.kind === "lifecycle") {
 				this.observation.observe();
 				if (obs.body.event === "turn-started") {
+					this.#openTurn = this.#approved;
+					this.#approved = null;
 					if (pendingDispatchedPrompt !== null) {
 						const pending = pendingDispatchedPrompt;
 						pendingDispatchedPrompt = null;
@@ -508,6 +536,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 									? (this.#adapter.liveView().lastStopReason ?? "aborted")
 									: this.#adapter.liveView().lastStopReason;
 					this.transcript.pushRunEnded(stopReason);
+					this.#settleOpenTurn();
 				} else if (obs.body.event === "connection-lost" || obs.body.event === "session-detached") {
 					this.endSession();
 				}
@@ -851,6 +880,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			digestPrefix: digest.slice(0, 16),
 			expiresAtMs,
 			attempt: null,
+			errorCode: null,
 		};
 		const record: ActivePromptRecord = {
 			view,
@@ -858,6 +888,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			sessionKey: status.sessionKey,
 			instanceId: this.#adapter.instanceId,
 			abort: new AbortController(),
+			settled: false,
 			withdrawn: false,
 			timedOut: false,
 			grantLost: false,
@@ -882,14 +913,10 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 		void this.controller
 			.requestPrompt(message, record.abort.signal, ctxEntry, epoch ?? undefined)
 			.then((outcome) => {
-				if (outcome.status === "accepted") {
-					record.view.state = "accepted";
-					record.view.disposition = "started";
-					record.view.reason = null;
-					return;
-				}
-				if (outcome.status === "unknown") {
-					record.view.state = "unknown";
+				// The turn can end before its dispatch returns (an immediate refusal, say). How it ended is what stands.
+				if (record.settled) return;
+				if (outcome.status !== "refused") {
+					record.view.state = outcome.status === "sent" ? "sent" : "unknown";
 					record.view.reason = null;
 					return;
 				}
@@ -913,6 +940,18 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			});
 
 		return reply(202, { ...view });
+	}
+
+	/** The open turn ended: say how for the request that opened it, from what the agent answered or failed to. */
+	#settleOpenTurn(): void {
+		const record = this.#openTurn;
+		this.#openTurn = null;
+		if (record === null || record.settled) return;
+		record.settled = true;
+		const failure = this.#adapter.liveView().lastTurnFailure;
+		record.view.state = failure === null ? "answered" : failure.kind === "agent-refused" ? "refused" : "unknown";
+		record.view.reason = failure?.kind === "agent-refused" ? "agent-refused" : null;
+		record.view.errorCode = failure?.errorCode ?? null;
 	}
 
 	#discardPrompt(body: Record<string, unknown> | null): { status: number; body: unknown } {
@@ -1012,6 +1051,7 @@ export class AcpWorkbenchBrokerV0 implements EndoCockpitWorkbenchV0 {
 			connectionReason: connected ? null : sanitizeDisplay(cs.connectionReason ?? "ACP session disconnected.", 240),
 			cancelState: lv.cancelState,
 			lastStopReason: lv.lastStopReason,
+			lastTurnFailure: paired && connected ? lv.lastTurnFailure : null,
 			contextUsage: paired && connected ? lv.contextUsage : null,
 			plan:
 				paired && connected && lv.plan !== null

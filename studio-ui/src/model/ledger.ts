@@ -32,6 +32,8 @@ export interface LedgerInput {
 	/** When the status was read, by the browser's clock, already written out; null when it has not been read. */
 	statusAt: string | null;
 	unreachable: boolean;
+	/** The attachment closed: it is no longer joined, and will not answer again. */
+	closed: boolean;
 	/** The page is re-reading the broker by itself now (Follow on, or a request or check open). If not, the status is as last read. */
 	following: boolean;
 	paired: boolean;
@@ -158,7 +160,7 @@ export function ledger(input: LedgerInput): Ledger {
 	}
 
 	// The first question to this server (does it serve a live workbench?) got no answer: that is an answer to show, not "reading".
-	if (input.workbench === "unknown" && input.unreachable) {
+	if (input.workbench === "unknown" && input.unreachable && !input.closed) {
 		unknown.unshift({
 			basis: "unavailable",
 			text: "Whether this server serves a live workbench, and whether any session runs: the request got no answer.",
@@ -178,7 +180,7 @@ export function ledger(input: LedgerInput): Ledger {
 		};
 	}
 
-	if (input.workbench === "unknown" || (status === null && !input.unreachable))
+	if (!input.closed && (input.workbench === "unknown" || (status === null && !input.unreachable)))
 		return {
 			statement: { before: "Reading the workbench…", mono: null, after: "" },
 			source: "Nothing has been read from it yet.",
@@ -197,7 +199,8 @@ export function ledger(input: LedgerInput): Ledger {
 
 	// The statement: what the broker said, or that it said nothing.
 	let statement: Ledger["statement"];
-	if (input.unreachable) statement = { before: "The broker did not answer.", mono: null, after: "" };
+	if (input.closed) statement = { before: "This attachment closed.", mono: null, after: "" };
+	else if (input.unreachable) statement = { before: "The broker did not answer.", mono: null, after: "" };
 	else if (input.awaiting !== null) statement = { before: "Waiting for you in the terminal.", mono: null, after: "" };
 	else if (status?.connection === "disconnected")
 		statement = {
@@ -215,11 +218,13 @@ export function ledger(input: LedgerInput): Ledger {
 				: ` was connected${state}${status?.run === "active" ? "," : ""} at the last read.`,
 		};
 	}
-	const source = input.unreachable
-		? `The last answer${status === null ? " never came" : ` said ${status.connection}${at}`}. Unreachable is not ended.`
-		: now
-			? `Reported through this broker and re-read every few seconds${at}.`
-			: `Reported through this broker${at}. Not re-read since: switch Follow on to keep it current, or read the session again.`;
+	const source = input.closed
+		? `It is no longer joined to this Studio${status === null ? "" : `. The last answer said ${status.connection}${at}`}.`
+		: input.unreachable
+			? `The last answer${status === null ? " never came" : ` said ${status.connection}${at}`}. Unreachable is not ended.`
+			: now
+				? `Reported through this broker and re-read every few seconds${at}.`
+				: `Reported through this broker${at}. Not re-read since: switch Follow on to keep it current, or read the session again.`;
 
 	// Known.
 	if (status !== null && !input.unreachable) {
@@ -289,7 +294,9 @@ export function ledger(input: LedgerInput): Ledger {
 	if (input.unreachable)
 		unknown.unshift({
 			basis: "unavailable",
-			text: "Whether the session still runs: the broker did not answer, which is not the same as ended.",
+			text: input.closed
+				? "Whether the session still runs: an attachment also closes when its terminal detaches it."
+				: "Whether the session still runs: the broker did not answer, which is not the same as ended.",
 		});
 	unknown.push({
 		basis: "unavailable",
@@ -299,7 +306,12 @@ export function ledger(input: LedgerInput): Ledger {
 		unknown.push({ basis: "unavailable", text: "Who changed the files in the worktree: Git does not say." });
 
 	// Possible: what the broker offers now, each with its reason when it does not.
-	if (!input.paired)
+	if (input.closed)
+		possible.unshift({
+			basis: "standing",
+			text: "Start or join a session from a terminal: it appears here as a new one.",
+		});
+	else if (!input.paired)
 		possible.unshift({
 			basis: "standing",
 			text: "Pair this page with the code shown in the attached terminal. Pairing approves nothing.",
@@ -333,4 +345,6 @@ export function ledger(input: LedgerInput): Ledger {
 	return { statement, source, known, unknown, possible, yours };
 }
 
-const lower = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
+/** A sentence continued after a colon. An acronym ("ACP v1 exposes…") keeps its capitals. */
+export const lower = (text: string): string =>
+	/^[A-Z]{2}/.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);

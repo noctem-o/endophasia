@@ -32,8 +32,8 @@ import {
 	type EndoAdapterUsageReportV0,
 	type EndoDevelopAdapterDescriptorV0,
 	type EndoDevelopAdmissionDecisionV0,
+	type EndoDevelopAnsweredDispatchOutcomeV0,
 	type EndoDevelopAuthorityProofV0,
-	type EndoDevelopDispatchOutcomeV0,
 	type EndoDevelopNativeApprovalDecisionV0,
 	type EndoDevelopNativeApprovalOutcomeV0,
 	type EndoDevelopNativeApprovalRequestV0,
@@ -991,7 +991,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		authority: EndoDevelopAuthorityProofV0 | null,
 		options?: EndoDevelopAdmissionOptionsV0,
 		expectedEpoch?: number,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		if (
 			expectedEpoch !== undefined &&
 			((request.kind === "prompt" && this.promptIdleEpoch !== expectedEpoch) ||
@@ -1172,7 +1172,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		threadId: string,
 		turnId: string,
 		authority: EndoDevelopAuthorityProofV0,
-	): Promise<EndoDevelopDispatchOutcomeV0> {
+	): Promise<EndoDevelopAnsweredDispatchOutcomeV0> {
 		const instanceId = this.#instanceId;
 		const target = { instanceId, threadId, turnId, authorizationId: authority.authorizationId };
 		const recordOutcome = (kind: string, detail: Record<string, JsonValueV0> = {}): boolean => {
@@ -2400,7 +2400,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		instanceId: string,
 		reason: string,
 		promptEpoch?: number,
-	): EndoDevelopDispatchOutcomeV0 {
+	): EndoDevelopAnsweredDispatchOutcomeV0 {
 		// Only mark the prompt uncertain if no newer lifecycle notification (turn/started, turn/completed, or instance
 		// rotation) has already advanced `#promptEpoch` and resolved the prompt's lifecycle state.
 		if (

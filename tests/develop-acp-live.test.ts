@@ -197,6 +197,7 @@ function eventPayloadString(ev: EndoEventV0, key: string): string | null {
 runDevelopAdapterConformanceSuiteV0({
 	name: "AcpDevelopAdapterV0 (production adapter + deterministic fake ACP v1 agent)",
 	mode: "production",
+	dispatchAnswer: "sent",
 	async createReady() {
 		const nowMs = Date.parse("2026-12-06T12:00:00.000Z");
 		const fx = createAdapterFixture({
@@ -339,9 +340,9 @@ describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and 
 						state: string;
 						authorizedBy: string | null;
 					},
-				(v) => v.state === "accepted" || v.state === "refused",
+				(v) => v.state === "answered" || v.state === "refused",
 			);
-			expect(finalCmd.state).toBe("accepted");
+			expect(finalCmd.state).toBe("answered");
 			expect(finalCmd.authorizedBy).toBe("session-grant");
 			await waitForIdle(fx.adapter);
 			expect(fx.adapter.promptIdleEpoch).toBeGreaterThan(epochBefore ?? -1);
@@ -422,7 +423,7 @@ describe("ACP-L02 & ACP-L03 — Streaming observation, unsupported content, and 
 		const paired = await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } });
 		const grant = (paired.body as { grant: string }).grant;
 		const out = await broker.controller.requestPrompt("check unsupported blocks");
-		expect(out.status).toBe("accepted");
+		expect(out.status).toBe("sent");
 		await waitForIdle(fx.adapter);
 		const tx = readWorkbenchTranscript(
 			(await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant })).body,
@@ -475,7 +476,7 @@ describe("ACP-L04 — Everyday vs Strict authority and cross-harness isolation",
 					state: string;
 					authorizedBy: string | null;
 				},
-			(v) => v.state === "accepted",
+			(v) => v.state === "answered",
 		);
 		expect(done.authorizedBy).toBe("terminal");
 		expect(terminalCalls).toBe(1);
@@ -690,7 +691,7 @@ describe("ACP-L06 — Native ACP permission request handling", () => {
 			const proposalId = (p.body as { proposalId: string }).proposalId;
 			await pollUntil(
 				async () => (await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as { state: string },
-				(v) => v.state === "accepted",
+				(v) => v.state === "answered",
 			);
 			await waitForIdle(fx.adapter);
 
@@ -715,7 +716,7 @@ describe("ACP-L06 — Native ACP permission request handling", () => {
 				approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 			});
 			const out = await ctrl.requestPrompt("check fail closed");
-			expect(out.status).toBe("accepted");
+			expect(out.status).toBe("sent");
 			await waitForIdle(fx.adapter);
 			const outcomeNote = fx.readNotes().find((n) => "permissionOutcome" in n);
 			expect(outcomeNote?.permissionOutcome).toEqual({ outcome: "cancelled" });
@@ -754,7 +755,7 @@ describe("ACP-L07 — Cancellation, timeout uncertainty, and bounded teardown", 
 			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 		});
 		const out1 = await ctrl1.requestPrompt("cancel me");
-		expect(out1.status).toBe("accepted");
+		expect(out1.status).toBe("sent");
 		await pollUntil(
 			() => fxCancel.readNotes().some((n) => n.liveHoldStarted === 1),
 			(v) => v,
@@ -777,7 +778,7 @@ describe("ACP-L07 — Cancellation, timeout uncertainty, and bounded teardown", 
 			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 		});
 		const out2 = await ctrl2.requestPrompt("race cancel");
-		expect(out2.status).toBe("accepted");
+		expect(out2.status).toBe("sent");
 		await pollUntil(
 			() => fxRace.readNotes().some((n) => n.liveHoldStarted === 1),
 			(v) => v,
@@ -801,7 +802,7 @@ describe("ACP-L07 — Cancellation, timeout uncertainty, and bounded teardown", 
 			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 		});
 		const dispatched = await ctrl.requestPrompt("hang forever");
-		expect(dispatched.status).toBe("accepted");
+		expect(dispatched.status).toBe("sent");
 
 		// Wait for timeout uncertainty gap to fire.
 		await pollUntil(
@@ -858,7 +859,7 @@ describe("ACP-L10 & ACP-L11 — Evidence integrity, privacy boundary, and detach
 		const grant = (paired.body as { grant: string }).grant;
 		const secretPrompt = "PRIVATE-CANARY-PROMPT-94721";
 		const out = await broker.controller.requestPrompt(secretPrompt);
-		expect(out.status).toBe("accepted");
+		expect(out.status).toBe("sent");
 		await waitForIdle(fx.adapter);
 
 		// Neutral DEVELOP presentation validates cleanly against closed protocol schema.
@@ -932,7 +933,7 @@ describe("ACP-L12 — Malformed frames, foreign-session updates, excessive lines
 			(await brokerReq(broker, "POST", ["pair"], { body: { code: issued.code } })).body as { grant: string }
 		).grant;
 		const out = await broker.controller.requestPrompt("check foreign");
-		expect(out.status).toBe("accepted");
+		expect(out.status).toBe("sent");
 		await waitForIdle(fx.adapter);
 		const txJson = JSON.stringify((await brokerReq(broker, "GET", ["transcript"], { query: "after=0", grant })).body);
 		expect(txJson).toContain("OWN-SESSION-REPLY");
@@ -953,7 +954,7 @@ describe("ACP-L12 — Malformed frames, foreign-session updates, excessive lines
 			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 		});
 		const out1 = await ctrl1.requestPrompt("trigger unknown variant");
-		expect(out1.status).toBe("accepted");
+		expect(out1.status).toBe("sent");
 		await waitForIdle(fxUnknown.adapter);
 		expect(gaps).toContain("unrecognized-runtime-event");
 
@@ -1105,7 +1106,8 @@ describe("ACP live transcript and terminal session regressions", () => {
 		expect(tx.toolInfoCacheSize).toBe(0);
 	});
 
-	it("streams assistant and runtime-thought chunks on terminal-only `endo acp session` (without --workbench)", async () => {
+	/** `endo acp session` against the fake agent under a real pseudo-terminal (the command refuses a pipe). */
+	function openAcpTerminal(env: Record<string, string>, flags: readonly string[] = []) {
 		const root = makeTempDir("endo-acp-tty-store-");
 		const cwd = makeTempDir("endo-acp-tty-ws-");
 		initEndoEventStoreV0(root);
@@ -1115,6 +1117,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 			CLI,
 			"acp",
 			"session",
+			...flags,
 			"--root",
 			root,
 			"--cwd",
@@ -1123,13 +1126,10 @@ describe("ACP live transcript and terminal session regressions", () => {
 			process.execPath,
 			"--agent-arg",
 			FAKE_ACP_AGENT,
-			"--env-pass",
-			"FAKE_ACP_MODE",
-			"--env-pass",
-			"FAKE_ACP_CONFIG",
+			...Object.keys(env).flatMap((name) => ["--env-pass", name]),
 		];
 		const proc = spawn("script", ["-qefc", `stty cols 250; exec ${cmd.map(sq).join(" ")}`, "/dev/null"], {
-			env: fakeAcpEnv({ FAKE_ACP_MODE: "live-multi", FAKE_ACP_CONFIG: "1" }),
+			env: fakeAcpEnv(env),
 		});
 		let output = "";
 		let cursor = 0;
@@ -1156,14 +1156,122 @@ describe("ACP live transcript and terminal session regressions", () => {
 			}
 			throw new Error(`terminal output did not match ${pattern}; tail=${output.slice(-800)}`);
 		};
+		return { type: (text: string) => proc.stdin.write(text), waitOut };
+	}
 
+	it("streams assistant and runtime-thought chunks on terminal-only `endo acp session` (without --workbench)", async () => {
+		const { type, waitOut } = openAcpTerminal({ FAKE_ACP_MODE: "live-multi", FAKE_ACP_CONFIG: "1" });
 		await waitOut(/ACP live session ready/);
-		proc.stdin.write("prompt TERMINAL_STREAM_CANARY\r");
+		type("prompt TERMINAL_STREAM_CANARY\r");
 		const phrase = (await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!;
-		proc.stdin.write(`${phrase}\r`);
+		type(`${phrase}\r`);
 		await waitOut(/\[thought:runtime\] Runtime thought for turn 1/);
 		await waitOut(/\[assistant\] ACP turn 1 reply: TERMINAL_STREAM_CANARY/);
-		proc.stdin.write("quit\r");
+		type("quit\r");
+		await waitOut(/Closed ACP session/);
+	}, 30_000);
+
+	it("names the agent's own permission mode and effort where its permissions are answered", async () => {
+		const select = (id: string, category: string, currentValue: string) => ({
+			id,
+			name: id,
+			category,
+			type: "select",
+			currentValue,
+			options: [{ value: currentValue, name: currentValue }],
+		});
+		const { type, waitOut } = openAcpTerminal({
+			FAKE_ACP_MODE: "live-multi",
+			FAKE_ACP_INITIAL_CONFIG: JSON.stringify([
+				select("model", "model", "opus"),
+				select("effort", "thought_level", "high"),
+			]),
+			FAKE_ACP_INITIAL_MODES: JSON.stringify({
+				currentModeId: "auto",
+				availableModes: [{ id: "auto", name: "Auto" }],
+			}),
+		});
+		await waitOut(/ACP live session ready \(.*model=opus, effort=high, native mode=auto\)/);
+		await waitOut(/Native permission mode "auto" belongs to the agent/);
+		type("quit\r");
+		await waitOut(/Closed ACP session/);
+	}, 30_000);
+
+	it("does not name another harness in what it says about this agent's processes and permissions", async () => {
+		const { type, waitOut } = openAcpTerminal({ FAKE_ACP_MODE: "live-multi" }, ["--workbench"]);
+		await waitOut(/note: The agent's processes are not contained here .*A process the agent starts outside/);
+		await waitOut(/protection: none is enforced .*The agent runs as your account/);
+		await waitOut(/acp> /);
+		type("quit\r");
+		await waitOut(/Closed ACP workbench/);
+	}, 30_000);
+
+	it("says what an authentication refusal means, without relaying the agent's own error text", async () => {
+		const fx = createAdapterFixture({ mode: "live-multi" });
+		const details: string[] = [];
+		fx.adapter.subscribeObservations((obs) => {
+			if (obs.body.kind === "lifecycle" && obs.body.event === "turn-failed") details.push(obs.body.detail ?? "");
+		});
+		await fx.adapter.open();
+		const controller = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		await controller.requestPrompt("FAIL_AFTER_PARTIAL");
+		for (let waited = 0; details.length === 0 && waited < 300; waited++) await new Promise((r) => setTimeout(r, 10));
+		expect(details).toEqual([
+			"Agent refused session/prompt (JSON-RPC error -32000, ACP's code for authentication required). Sign in with the agent's own tool, outside Endophasia.",
+		]);
+		await fx.adapter.close();
+	});
+
+	it("says at the workbench terminal why the agent refused a prompt", async () => {
+		const { type, waitOut } = openAcpTerminal({ FAKE_ACP_MODE: "live-multi" }, ["--workbench"]);
+		await waitOut(/workbench: commands:/);
+		type("prompt FAIL_AFTER_PARTIAL\r");
+		type(`${(await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		await waitOut(
+			/workbench: Agent refused session\/prompt .*authentication required\)\. Sign in with the agent's own tool/,
+		);
+		type("quit\r");
+		await waitOut(/Closed ACP workbench/);
+	}, 30_000);
+
+	it("says at the terminal that a permission request was withdrawn, and drops a half-typed answer to it", async () => {
+		const trigger = join(makeTempDir("endo-acp-trigger-"), "finish");
+		const { type, waitOut } = openAcpTerminal({
+			FAKE_ACP_MODE: "live-permission-withdrawn",
+			FAKE_ACP_WITHDRAW_AFTER_MS: "1500",
+			FAKE_ACP_TRIGGER_FILE: trigger,
+		});
+		await waitOut(/ACP live session ready/);
+		type("prompt go\r");
+		type(`${(await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		await waitOut(/native-permission> /);
+		type("ALLOW ON");
+		await waitOut(/The agent withdrew this permission request\. Nothing was allowed\./);
+		// The next line is a command of its own: what was typed for the withdrawn request must not be glued to it.
+		type("status\r");
+		await waitOut(/"connection"/);
+		writeFileSync(trigger, "");
+		type("quit\r");
+		await waitOut(/Closed ACP session/);
+	}, 30_000);
+
+	it("says at the terminal that a request's id was used again, and drops a half-typed answer to it", async () => {
+		const { type, waitOut } = openAcpTerminal({
+			FAKE_ACP_MODE: "permission-id-reused",
+			FAKE_ACP_SECOND_AFTER_MS: "1500",
+		});
+		await waitOut(/ACP live session ready/);
+		type("prompt go\r");
+		type(`${(await waitOut(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!}\r`);
+		await waitOut(/native-permission> /);
+		type("ALLOW ON");
+		await waitOut(/The agent used this request's ID again, so an answer could be for either\. Nothing was allowed\./);
+		type("status\r");
+		await waitOut(/"connection"/);
+		type("quit\r");
 		await waitOut(/Closed ACP session/);
 	}, 30_000);
 
@@ -1239,7 +1347,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 		// 2. Accepted terminal prompt must appear as a user message before run:started alongside the assistant reply.
 		approveNext = true;
 		const accepted = await broker.controller.requestPrompt("ACCEPTED_TERMINAL_PROMPT");
-		expect(accepted.status).toBe("accepted");
+		expect(accepted.status).toBe("sent");
 		await pollUntil(
 			() => !fx.adapter.runActive,
 			(idle) => idle,
@@ -1471,6 +1579,8 @@ describe("ACP live transcript and terminal session regressions", () => {
 				agentName: "agent\x1b[31m-evil",
 				agentVersion: "1.0\x07",
 				reportedModel: "model\u202e-test",
+				reportedEffort: "high\x1b[2J",
+				nativeMode: "auto\u2028mode",
 			});
 			expect(banner.startsWith(`${prefix}ACP live session ready (`)).toBe(true);
 			expect(banner.endsWith("\n")).toBe(true);
@@ -1532,7 +1642,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 		const { grant } = pairRes.body as { grant: string };
 
 		let nonceIdx = 0;
-		const sendAndWait = async (message: string) => {
+		const sendAndWait = async (message: string, expected: "answered" | "refused" = "answered") => {
 			nonceIdx += 1;
 			const epochBefore = fx.adapter.promptIdleEpoch ?? -1;
 			const pt = await brokerReq(broker, "GET", ["prompt", "target"], { grant });
@@ -1548,10 +1658,10 @@ describe("ACP live transcript and terminal session regressions", () => {
 			const proposalId = (sendRes.body as { proposalId: string }).proposalId;
 			const cmd = await pollUntil(
 				async () => (await brokerReq(broker, "GET", ["prompt", proposalId], { grant })).body as { state: string },
-				(v) => v.state === "accepted" || v.state === "refused",
+				(v) => v.state === "answered" || v.state === "refused",
 				10_000,
 			);
-			expect(cmd.state).toBe("accepted");
+			expect(cmd.state).toBe(expected);
 			await pollUntil(
 				() => !fx.adapter.runActive && (fx.adapter.promptIdleEpoch ?? -1) > epochBefore,
 				(done) => done,
@@ -1564,7 +1674,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 		expect(fx.adapter.liveView().lastStopReason).toBe("end_turn");
 
 		// Turn 2: streams partial answer, then rejects `session/prompt` with JSON-RPC error -> must NOT reuse `end_turn`!
-		await sendAndWait("FAIL_AFTER_PARTIAL turn two");
+		await sendAndWait("FAIL_AFTER_PARTIAL turn two", "refused");
 		expect(fx.adapter.liveView().lastStopReason).toBeNull();
 
 		// Turn 3: streams partial answer, then returns `cancelled`.
@@ -1572,7 +1682,7 @@ describe("ACP live transcript and terminal session regressions", () => {
 		expect(fx.adapter.liveView().lastStopReason).toBe("cancelled");
 
 		// Turn 4: streams partial answer, then rejects `session/prompt` with JSON-RPC error -> must NOT reuse `cancelled`!
-		await sendAndWait("FAIL_AFTER_PARTIAL turn four");
+		await sendAndWait("FAIL_AFTER_PARTIAL turn four", "refused");
 		expect(fx.adapter.liveView().lastStopReason).toBeNull();
 
 		const wire = readWorkbenchTranscript({
@@ -1835,6 +1945,22 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 			},
 			{ input: [fallback, fallback], standing: ["ambiguous", "unavailable", "unavailable"], reportedModel: null },
 			{ input: [], standing: ["unavailable", "unavailable", "unavailable"], reportedModel: null },
+			// What claude-agent-acp 0.117.1 reports for a 1M-context model, and a dated identifier of the same kind.
+			{
+				input: [option("model", "model", "claude-sonnet-4-6[1m]"), effort, mode],
+				standing: ["resolved", "resolved", "resolved"],
+				reportedModel: "claude-sonnet-4-6[1m]",
+			},
+			{
+				input: [option("model", "model", "claude-opus-4-8@20260101"), effort, mode],
+				standing: ["resolved", "resolved", "resolved"],
+				reportedModel: "claude-opus-4-8@20260101",
+			},
+			{
+				input: [option("model", "model", "opus <b>[1m]"), effort, mode],
+				standing: ["unavailable", "resolved", "resolved"],
+				reportedModel: null,
+			},
 		];
 		for (const sample of cases) {
 			const { fx, writer } = await openWithStartupBarrier({ initialConfig: sample.input });
@@ -2099,7 +2225,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		});
 
 		const dropRes = await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT");
-		expect(dropRes.status).toBe("accepted");
+		expect(dropRes.status).toBe("sent");
 		await waitForIdle(post.fx.adapter);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
 		expect(post.fx.adapter.liveView().configuration?.options.map((c) => [c.id, c.currentValue])).toEqual([
@@ -2107,7 +2233,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 		]);
 
 		const clearRes = await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT");
-		expect(clearRes.status).toBe("accepted");
+		expect(clearRes.status).toBe("sent");
 		await waitForIdle(post.fx.adapter);
 		expect(post.fx.adapter.liveView().configuration?.options).toEqual([]);
 		expect(post.fx.adapter.liveView().reportedModel).toBeNull();
@@ -2147,14 +2273,14 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 			adapter: fx.adapter,
 			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
 		});
-		expect((await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT")).status).toBe("accepted");
+		expect((await ctrl.requestPrompt("DROP_MODEL_POST_CONNECT")).status).toBe("sent");
 		await waitForIdle(fx.adapter);
 		expect(fx.adapter.liveView().configuration).toMatchObject({
 			validity: "current",
 			source: "config_option_update",
 			options: [{ id: "thinking", currentValue: "high" }],
 		});
-		expect((await ctrl.requestPrompt("Report current mode")).status).toBe("accepted");
+		expect((await ctrl.requestPrompt("Report current mode")).status).toBe("sent");
 		await waitForIdle(fx.adapter);
 		expect(fx.adapter.liveView().currentModeId).toBe("code");
 		fx.adapter.rotateInstance();
@@ -2164,7 +2290,7 @@ describe("DEVELOP-ANTIGRAVITY-REMEDIATION-001 (A01) — Startup configuration pr
 			currentModeId: null,
 			contextUsage: null,
 		});
-		expect((await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT")).status).toBe("accepted");
+		expect((await ctrl.requestPrompt("CLEAR_CONFIG_POST_CONNECT")).status).toBe("sent");
 		await waitForIdle(fx.adapter);
 		expect(fx.adapter.liveView().configuration).toMatchObject({ validity: "current", options: [] });
 	});
@@ -2433,4 +2559,72 @@ rl.on("line", (line) => {
 		await expect(runRawOrderingCase("malformed-bare-matching-id", 0, () => false)).rejects.toThrow(/-32600|refused/i);
 		expect(Date.now() - startedAt).toBeLessThan(2_000);
 	});
+});
+
+describe("a native permission request the agent withdraws", () => {
+	it("leaves the pending list while its turn is still open, and is recorded as withdrawn rather than decided", async () => {
+		const trigger = join(makeTempDir("endo-acp-trigger-"), "finish");
+		let reason: unknown;
+		const fx = createAdapterFixture({
+			mode: "live-permission-withdrawn",
+			extraEnv: { FAKE_ACP_TRIGGER_FILE: trigger },
+			onNativePermissionRequest: (_request, signal) =>
+				new Promise((resolve) => {
+					signal.addEventListener("abort", () => {
+						reason = signal.reason;
+						resolve(null);
+					});
+				}),
+		});
+		await fx.adapter.open();
+		const controller = new AcpLiveControllerV0({
+			adapter: fx.adapter,
+			approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+		});
+		expect((await controller.requestPrompt("go")).status).toBe("sent");
+		for (let waited = 0; fx.adapter.liveView().recentPermissions.length === 0 && waited < 300; waited++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+		const view = fx.adapter.liveView();
+		expect(view.localRunRef).not.toBeNull();
+		expect(view.pendingPermissions).toEqual([]);
+		expect(view.recentPermissions.map((r) => [r.resolution, r.chosenOptionKind, r.code])).toEqual([
+			["cancelled", null, "withdrawn-by-agent"],
+		]);
+		expect(reason).toBe("withdrawn-by-agent");
+		writeFileSync(trigger, "");
+		await fx.adapter.close();
+	});
+});
+
+it("records a native permission request whose id the agent used again under that reason, and shows no second one", async () => {
+	const shown: (string | null)[] = [];
+	let reason: unknown;
+	const fx = createAdapterFixture({
+		mode: "permission-id-reused",
+		onNativePermissionRequest: (request, signal) =>
+			new Promise((resolve) => {
+				shown.push(request.toolCallId);
+				signal.addEventListener("abort", () => {
+					reason = signal.reason;
+					resolve(null);
+				});
+			}),
+	});
+	await fx.adapter.open();
+	const controller = new AcpLiveControllerV0({
+		adapter: fx.adapter,
+		approveOperation: async () => ({ approved: true, mechanism: "terminal-phrase" }),
+	});
+	expect((await controller.requestPrompt("go")).status).toBe("sent");
+	for (let waited = 0; fx.adapter.liveView().recentPermissions.length === 0 && waited < 300; waited++)
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	const view = fx.adapter.liveView();
+	expect(view.pendingPermissions).toEqual([]);
+	expect(view.recentPermissions.map((r) => [r.resolution, r.chosenOptionKind, r.code])).toEqual([
+		["cancelled", null, "request-id-reused"],
+	]);
+	expect(reason).toBe("request-id-reused");
+	expect(shown).toHaveLength(1);
+	await fx.adapter.close();
 });

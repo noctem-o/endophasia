@@ -830,6 +830,66 @@ suite("routed attachment Studio in Chromium", () => {
 		expect(proposals).toBe(before + 1);
 		await pi.session.stop();
 	}, 60_000);
+
+	/** A joined Pi whose page has sent a steer into an open run and holds an unsent prompt: both are private live text. */
+	async function steeredPi() {
+		const root = tempRoot("endo-studio-closing-");
+		const cwd = tempRoot("endo-studio-closing-pi-");
+		const pi = await openPiLiveFixture(root, cwd, Date.now, join(cwd, "wire.log"));
+		owned.push(pi.close);
+		const registry = new EndoLiveAttachmentRegistryV0({ timeoutMs: 800 });
+		const registration = registry.register({
+			attachmentId: "pi.default",
+			displayLabel: "Fixture Pi",
+			harness: "pi",
+			launchId: pi.broker.launchId,
+			broker: pi.broker,
+			recording: "available",
+		});
+		if (!registration.ok) throw new Error("Fixture registration failed");
+		const server = await serve(root, {
+			ui,
+			digestKey: LIVE_FIXTURE_KEY,
+			liveAttachments: registry,
+			readBudget: { duty: 1, burstMs: 1e6 },
+		});
+		const page = await openDevelop(server.baseUrl);
+		await control(page, registration.selector);
+		await pair(page, pi.broker.issuePairingCode({ control: true }).code);
+		await hold(page, "CANARY_HELD");
+		expect(await pi.session.prompt("CANARY_PROMPT")).toBe("started");
+		await readSession(page);
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=running]`));
+		await page.click("[data-testid=mode-steer]");
+		await sendPrompt(page, "CANARY_STEER");
+		for (const text of ["CANARY_PROMPT", "CANARY_STEER", "CANARY_HELD"])
+			await page.waitFor(`document.body.textContent.includes(${JSON.stringify(text)})`);
+		await page.waitFor(`document.body.textContent.includes("live · private, cleared at session end")`);
+		return { page, registration };
+	}
+
+	it("clears a steer, a held prompt and the conversation when the attachment closes", async () => {
+		const { page, registration } = await steeredPi();
+		registration.deregister();
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=closed]`));
+		await page.waitFor(`!document.body.textContent.includes("CANARY_PROMPT")`);
+		await page.settled();
+		expect(await page.eval<string[]>(`document.body.textContent.match(/CANARY_[A-Z]+/g) ?? []`)).toEqual([]);
+		expect(await page.eval<boolean>(`Boolean(${exists("[data-testid=transcript-empty]")})`)).toBe(true);
+		expect(await page.eval<number>(`document.querySelectorAll("[data-testid=review-item]").length`)).toBe(0);
+		// A Follow read can reach the server between the closing and the page hearing of it: 410 is the server saying so.
+		expect(page.seen.problems.filter((problem) => !problem.includes("status of 410"))).toEqual([]);
+	}, 60_000);
+
+	it("keeps the conversation and the steer when the broker only cannot be reached", async () => {
+		const { page, registration } = await steeredPi();
+		registration.deregister("unavailable");
+		await page.waitFor(exists(`${rail(registration.selector)}[data-state=unavailable]`));
+		await page.waitFor(`${exists("[data-testid=run-strip-words]")}?.textContent.startsWith("connection unknown")`);
+		const held = await page.eval<string>(`document.body.textContent`);
+		expect(held).toContain("CANARY_STEER");
+		expect(held).toContain("CANARY_PROMPT");
+	}, 60_000);
 });
 
 const cli = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
@@ -1037,7 +1097,7 @@ suite("Studio over independently joined CLI processes", () => {
 
 		await sendPrompt(page, "Run a synthetic Codex check.");
 		codex.type((await codex.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!);
-		await codex.wait(/native-approval>/);
+		const allow = (await codex.wait(/Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval>/))[1]!;
 		await page.waitFor(exists(`${rail(c)}[data-state=terminal-approval]`));
 		await showReview(true);
 		await page.waitFor(exists(`[data-kind=native][data-source="${c}"]`));
@@ -1071,7 +1131,7 @@ suite("Studio over independently joined CLI processes", () => {
 		expect(await page.eval<boolean>(`Boolean(${exists(nativeReview)})`)).toBe(true);
 		expect(await page.text(`${rail(c)} .rail-pending`)).toBe("1");
 
-		codex.type("ALLOW ONCE");
+		codex.type(allow);
 		await page.waitFor(exists(`${rail(c)}[data-state=running]`));
 		expect((await discovery()).attachments.map((row) => row.lifecycle)).toEqual(["working", "working"]);
 		await showReview(false);
@@ -1128,20 +1188,25 @@ suite("Studio over independently joined CLI processes", () => {
 		const isScopedRead = (url: string) => /\/api\/v0\/attachments(?:\/|$)/.test(new URL(url).pathname);
 		const discoveryCount = () =>
 			page.seen.requests.filter((url) => new URL(url).pathname.endsWith("/api/v0/attachments")).length;
-		const still = async () => {
+		const isSessionRead = (url: string) => /\/api\/v0\/attachments\/./.test(new URL(url).pathname);
+		const still = async (read: (url: string) => boolean) => {
 			await page.settled();
-			const before = page.seen.requests.filter(isScopedRead).length;
+			const before = page.seen.requests.filter(read).length;
 			await page.eval("new Promise(resolve => setTimeout(resolve, 3300))");
-			expect(page.seen.requests.filter(isScopedRead)).toHaveLength(before);
+			expect(page.seen.requests.filter(read)).toHaveLength(before);
 		};
-		await still();
-		const beforeLive = discoveryCount();
+		// While a recording is read no live session is. Only the list is, so that a live attachment that closes is seen to (F-INT-1).
+		const beforeRecording = discoveryCount();
+		await still(isSessionRead);
+		expect(discoveryCount()).toBeGreaterThan(beforeRecording);
+		const sessionReads = () => page.seen.requests.filter(isSessionRead).length;
+		const beforeLive = sessionReads();
 		await page.click(rail(p));
 		await page.waitFor(exists(`${rail(p)}[data-viewed=true]`));
-		await expect.poll(discoveryCount).toBeGreaterThan(beforeLive);
+		await expect.poll(sessionReads).toBeGreaterThan(beforeLive);
 		await page.click("button[data-workspace=observe]");
 		await page.waitFor(`!${exists("[data-testid=develop]")}`);
-		await still();
+		await still(isScopedRead);
 		expect(page.seen.requests.every((url) => new URL(url).origin === new URL(base).origin)).toBe(true);
 		expect(rows).toHaveLength(35);
 		if (output)

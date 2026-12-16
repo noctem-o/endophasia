@@ -208,6 +208,7 @@ rule, the open turn a dashed one with "turn open (as of last read)"; no row spin
 | :--- | :--- |
 | connected row | "connected · admitted by the broker at HH:MM (browser clock)" |
 | unreachable | "connection unknown: the broker did not answer" (never "ended") |
+| attachment closed | "closed: no longer joined to this Studio" (the session itself may still run) |
 | disconnected | "disconnected: no admitted connection now" |
 | recorded-only / unknown | no composer, no controls: "No input path: this session has no admitted connection. Recorded sessions can be read, not driven." |
 | connected, capability not admitted | disabled control with the reason ("steering.steer is not admitted by conformance evidence for this runtime") |

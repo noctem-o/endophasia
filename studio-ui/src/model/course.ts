@@ -13,7 +13,7 @@
 import type { EndoCockpitDevelopSessionV0 } from "../../../protocol/cockpit-develop.ts";
 import type { Attempt, AttemptsView } from "./attempts-wire.ts";
 import { basesOf, markClassOf } from "./timeline.ts";
-import { commandOpen, interventionOpen, type WorkbenchState } from "./workbench.ts";
+import { CLOSED_WORDS, commandOpen, interventionOpen, type WorkbenchState } from "./workbench.ts";
 import type { TranscriptItem, WorkbenchCommand, WorkbenchIntervention } from "./workbench-wire.ts";
 
 export type CourseBasis = "observed" | "reported" | "declared" | "derived" | "unavailable";
@@ -234,7 +234,11 @@ export function liveCourse(s: WorkbenchState): LiveCourse {
 						: idle
 							? "idle"
 							: "not reported",
-		text: stale && status !== null ? `Last reported: ${runText.charAt(0).toLowerCase()}${runText.slice(1)}` : runText,
+		text: s.closed
+			? CLOSED_WORDS
+			: stale && status !== null
+				? `Last reported: ${runText.charAt(0).toLowerCase()}${runText.slice(1)}`
+				: runText,
 		basis: status === null || stale ? "unavailable" : connected ? "reported" : "observed",
 		status: status === null || stale ? "unknown" : !connected ? "interrupted" : active ? "current" : "done",
 	};
@@ -275,8 +279,9 @@ export function liveCourse(s: WorkbenchState): LiveCourse {
 			stage === "none"
 				? "none"
 				: `${name} ${stage === "awaiting" ? "awaits terminal" : stage === "sending" ? "sending" : "sent, reply pending"}`,
-		text:
-			stage === "none"
+		text: s.closed
+			? "Nothing can be requested: this attachment closed."
+			: stage === "none"
 				? "Nothing is waiting to be sent."
 				: stage === "awaiting"
 					? `A ${name} waits for your approval in the attached terminal. Nothing has been sent.`
@@ -299,7 +304,7 @@ export function liveCourse(s: WorkbenchState): LiveCourse {
 			? {
 					...lane,
 					nodes: lane.nodes.map((n) => ({ ...n, on: false, status: "pending" as const })),
-					state: `last reported: ${lane.state}`,
+					state: s.closed ? "closed" : `last reported: ${lane.state}`,
 				}
 			: lane;
 	return {

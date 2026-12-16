@@ -608,9 +608,11 @@ export function DevelopWorkspace({
 		? {
 				...none,
 				name: crumbName,
-				asOf: workbench.state.unreachable
-					? `broker not answering; last ${readClock(workbench.state.statusAt)}`
-					: readClock(workbench.state.statusAt),
+				asOf: workbench.state.closed
+					? `closed; last ${readClock(workbench.state.statusAt)}`
+					: workbench.state.unreachable
+						? `broker not answering; last ${readClock(workbench.state.statusAt)}`
+						: readClock(workbench.state.statusAt),
 				live: liveCourse(workbench.state),
 				attempt: attemptOf,
 			}
@@ -711,6 +713,7 @@ export function DevelopWorkspace({
 		connection: wbs.status?.connection ?? null,
 		run: wbs.status?.run ?? null,
 		unreachable: wbs.unreachable,
+		closed: wbs.closed,
 		following: wbs.follow || anyOpen(wbs),
 		awaiting: awaiting?.operation ?? null,
 		stopping: (() => {
@@ -732,6 +735,7 @@ export function DevelopWorkspace({
 				status: wbs.status,
 				statusAt: wbs.statusAt === null ? null : wbs.statusAt.toLocaleTimeString([], { hour12: false }),
 				unreachable: wbs.unreachable,
+				closed: wbs.closed,
 				following: wbs.follow || anyOpen(wbs),
 				paired: wbs.grant !== null,
 				awaiting,

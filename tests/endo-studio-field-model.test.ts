@@ -14,6 +14,7 @@ const input = (over: Partial<FieldInput> = {}): FieldInput => ({
 	connection: "connected",
 	run: "idle",
 	unreachable: false,
+	closed: false,
 	following: false,
 	awaiting: null,
 	stopping: false,
@@ -52,6 +53,15 @@ describe("the field signal", () => {
 		expect(gone).toMatchObject({ motion: "still", texture: "solid", responsive: false });
 		expect(gone.words).toContain("no admitted connection");
 		expect(gone.words).not.toContain("ended");
+	});
+
+	it("says a closed attachment is closed, not a broker that did not answer, and does not say the session ended", () => {
+		const s = fieldSignal(input({ unreachable: true, closed: true, run: "active", following: true }));
+		expect(s).toMatchObject({ motion: "still", texture: "solid", responsive: false });
+		for (const words of [s.words, s.state]) {
+			expect(words).toContain("This attachment closed: it is no longer joined to this Studio.");
+			expect(words).not.toMatch(/did not answer|Broken|unreachable/);
+		}
 	});
 
 	it("holds while something waits for the terminal, tints for attention, and says the page cannot approve", () => {
@@ -187,6 +197,7 @@ const base = (over: Partial<LedgerInput> = {}): LedgerInput => ({
 	status: status(),
 	statusAt: "10:00:00",
 	unreachable: false,
+	closed: false,
 	following: true,
 	paired: true,
 	awaiting: null,
@@ -279,6 +290,21 @@ describe("the ledger", () => {
 		expect(text(l.unknown)).toContain("Whether the session still runs");
 		expect(l.known.some((line) => line.basis === "observed" || line.basis === "reported")).toBe(false);
 		expect(l.possible.some((line) => /^(Prompt|Steer|Queue|Stop)/.test(line.text))).toBe(false);
+	});
+
+	it("says a closed attachment is closed, and offers nothing that only a joined one can do", () => {
+		const l = ledger(base({ unreachable: true, closed: true, paired: false }));
+		expect(l.statement.before).toBe("This attachment closed.");
+		expect(l.source).toContain("no longer joined to this Studio");
+		const all = [l.source, text(l.known), text(l.unknown), text(l.possible)].join("\n");
+		expect(all).not.toMatch(/did not answer|Unreachable/);
+		expect(text(l.unknown)).toContain("Whether the session still runs");
+		expect(text(l.possible)).not.toMatch(/Pair this page|^(Prompt|Steer|Queue|Stop)/m);
+		// The same when it closed before its first status was ever read.
+		const unread = { workbench: "unknown", status: null, statusAt: null, paired: false } as const;
+		const never = ledger(base({ ...unread, unreachable: true, closed: true }));
+		expect(never.statement.before).toBe("This attachment closed.");
+		expect(text(never.unknown)).not.toContain("got no answer");
 	});
 
 	it("names the worktree as read with Git, never as the agent's work, and says Git does not say who changed it", () => {

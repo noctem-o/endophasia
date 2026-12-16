@@ -72,7 +72,9 @@ export function App(): ReactElement {
 	const evolve = useEvolve(workspace === "evolve");
 	const omp = useOmp(workspace === "develop");
 	const liveDevelop = workspace === "develop" && routedView === "live";
-	const directory = useAttachmentDirectory(liveDevelop);
+	// The list alone is also read while a recording is (no session is): the rail still shows the live attachments, and one that closes
+	// must be seen to, and must drop its private text.
+	const directory = useAttachmentDirectory(workspace === "develop");
 	const routed = directory.kind === "routed";
 	// The first snapshot says which format the store has. DEVELOP waits for that read to end, and asks the stream inventory if it failed.
 	const develop = useDevelop(
@@ -400,6 +402,8 @@ export function App(): ReactElement {
 								key={entry.selector}
 								selector={entry.selector}
 								active={liveDevelop && entry.broker === "available"}
+								available={entry.broker === "available"}
+								closed={entry.broker === "closed"}
 								report={report}
 							/>
 						))

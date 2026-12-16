@@ -10,7 +10,6 @@
  *     (`requireWorkbenchTerminalV0`): approvals are never read from a pipe or file.
  */
 
-import { randomInt } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -37,6 +36,11 @@ import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
+import {
+	TERMINAL_PERMISSION_UNBOUND_V0,
+	TerminalPermissionConfirmationsV0,
+	terminalShortCodeV0,
+} from "./terminal-permission.ts";
 import { budgetWords, protectionWords, requireWorkbenchTerminalV0, workbenchAuthorityBudgetV0 } from "./workbench.ts";
 
 const VALUE_FLAGS = new Set([
@@ -56,7 +60,6 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOL_FLAGS = new Set(["--ephemeral", "--workbench"]);
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
-const SHORT_CONFIRM_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 type CodexReasoningEffortV0 = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 const sanitizeTerminalField = (value: string, max = 256): string =>
 	value
@@ -72,14 +75,6 @@ export function sanitizeCodexTerminalMultilineV0(value: string): string {
 		const code = ch.charCodeAt(0);
 		return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
 	});
-}
-
-function shortCode(): string {
-	let out = "";
-	for (let i = 0; i < 4; i += 1) {
-		out += SHORT_CONFIRM_ALPHABET[randomInt(0, SHORT_CONFIRM_ALPHABET.length)]!;
-	}
-	return out;
 }
 
 const hhmmss = (ms: number): string => new Date(ms).toTimeString().slice(0, 8);
@@ -336,25 +331,32 @@ async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: E
 			}
 		}, true);
 
+	const confirmations = new TerminalPermissionConfirmationsV0();
 	const handleNativeApproval: CodexNativeApprovalHandlerV0 = (request, signal) =>
 		enqueuePrompt(async () => {
 			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 			if (shuttingDown || combinedSignal.aborted) return null;
-			write(
-				`\n[NATIVE CODEX APPROVAL REQUEST]\n` +
-					`  Request: ${sanitizeTerminalField(request.requestId, 128)}\n` +
-					`  Kind:    ${sanitizeTerminalField(request.approvalKind, 64)} (${sanitizeTerminalField(request.nativeMethod, 128)})\n` +
-					`  Scope:   ${sanitizeTerminalField(request.requestedScope, 32)} (Endophasia v0 permits one-time only)\n` +
-					`  Turn:    ${request.turnId === null ? "(none)" : sanitizeTerminalField(request.turnId, 128)} | Item: ${request.itemId === null ? "(none)" : sanitizeTerminalField(request.itemId, 128)}\n` +
-					`  Summary: ${sanitizeTerminalField(request.summary, CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0)}\n` +
-					`  Type "ALLOW ONCE" to accept once, "CANCEL" to cancel, or anything else to decline:\n`,
-			);
-			try {
-				const answer = (await rl.question("native-approval> ", { signal: combinedSignal })).trim();
-				const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-				return buildCodexNativeApprovalDecisionV0({ request, decision });
-			} catch {
-				return null;
+			for (;;) {
+				const confirmation = confirmations.issue();
+				write(
+					`\n[NATIVE CODEX APPROVAL REQUEST]\n` +
+						`  Request: ${sanitizeTerminalField(request.requestId, 128)}\n` +
+						`  Kind:    ${sanitizeTerminalField(request.approvalKind, 64)} (${sanitizeTerminalField(request.nativeMethod, 128)})\n` +
+						`  Scope:   ${sanitizeTerminalField(request.requestedScope, 32)} (Endophasia v0 permits one-time only)\n` +
+						`  Turn:    ${request.turnId === null ? "(none)" : sanitizeTerminalField(request.turnId, 128)} | Item: ${request.itemId === null ? "(none)" : sanitizeTerminalField(request.itemId, 128)}\n` +
+						`  Summary: ${sanitizeTerminalField(request.summary, CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0)}\n` +
+						`  Type "${confirmation.phrase}" to accept this request once, "CANCEL" to cancel, or anything else to decline:\n`,
+				);
+				try {
+					const answer = await rl.question("native-approval> ", { signal: combinedSignal });
+					const decision = confirmation.read(answer);
+					if (decision !== "unbound") return buildCodexNativeApprovalDecisionV0({ request, decision });
+					write(TERMINAL_PERMISSION_UNBOUND_V0);
+				} catch {
+					return null;
+				} finally {
+					confirmation.end();
+				}
 			}
 		}, true);
 
@@ -613,52 +615,61 @@ async function runCodexWorkbenchWithWriter(
 			return task;
 		};
 
+		const confirmations = new TerminalPermissionConfirmationsV0();
 		const handleNativeApproval: CodexNativeApprovalHandlerV0 = async (request, signal) => {
 			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 			while (!shuttingDown && !rlClosed && !combinedSignal.aborted) {
 				const attempt = await enqueuePrompt(async () => {
-					if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
-					const localAbort = new AbortController();
-					nativePromptAbort = localAbort;
-					write(
-						`\n[NATIVE CODEX APPROVAL REQUEST]\n` +
-							`  Request: ${sanitizeTerminalField(request.requestId, 128)}\n` +
-							`  Kind:    ${sanitizeTerminalField(request.approvalKind, 64)} (${sanitizeTerminalField(request.nativeMethod, 128)})\n` +
-							`  Scope:   ${sanitizeTerminalField(request.requestedScope, 32)} (Endophasia v0 permits one-time only)\n` +
-							`  Turn:    ${request.turnId === null ? "(none)" : sanitizeTerminalField(request.turnId, 128)} | Item: ${request.itemId === null ? "(none)" : sanitizeTerminalField(request.itemId, 128)}\n` +
-							`  Summary: ${sanitizeTerminalField(request.summary, CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0)}\n` +
-							`  Note:    Native Codex approvals are authorized ONLY here on the terminal (never from the browser).\n` +
-							`  Type "ALLOW ONCE" to accept once, "CANCEL" to cancel, or anything else to decline:\n`,
-					);
-					try {
-						const answer = (
-							await rl.question("native-approval> ", {
-								signal: AbortSignal.any([combinedSignal, localAbort.signal]),
-							})
-						).trim();
-						if (answer === "revoke") {
-							revokeControl();
-							return { kind: "preempted" as const };
+					for (;;) {
+						if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
+						const localAbort = new AbortController();
+						nativePromptAbort = localAbort;
+						const confirmation = confirmations.issue();
+						write(
+							`\n[NATIVE CODEX APPROVAL REQUEST]\n` +
+								`  Request: ${sanitizeTerminalField(request.requestId, 128)}\n` +
+								`  Kind:    ${sanitizeTerminalField(request.approvalKind, 64)} (${sanitizeTerminalField(request.nativeMethod, 128)})\n` +
+								`  Scope:   ${sanitizeTerminalField(request.requestedScope, 32)} (Endophasia v0 permits one-time only)\n` +
+								`  Turn:    ${request.turnId === null ? "(none)" : sanitizeTerminalField(request.turnId, 128)} | Item: ${request.itemId === null ? "(none)" : sanitizeTerminalField(request.itemId, 128)}\n` +
+								`  Summary: ${sanitizeTerminalField(request.summary, CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0)}\n` +
+								`  Note:    Native Codex approvals are authorized ONLY here on the terminal (never from the browser).\n` +
+								`  Type "${confirmation.phrase}" to accept this request once, "CANCEL" to cancel, or anything else to decline:\n`,
+						);
+						try {
+							const answer = (
+								await rl.question("native-approval> ", {
+									signal: AbortSignal.any([combinedSignal, localAbort.signal]),
+								})
+							).trim();
+							if (answer === "revoke") {
+								revokeControl();
+								return { kind: "preempted" as const };
+							}
+							if (answer === "unjoin" && joinActive) {
+								await joined?.close();
+								return { kind: "preempted" as const };
+							}
+							const decision = confirmation.read(answer);
+							if (decision === "unbound") {
+								write(TERMINAL_PERMISSION_UNBOUND_V0);
+								continue;
+							}
+							return {
+								kind: "decided" as const,
+								decision: buildCodexNativeApprovalDecisionV0({ request, decision }),
+							};
+						} catch {
+							if (!shuttingDown && !rlClosed) {
+								rl.write(null, { ctrl: true, name: "u" });
+							}
+							if (localAbort.signal.aborted && !combinedSignal.aborted) {
+								return { kind: "preempted" as const };
+							}
+							return { kind: "aborted" as const };
+						} finally {
+							confirmation.end();
+							if (nativePromptAbort === localAbort) nativePromptAbort = null;
 						}
-						if (answer === "unjoin" && joinActive) {
-							await joined?.close();
-							return { kind: "preempted" as const };
-						}
-						const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-						return {
-							kind: "decided" as const,
-							decision: buildCodexNativeApprovalDecisionV0({ request, decision }),
-						};
-					} catch {
-						if (!shuttingDown && !rlClosed) {
-							rl.write(null, { ctrl: true, name: "u" });
-						}
-						if (localAbort.signal.aborted && !combinedSignal.aborted) {
-							return { kind: "preempted" as const };
-						}
-						return { kind: "aborted" as const };
-					} finally {
-						if (nativePromptAbort === localAbort) nativePromptAbort = null;
 					}
 				}, true);
 				if (attempt.kind === "decided") return attempt.decision;
@@ -724,7 +735,7 @@ async function runCodexWorkbenchWithWriter(
 					async () => {
 						const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 						if (shuttingDown || rlClosed || combinedSignal.aborted) return { approved: false, reason: "aborted" };
-						const code = args.confirm === "short" ? shortCode() : null;
+						const code = args.confirm === "short" ? terminalShortCodeV0() : null;
 						const fullBody =
 							ctx.fullMessage !== null
 								? `\n--- exact ${ctx.prompt.operation} ---\n${sanitizeCodexTerminalMultilineV0(ctx.fullMessage)}\n--- end ---\n`
@@ -869,7 +880,7 @@ async function runCodexWorkbenchWithWriter(
 		}
 		if (args.confirm === "short") {
 			write(
-				"workbench: --confirm short: prompts and stops may be approved by their 4-character code here (native Codex approvals still require ALLOW ONCE).\n",
+				"workbench: --confirm short: prompts and stops may be approved by their 4-character code here (a native Codex approval still needs the whole line it shows).\n",
 			);
 		}
 		const control = broker.sessionControl();

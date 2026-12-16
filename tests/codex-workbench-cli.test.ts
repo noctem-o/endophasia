@@ -1,6 +1,6 @@
 // Real PTY controlling-terminal integration test for `endo develop --harness codex` / `endo codex session --workbench`.
 // Proves the real authority boundary: prompts are proposed over HTTP, approved ONLY by typing the exact phrase on the
-// process's controlling terminal, native Codex ServerRequests are approved ONLY on the terminal (`ALLOW ONCE`), and
+// process's controlling terminal, native Codex ServerRequests are approved ONLY on the terminal (`ALLOW ONCE` and the request's own code), and
 // the process shuts down cleanly releasing the event-store writer lock.
 
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
@@ -185,8 +185,10 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			expect((await call("prompt/propose", bearer, { message: "Open a synthetic native approval." })).status).toBe(
 				202,
 			);
-			const prompt = /Request: (codex-req:string:srv-req-\d+)[\s\S]*?native-approval> /;
-			const requestId = (await term.waitFor(prompt))[1]!;
+			const prompt =
+				/Request: (codex-req:string:srv-req-\d+)[\s\S]*?Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval> /;
+			const first = await term.waitFor(prompt);
+			const requestId = first[1]!;
 			const rpcId = requestId.split(":").at(-1);
 			const events = (kind: string) => {
 				const log = endoStoreSessionLogV0(root);
@@ -217,12 +219,16 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 			expect((await call("pair/resume", { cookie }, {})).status).toBe(204);
 			expect(replies()).toEqual([]);
 			expect(resolutions()).toEqual([]);
-			expect((await term.waitFor(prompt))[1]).toBe(requestId);
+			let shown = await term.waitFor(prompt);
+			expect(shown[1]).toBe(requestId);
+			// Shown again, it is a new question: the code of the first showing is used up.
+			expect(shown[2]).not.toBe(first[2]);
 
 			if (decision === "accept") {
 				term.type("revoke");
 				await term.waitFor(/no session authority was in effect; the page is no longer paired/);
-				expect((await term.waitFor(prompt))[1]).toBe(requestId);
+				shown = await term.waitFor(prompt);
+				expect(shown[1]).toBe(requestId);
 				expect(replies()).toEqual([]);
 				expect(resolutions()).toEqual([]);
 			}
@@ -231,7 +237,7 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 				{ payload: { reason: "revoked-on-terminal", sends: 1 } },
 			]);
 			if (decision === null) writeFileSync(trigger, "");
-			else term.type(answer);
+			else term.type(answer === "ALLOW ONCE" ? shown[2]! : answer);
 			await expect
 				.poll(resolutions)
 				.toMatchObject([
@@ -369,7 +375,7 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 
 		// Fake Codex emits a native commandExecution approval -> terminal prompts `native-approval>` AND HTTP status shows read-only pendingNativeApprovals!
 		await term.waitFor(/\[NATIVE CODEX APPROVAL REQUEST\]/);
-		await term.waitFor(/native-approval>/);
+		const allow = (await term.waitFor(/Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval>/))[1]!;
 
 		const stPending = readWorkbenchStatus(
 			await (await fetch(`${baseUrl}/api/v0/workbench/status`, { headers: { "x-endo-grant": grant } })).json(),
@@ -378,7 +384,7 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 		expect(stPending.codex!.pendingNativeApprovals).toHaveLength(1);
 
 		// Approve once on controlling terminal.
-		term.type("ALLOW ONCE");
+		term.type(allow);
 
 		// Wait for prompt & turn completion.
 		const deadline = Date.now() + 15_000;

@@ -1096,7 +1096,7 @@ suite("Studio over independently joined CLI processes", () => {
 
 		await sendPrompt(page, "Run a synthetic Codex check.");
 		codex.type((await codex.wait(/(APPROVE PROMPT [a-f0-9]{6})/))[1]!);
-		await codex.wait(/native-approval>/);
+		const allow = (await codex.wait(/Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval>/))[1]!;
 		await page.waitFor(exists(`${rail(c)}[data-state=terminal-approval]`));
 		await showReview(true);
 		await page.waitFor(exists(`[data-kind=native][data-source="${c}"]`));
@@ -1130,7 +1130,7 @@ suite("Studio over independently joined CLI processes", () => {
 		expect(await page.eval<boolean>(`Boolean(${exists(nativeReview)})`)).toBe(true);
 		expect(await page.text(`${rail(c)} .rail-pending`)).toBe("1");
 
-		codex.type("ALLOW ONCE");
+		codex.type(allow);
 		await page.waitFor(exists(`${rail(c)}[data-state=running]`));
 		expect((await discovery()).attachments.map((row) => row.lifecycle)).toEqual(["working", "working"]);
 		await showReview(false);

@@ -307,7 +307,7 @@ it("ACP-L08 & ACP-L09: joins independent Pi, Codex, and ACP CLI processes to one
 		body: { message: "ACP_MULTIPROC_CANARY", nonce: "acp_multiproc_nonce_1" },
 	});
 	expect(acpAck.status).toBe(202);
-	await acp.wait(/native-permission>/);
+	const allow = (await acp.wait(/Type "(ALLOW ONCE \w{4})"[\s\S]*?native-permission>/))[1]!;
 
 	// While ACP is blocked awaiting terminal native permission:
 	// - ACP status shows pendingNativePermissions (paired only; hidden when unpaired).
@@ -362,7 +362,7 @@ it("ACP-L08 & ACP-L09: joins independent Pi, Codex, and ACP CLI processes to one
 	);
 
 	// Resolve ACP native permission on its own controlling terminal.
-	acp.type("ALLOW ONCE");
+	acp.type(allow);
 	await expect
 		.poll(
 			async () =>

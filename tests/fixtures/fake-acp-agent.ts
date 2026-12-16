@@ -498,6 +498,36 @@ const agent = acp
 			while (trigger !== undefined && !existsSync(trigger)) await sleep(10);
 			return { stopReason: "end_turn" as const };
 		}
+		if (mode === "live-permission-replaced") {
+			// Two requests are open at once, so the client queues the second behind the first. The first is then withdrawn and
+			// the second takes its place at the terminal. Each outcome is noted under its own tool call.
+			const withdrawal = new AbortController();
+			const ask = (toolCallId: string, cancellationSignal?: AbortSignal) =>
+				ctx.client
+					.request(
+						acp.methods.client.session.requestPermission,
+						{
+							sessionId,
+							toolCall: { toolCallId, title: toolCallId, kind: "execute" },
+							options: [
+								{ kind: "allow_once", name: "Allow once", optionId: "opt_allow_once" },
+								{ kind: "reject_once", name: "Deny once", optionId: "opt_reject_once" },
+							],
+						},
+						cancellationSignal === undefined ? {} : { cancellationSignal },
+					)
+					.then(
+						(response) => note({ answered: toolCallId, outcome: response.outcome }),
+						(error: { code?: number }) => note({ answered: toolCallId, error: error.code ?? null }),
+					);
+			const first = ask("first_call", withdrawal.signal);
+			const second = ask("second_call");
+			const trigger = process.env.FAKE_ACP_TRIGGER_FILE;
+			while (trigger !== undefined && !existsSync(trigger)) await sleep(5);
+			withdrawal.abort();
+			await Promise.all([first, second]);
+			return { stopReason: "end_turn" as const };
+		}
 		if (mode === "permission-id-reused") {
 			// Written by hand, because an SDK agent never gives two open requests one JSON-RPC id. The second message is another
 			// permission request, a request for a method the client does not serve ("other"), or a permission request sent only

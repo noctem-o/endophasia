@@ -14,7 +14,6 @@
  * never read from a pipe or file.
  */
 
-import { randomInt } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
@@ -45,6 +44,11 @@ import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { ENDO_ACP_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
+import {
+	TERMINAL_PERMISSION_UNBOUND_V0,
+	TerminalPermissionConfirmationsV0,
+	terminalShortCodeV0,
+} from "./terminal-permission.ts";
 import { budgetWords, protectionWords, requireWorkbenchTerminalV0, workbenchAuthorityBudgetV0 } from "./workbench.ts";
 
 const VALUE_FLAGS = new Set([
@@ -63,7 +67,6 @@ const VALUE_FLAGS = new Set([
 ]);
 const REPEATABLE_FLAGS = new Set(["--agent-arg", "--env-pass"]);
 const BOOL_FLAGS = new Set(["--workbench"]);
-const SHORT_CONFIRM_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const ANSI_ESCAPE_SEQUENCES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
@@ -257,14 +260,6 @@ function formatAcpLiveChunkForTerminal(content: unknown): string | null {
 		return `[unsupported content: ${sanitizeTerminalField(rec.type, 32)}]`;
 	}
 	return "[unsupported content]";
-}
-
-function shortCode(): string {
-	let out = "";
-	for (let i = 0; i < 4; i += 1) {
-		out += SHORT_CONFIRM_ALPHABET[randomInt(0, SHORT_CONFIRM_ALPHABET.length)]!;
-	}
-	return out;
 }
 
 const hhmmss = (ms: number): string => new Date(ms).toTimeString().slice(0, 8);
@@ -526,7 +521,7 @@ export function formatAcpOpenErrorV0(error: unknown, agentCommand: string): Erro
 	return new Error(`ACP agent "${safeCmd}" failed to start (${safeDetail}).`, { cause: error });
 }
 
-function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0>[0]): string {
+function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0>[0], allowPhrase: string): string {
 	const optionsText = request.options
 		.map(
 			(opt, i) =>
@@ -544,7 +539,7 @@ function formatPermissionPrompt(request: Parameters<AcpNativePermissionHandlerV0
 		`  Options:\n${optionsText}\n` +
 		persistentNote +
 		`  Note:    Native ACP permissions are authorized ONLY here on the terminal (never from the browser).\n` +
-		`  Type "ALLOW ONCE" to allow once, "CANCEL" to cancel, or anything else to deny once:\n`
+		`  Type "${allowPhrase}" to allow this request once, "CANCEL" to cancel, or anything else to deny once:\n`
 	);
 }
 
@@ -611,22 +606,31 @@ async function runAcpTerminalSession(args: AcpSessionLaunchArgsV0, writer: EndoE
 		);
 	};
 
+	const confirmations = new TerminalPermissionConfirmationsV0();
 	const handleNativePermission: AcpNativePermissionHandlerV0 = (request, signal) => {
 		const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 		return promptQueue.enqueue(
 			async () => {
 				if (shuttingDown || combinedSignal.aborted) return null;
-				write(formatPermissionPrompt(request));
-				try {
-					const answer = (await rl.question("native-permission> ", { signal: combinedSignal })).trim();
-					if (shuttingDown || combinedSignal.aborted || adapter.snapshot().connection.state !== "connected") {
+				for (;;) {
+					const confirmation = confirmations.issue();
+					write(formatPermissionPrompt(request, confirmation.phrase));
+					try {
+						const answer = await rl.question("native-permission> ", { signal: combinedSignal });
+						if (shuttingDown || combinedSignal.aborted || adapter.snapshot().connection.state !== "connected") {
+							return null;
+						}
+						const decision = confirmation.read(answer);
+						if (decision !== "unbound") {
+							return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
+						}
+						write(TERMINAL_PERMISSION_UNBOUND_V0);
+					} catch {
+						endPermissionPromptEndedByAgent(rl, combinedSignal, write);
 						return null;
+					} finally {
+						confirmation.end();
 					}
-					const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-					return buildAcpNativePermissionDecisionV0({ request: request.normalized, decision });
-				} catch {
-					endPermissionPromptEndedByAgent(rl, combinedSignal, write);
-					return null;
 				}
 			},
 			{ preemptRepl: true, signal: combinedSignal, onCancelled: () => null },
@@ -844,49 +848,58 @@ async function runAcpWorkbenchWithWriter(
 	};
 
 	try {
+		const confirmations = new TerminalPermissionConfirmationsV0();
 		const handleNativePermission: AcpNativePermissionHandlerV0 = async (request, signal) => {
 			const combinedSignal = AbortSignal.any([signal, shutdownAbort.signal]);
 			while (!shuttingDown && !rlClosed && !combinedSignal.aborted) {
 				const attempt = await promptQueue.enqueue(
 					async () => {
-						if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
-						const localAbort = new AbortController();
-						nativePromptAbort = localAbort;
-						write(formatPermissionPrompt(request));
-						try {
-							const answer = (
-								await rl.question("native-permission> ", {
-									signal: AbortSignal.any([combinedSignal, localAbort.signal]),
-								})
-							).trim();
+						for (;;) {
 							if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
-							if (answer === "revoke") {
-								revokeControl();
-								return { kind: "preempted" as const };
-							}
-							if (answer === "unjoin" && joinActive) {
-								await joined?.close();
-								return { kind: "preempted" as const };
-							}
-							if (adapter === null || adapter.snapshot().connection.state !== "connected") {
+							const localAbort = new AbortController();
+							nativePromptAbort = localAbort;
+							const confirmation = confirmations.issue();
+							write(formatPermissionPrompt(request, confirmation.phrase));
+							try {
+								const answer = (
+									await rl.question("native-permission> ", {
+										signal: AbortSignal.any([combinedSignal, localAbort.signal]),
+									})
+								).trim();
+								if (shuttingDown || rlClosed || combinedSignal.aborted) return { kind: "aborted" as const };
+								if (answer === "revoke") {
+									revokeControl();
+									return { kind: "preempted" as const };
+								}
+								if (answer === "unjoin" && joinActive) {
+									await joined?.close();
+									return { kind: "preempted" as const };
+								}
+								if (adapter === null || adapter.snapshot().connection.state !== "connected") {
+									return { kind: "aborted" as const };
+								}
+								const decision = confirmation.read(answer);
+								if (decision === "unbound") {
+									write(TERMINAL_PERMISSION_UNBOUND_V0);
+									continue;
+								}
+								return {
+									kind: "decided" as const,
+									decision: buildAcpNativePermissionDecisionV0({ request: request.normalized, decision }),
+								};
+							} catch {
+								if (!shuttingDown && !rlClosed) {
+									rl.write(null, { ctrl: true, name: "u" });
+								}
+								if (localAbort.signal.aborted && !combinedSignal.aborted) {
+									return { kind: "preempted" as const };
+								}
+								endPermissionPromptEndedByAgent(rl, combinedSignal, write);
 								return { kind: "aborted" as const };
+							} finally {
+								confirmation.end();
+								if (nativePromptAbort === localAbort) nativePromptAbort = null;
 							}
-							const decision = answer === "ALLOW ONCE" ? "accept" : answer === "CANCEL" ? "cancel" : "decline";
-							return {
-								kind: "decided" as const,
-								decision: buildAcpNativePermissionDecisionV0({ request: request.normalized, decision }),
-							};
-						} catch {
-							if (!shuttingDown && !rlClosed) {
-								rl.write(null, { ctrl: true, name: "u" });
-							}
-							if (localAbort.signal.aborted && !combinedSignal.aborted) {
-								return { kind: "preempted" as const };
-							}
-							endPermissionPromptEndedByAgent(rl, combinedSignal, write);
-							return { kind: "aborted" as const };
-						} finally {
-							if (nativePromptAbort === localAbort) nativePromptAbort = null;
 						}
 					},
 					{ preemptRepl: true, signal: combinedSignal, onCancelled: () => ({ kind: "aborted" as const }) },
@@ -949,7 +962,7 @@ async function runAcpWorkbenchWithWriter(
 				return promptQueue.enqueue(
 					async () => {
 						if (shuttingDown || rlClosed || combinedSignal.aborted) return { approved: false, reason: "aborted" };
-						const code = args.confirm === "short" ? shortCode() : null;
+						const code = args.confirm === "short" ? terminalShortCodeV0() : null;
 						const fullBody =
 							ctx.fullMessage !== null
 								? `\n--- exact ${ctx.prompt.operation} ---\n${sanitizeAcpTerminalMultilineV0(ctx.fullMessage)}\n--- end ---\n`
@@ -1112,7 +1125,7 @@ async function runAcpWorkbenchWithWriter(
 		}
 		if (args.confirm === "short") {
 			write(
-				"workbench: --confirm short: prompts may be approved by their 4-character code here (native ACP permissions still require ALLOW ONCE).\n",
+				"workbench: --confirm short: prompts may be approved by their 4-character code here (a native ACP permission still needs the whole line it shows).\n",
 			);
 		}
 		const control = broker.sessionControl();

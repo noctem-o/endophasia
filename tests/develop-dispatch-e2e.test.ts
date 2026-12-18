@@ -55,6 +55,10 @@ class Pty {
 	type(line: string): void {
 		this.child.stdin.write(`${line}\r`);
 	}
+	/** Ctrl-C, typed at the terminal: the PTY turns it into SIGINT for the foreground process. */
+	interrupt(): void {
+		this.child.stdin.write("\x03");
+	}
 	kill(): void {
 		if (this.child.exitCode === null) this.child.kill("SIGKILL");
 	}
@@ -298,6 +302,16 @@ describe.skipIf(!hasScript || !haveGit)(
 			expect(replay).toMatchObject({ status: "declined", reason: "Approval phrase did not match." });
 			expect(existsSync(authorizationFile(builderAttempt))).toBe(false);
 
+			// NC: `revoke` typed into an open dispatch question is still `revoke` (the page's pairing and any session authority end),
+			// and the dispatch is declined; it is not taken as a wrong answer and left at that.
+			const revokedBefore = codex.output.length;
+			const revoked = await dispatchOn(codex, builder.assignmentId, builderAttempt, () => "revoke");
+			expect(revoked).toMatchObject({ status: "declined", routeClaimed: false });
+			expect(codex.output.slice(revokedBefore)).toMatch(
+				/no session authority was in effect; the page is no longer paired/,
+			);
+			expect(existsSync(authorizationFile(builderAttempt))).toBe(false);
+
 			// NC: the assignment changes while the question is open (stale revision): the correct phrase is refused at commitment.
 			const stale = await dispatchOn(codex, builder.assignmentId, builderAttempt, (p) => {
 				link(builder.assignmentId, strayAttempt); // an independent, revision-checked change by the operator
@@ -460,8 +474,13 @@ describe.skipIf(!hasScript || !haveGit)(
 
 			// NC: wrong target binding: the builder's assignment (bound to the Codex session) cannot be dispatched from the Pi terminal.
 			const wrongTarget = await dispatchOn(pi, builder.assignmentId, strayAttempt, (p) => p);
-			expect(wrongTarget).toMatchObject({ status: "refused", stage: "plan", routeClaimed: false });
-			expect(wrongTarget.code).toMatch(/session-binding-stale|admission-refused/);
+			// The builder's assignment is for Codex: a Pi session never sends it, whatever it is bound to.
+			expect(wrongTarget).toMatchObject({
+				status: "refused",
+				stage: "plan",
+				code: "harness-mismatch",
+				routeClaimed: false,
+			});
 			expect(existsSync(routeFile(strayAttempt))).toBe(false);
 
 			// NC: wrong reviewer attempt: an attempt not linked to the reviewer's assignment.
@@ -614,8 +633,28 @@ describe.skipIf(!hasScript || !haveGit)(
 			expect(git(reviewerWt, "rev-parse", "HEAD")).toBe(candidateCommit);
 			expect(git(reviewerWt, "status", "--porcelain")).toBe("");
 
+			// NC, after the records above are checked: on the Pi terminal too, `revoke` typed into an open dispatch question is read as
+			// `revoke` and declines it. Then the terminal ending (Ctrl-C) while a dispatch question is open declines it cleanly: no
+			// outcome is reported as unknown, and nothing is claimed, recorded or sent.
+			const lateAttempt = prepare("Asked for on the Pi terminal and never approved.");
+			link(reviewer.assignmentId, lateAttempt);
+			const piRevokedBefore = pi.output.length;
+			const piRevoked = await dispatchOn(pi, reviewer.assignmentId, lateAttempt, () => "revoke");
+			expect(piRevoked).toMatchObject({ status: "declined", routeClaimed: false });
+			expect(pi.output.slice(piRevokedBefore)).toContain(
+				"no session control was in effect. That dispatch was declined.",
+			);
+			pi.type(`dispatch ${reviewer.assignmentId} ${lateAttempt}`);
+			await pi.waitFor(PHRASE);
+			const interruptedAt = pi.output.length;
+			pi.interrupt();
+			await Promise.race([pi.exit, sleep(30_000)]);
+			expect(pi.child.exitCode ?? pi.child.signalCode).not.toBeNull();
+			expect(pi.output.slice(interruptedAt)).not.toContain("dispatch failed before an outcome was known");
+			expect(existsSync(routeFile(lateAttempt))).toBe(false);
+			expect(existsSync(authorizationFile(lateAttempt))).toBe(false);
+
 			codex.type("quit");
-			pi.type("quit");
 		}, 300_000);
 	},
 );

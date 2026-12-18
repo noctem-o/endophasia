@@ -12,6 +12,7 @@ import { CodexDevelopAdapterV0 } from "../adapters/codex/develop-adapter.ts";
 import {
 	ENDO_TERMINAL_DISPATCH_ACP_REFUSAL_V0,
 	type EndoTerminalDispatchAskV0,
+	endoCodexReadOnlyObserverV0,
 	endoTerminalDispatchQuestionV0,
 	endoTerminalDispatchReportV0,
 	parseEndoTerminalDispatchLineV0,
@@ -45,7 +46,15 @@ function git(cwd: string, ...args: string[]): string {
 	return r.stdout.trim();
 }
 
-async function fixture(scenario = "default") {
+interface FixtureOptionsV0 {
+	intended?: "pi" | "codex" | "any" | null;
+	accessIntent?: "read-write-intended" | "read-only-intended";
+	sandboxMode?: "read-only" | "workspace-write";
+	/** Bind the assignment to this Codex session first (default true). */
+	bind?: boolean;
+}
+
+async function fixture(scenario = "default", opts: FixtureOptionsV0 = {}) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "endo-dispatch-terminal-")));
 	cleanups.push(() => rmSync(base, { recursive: true, force: true }));
 	const root = join(base, "store");
@@ -80,6 +89,7 @@ async function fixture(scenario = "default") {
 		projectScope: repo,
 		executable: FAKE_CODEX,
 		env: { ...env, FAKE_CODEX_SCENARIO: scenario },
+		...(opts.sandboxMode === undefined ? {} : { sandboxMode: opts.sandboxMode }),
 		fingerprint: check.fingerprint,
 		capabilityState: check.capabilityState,
 	});
@@ -93,11 +103,15 @@ async function fixture(scenario = "default") {
 		expectedTaskRevision: 0,
 		projectId: project.value.id,
 		taskId: task.value.id,
-		participant: { participantId: "codex-builder", role: "builder", intendedHarnessFamily: "codex" },
+		participant: {
+			participantId: "codex-participant",
+			role: opts.accessIntent === "read-only-intended" ? "reviewer" : "builder",
+			intendedHarnessFamily: opts.intended === undefined ? "codex" : opts.intended,
+		},
 		workspace: {
 			worktreePath: realpathSync(repo),
 			registration: "project-path",
-			accessIntent: "read-write-intended",
+			accessIntent: opts.accessIntent ?? "read-write-intended",
 			pathHints: [],
 			allowSharedWorktree: false,
 		},
@@ -105,15 +119,19 @@ async function fixture(scenario = "default") {
 	});
 	if (!created.ok) throw new Error(created.code);
 	const d = adapter.describe();
-	const bound = coord.associateSession(created.value.assignmentId, created.value.revision, {
-		source: "codex-live",
-		sessionKey: endoAdapterSessionKeyV0(d.session) as string,
-		attachmentId: d.attachment.attachmentId,
-		instanceId: d.attachment.instanceId,
-		runtimeFingerprintId: d.runtimeFingerprint.status === "identified" ? d.runtimeFingerprint.fingerprintId : null,
-	});
-	if (!bound.ok) throw new Error(bound.code);
-	const linked = coord.linkAttempt(bound.value.assignmentId, bound.value.revision, prepared.value.id);
+	let current = { assignmentId: created.value.assignmentId, revision: created.value.revision };
+	if (opts.bind !== false) {
+		const bound = coord.associateSession(current.assignmentId, current.revision, {
+			source: "codex-live",
+			sessionKey: endoAdapterSessionKeyV0(d.session) as string,
+			attachmentId: d.attachment.attachmentId,
+			instanceId: d.attachment.instanceId,
+			runtimeFingerprintId: d.runtimeFingerprint.status === "identified" ? d.runtimeFingerprint.fingerprintId : null,
+		});
+		if (!bound.ok) throw new Error(bound.code);
+		current = { assignmentId: bound.value.assignmentId, revision: bound.value.revision };
+	}
+	const linked = coord.linkAttempt(current.assignmentId, current.revision, prepared.value.id);
 	if (!linked.ok) throw new Error(linked.code);
 	const routeFile = join(root, "develop", "attempt-routes", `${prepared.value.id}.route.json`);
 	const authFile = join(root, "develop", "adapter-authorizations", `${prepared.value.id}.authorized.json`);
@@ -320,12 +338,119 @@ describe.skipIf(!haveGit)("ENDOPHASIA-DISPATCH-001: terminal dispatch controls",
 				request: { kind: "prompt", message: "" },
 				payloadDigest: "",
 				requiredPhrase: "APPROVE ATTEMPT abcdef",
+				accessEnforcement: "read-only-not-enforceable",
 			},
 			Date.now(),
 		);
 		expect(fake).toContain("line one\nline two\\x1b[31m red \\u202e rtl");
 		expect(fake).toContain("session     s\\x0afake line");
+		expect(fake).toContain("access      read-only INTENDED, NOT ENFORCED");
 		expect(fake).not.toMatch(/[\u001b\u202e]/);
+	});
+
+	const neverAsked: EndoTerminalDispatchAskV0 = async () => {
+		throw new Error("the operator must not be asked");
+	};
+
+	it("an assignment for another harness is refused before asking, whether or not it is bound", async () => {
+		for (const bind of [false, true]) {
+			const f = await fixture("default", { intended: "pi", bind });
+			const out = await runEndoTerminalDispatchV0({
+				root: f.root,
+				adapter: f.adapter,
+				assignmentId: f.assignmentId,
+				attemptId: f.attemptId,
+				via: "controlling-terminal",
+				signal: new AbortController().signal,
+				ask: neverAsked,
+			});
+			expect(out).toMatchObject({ status: "refused", stage: "plan", code: "harness-mismatch", routeClaimed: false });
+			expect(existsSync(f.routeFile)).toBe(false);
+			expect(existsSync(f.authFile)).toBe(false);
+		}
+		// `any` is for any harness.
+		const any = await fixture("default", { intended: "any" });
+		const out = await runEndoTerminalDispatchV0({
+			root: any.root,
+			adapter: any.adapter,
+			assignmentId: any.assignmentId,
+			attemptId: any.attemptId,
+			via: "controlling-terminal",
+			signal: new AbortController().signal,
+			ask: async () => "no",
+		});
+		expect(out).toMatchObject({ status: "declined" });
+	});
+
+	it("a read-only assignment is refused on a writable Codex sandbox, and on Codex with no observation, before asking", async () => {
+		const writable = await fixture("default", { accessIntent: "read-only-intended", sandboxMode: "workspace-write" });
+		const observed = await runEndoTerminalDispatchV0({
+			root: writable.root,
+			adapter: writable.adapter,
+			assignmentId: writable.assignmentId,
+			attemptId: writable.attemptId,
+			via: "controlling-terminal",
+			signal: new AbortController().signal,
+			observeReadOnly: endoCodexReadOnlyObserverV0(() => writable.adapter.liveView()),
+			ask: neverAsked,
+		});
+		expect(observed).toMatchObject({
+			status: "refused",
+			stage: "plan",
+			code: "access-not-enforced",
+			routeClaimed: false,
+		});
+		// A caller that passes no observation does not get a Codex read-only dispatch either: Codex can be observed, so it must be.
+		const unobserved = await runEndoTerminalDispatchV0({
+			root: writable.root,
+			adapter: writable.adapter,
+			assignmentId: writable.assignmentId,
+			attemptId: writable.attemptId,
+			via: "controlling-terminal",
+			signal: new AbortController().signal,
+			ask: neverAsked,
+		});
+		expect(unobserved).toMatchObject({ status: "refused", stage: "plan", code: "access-not-enforced" });
+		expect(existsSync(writable.routeFile)).toBe(false);
+		expect(existsSync(writable.authFile)).toBe(false);
+	});
+
+	it("a read-only assignment on a Codex session observed read-only says so in the question and can be sent", async () => {
+		const f = await fixture("default", { accessIntent: "read-only-intended", sandboxMode: "read-only" });
+		let shown = "";
+		const out = await runEndoTerminalDispatchV0({
+			root: f.root,
+			adapter: f.adapter,
+			assignmentId: f.assignmentId,
+			attemptId: f.attemptId,
+			via: "controlling-terminal",
+			signal: new AbortController().signal,
+			observeReadOnly: endoCodexReadOnlyObserverV0(() => f.adapter.liveView()),
+			ask: async (text) => {
+				shown = text;
+				return phraseIn(text);
+			},
+		});
+		expect(shown).toContain("access      read-only, observed: this session's own sandbox reports read-only");
+		expect(out).toMatchObject({ status: "accepted", stage: "transport", routeClaimed: true });
+	});
+
+	it("a route record that cannot be read is refused before asking; it is never taken as absent", async () => {
+		const f = await fixture();
+		mkdirSync(join(f.root, "develop", "attempt-routes"), { recursive: true });
+		writeFileSync(f.routeFile, "{ not json");
+		const out = await runEndoTerminalDispatchV0({
+			root: f.root,
+			adapter: f.adapter,
+			assignmentId: f.assignmentId,
+			attemptId: f.attemptId,
+			via: "controlling-terminal",
+			signal: new AbortController().signal,
+			ask: neverAsked,
+		});
+		expect(out).toMatchObject({ status: "refused", stage: "plan", code: "unreadable", routeClaimed: false });
+		expect(existsSync(f.authFile)).toBe(false);
+		expect(readFileSync(f.routeFile, "utf8")).toBe("{ not json");
 	});
 
 	it("the ACP refusal is typed and says nothing was read, recorded or sent", () => {

@@ -38,6 +38,7 @@ import {
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
 import {
 	ENDO_TERMINAL_DISPATCH_USAGE_V0,
+	endoCodexReadOnlyObserverV0,
 	endoTerminalBindingWordsV0,
 	endoTerminalDispatchReportV0,
 	parseEndoTerminalDispatchLineV0,
@@ -576,6 +577,7 @@ async function runCodexWorkbenchWithWriter(
 	let promptQueue: Promise<unknown> = Promise.resolve();
 	let replPromptAbort: AbortController | null = null;
 	let nativePromptAbort: AbortController | null = null;
+	let dispatchPromptAbort: AbortController | null = null;
 	let pendingUrgentPrompts = 0;
 	let shuttingDown = false;
 	let rlClosed = false;
@@ -621,6 +623,8 @@ async function runCodexWorkbenchWithWriter(
 			}
 			if (preemptNative) {
 				nativePromptAbort?.abort("preempted-by-stop");
+				// A STOP never waits behind a dispatch question: the question ends, declined, and nothing is sent.
+				dispatchPromptAbort?.abort("preempted-by-stop");
 			}
 			const run = async (): Promise<T> => {
 				try {
@@ -999,19 +1003,40 @@ async function runCodexWorkbenchWithWriter(
 					attemptId: dispatchLine.attemptId,
 					via: "controlling-terminal",
 					signal: shutdownAbort.signal,
+					// Codex's effective sandbox, as Codex itself reported it when the thread started: what a read-only reviewer needs.
+					observeReadOnly: endoCodexReadOnlyObserverV0(() => liveAdapter.liveView()),
 					ask: (text, signal) =>
 						enqueuePrompt(async () => {
-							const combined = AbortSignal.any([signal, shutdownAbort.signal]);
-							if (shuttingDown || rlClosed || combined.aborted) return null;
-							write(text);
+							const localAbort = new AbortController();
+							dispatchPromptAbort = localAbort;
+							const combined = AbortSignal.any([signal, shutdownAbort.signal, localAbort.signal]);
 							try {
-								return await rl.question("dispatch-approval> ", { signal: combined });
+								if (shuttingDown || rlClosed || combined.aborted) return null;
+								write(text);
+								const answer = await rl.question("dispatch-approval> ", { signal: combined });
+								// `revoke` and `unjoin` typed while this question is open are read by it, not by the command loop. They still
+								// mean what they say, as at every other question here; the dispatch is declined.
+								if (answer.trim() === "revoke") {
+									revokeControl();
+									return null;
+								}
+								if (answer.trim() === "unjoin" && joinActive) {
+									await joined?.close();
+									return null;
+								}
+								return answer;
 							} catch {
 								if (!shuttingDown && !rlClosed) {
 									rl.write(null, { ctrl: true, name: "u" });
-									write("\nworkbench: that dispatch question ended without confirmation.\n");
+									write(
+										localAbort.signal.aborted
+											? "\nworkbench: that dispatch question was cancelled, unapproved, because a stop was requested. Nothing was sent.\n"
+											: "\nworkbench: that dispatch question ended without confirmation.\n",
+									);
 								}
 								return null;
+							} finally {
+								if (dispatchPromptAbort === localAbort) dispatchPromptAbort = null;
 							}
 						}, true),
 				});

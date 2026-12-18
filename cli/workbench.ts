@@ -226,7 +226,10 @@ export async function startWorkbenchV0(
 	// complete into the next question's answer. The next question is compared to its own exact phrase, which carries its operation and
 	// digest, so even a complete stale phrase could only ever decline it.
 	let questioning: Promise<unknown> = Promise.resolve();
+	// An open dispatch question (`dispatch <assignmentId> <attemptId>` below), so a STOP never waits behind it.
+	let dispatchQuestion: AbortController | null = null;
 	const approver: WorkbenchApproverV0 = (request, signal) => {
+		if (request.operation === "stop") dispatchQuestion?.abort("superseded-by-stop");
 		const asked = questioning.then(() => ask(request, signal));
 		questioning = asked.catch(() => {});
 		return asked;
@@ -534,11 +537,17 @@ export async function startWorkbenchV0(
 	}
 	// `dispatch <assignmentId> <attemptId>` (ENDOPHASIA-DISPATCH-001): an assignment-linked attempt, through the governed dispatcher with
 	// this session's own adapter. Its phrase is asked here, one question at a time with every other approval; nothing else answers it.
+	// Ended by the session exiting, the workbench stopping, or this terminal's input closing: a question can outlive none of them.
 	const dispatchClosed = new AbortController();
+	let inputClosed = false;
 	void session.exited().then(
 		() => dispatchClosed.abort(),
 		() => dispatchClosed.abort(),
 	);
+	input.once("close", () => {
+		inputClosed = true;
+		dispatchClosed.abort();
+	});
 	const dispatchAssignment = async (assignmentId: string, attemptId: string): Promise<void> => {
 		try {
 			const outcome = await runEndoTerminalDispatchV0({
@@ -550,14 +559,35 @@ export async function startWorkbenchV0(
 				signal: dispatchClosed.signal,
 				ask: (text, signal) => {
 					const asked = questioning.then(async () => {
-						if (signal.aborted) return null;
+						if (signal.aborted || inputClosed) return null;
+						const local = new AbortController();
+						dispatchQuestion = local;
 						write(text);
 						try {
-							return await input.question("> ", { signal });
+							const answer = await input.question("> ", { signal: AbortSignal.any([signal, local.signal]) });
+							// `revoke` and `unjoin` typed while this question is open are read by it, not by the line handler below. They
+							// still mean what they say, as at every other question here; the dispatch is declined.
+							if (answer.trim() === "revoke") {
+								if (!broker.revokeSessionControl())
+									write("workbench: no session control was in effect. That dispatch was declined.\n");
+								return null;
+							}
+							if (answer.trim() === "unjoin" && joinActive) {
+								void joined?.close();
+								return null;
+							}
+							return answer;
 						} catch {
+							if (inputClosed || dispatchClosed.signal.aborted) return null;
 							input.write(null, { ctrl: true, name: "u" });
-							write("\nworkbench: that dispatch question ended without confirmation.\n");
+							write(
+								local.signal.aborted
+									? "\nworkbench: that dispatch question was cancelled, unapproved, because a stop was requested. Nothing was sent.\n"
+									: "\nworkbench: that dispatch question ended without confirmation.\n",
+							);
 							return null;
+						} finally {
+							if (dispatchQuestion === local) dispatchQuestion = null;
 						}
 					});
 					questioning = asked.catch(() => {});
@@ -670,6 +700,7 @@ export async function startWorkbenchV0(
 		address: launched === undefined ? null : `${launched.server.baseUrl}/`,
 		broker,
 		stop: async () => {
+			dispatchClosed.abort();
 			await joined?.close();
 			await broker.dispose();
 			input.close();

@@ -11,6 +11,7 @@ import {
 	dispatchEndoAssignmentAttemptV0,
 	type EndoAssignmentDispatchOutcomeV0,
 	type EndoAssignmentDispatchPlanV0,
+	type EndoAssignmentReadOnlyObserverV0,
 } from "../adapters/develop/assignment-dispatch.ts";
 import { endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
 import type { EndoDevelopLiveAdapterV0 } from "../runtime/contracts/develop-adapter.ts";
@@ -58,6 +59,13 @@ const clip = (value: string, max: number): string => value.replace(UNSAFE_FIELD,
 const clipMultiline = (value: string, max: number): string =>
 	value.replace(/\r\n/g, "\n").replace(UNSAFE_MULTILINE, escapeChar).slice(0, max);
 
+const ACCESS_WORDS: Record<EndoAssignmentDispatchPlanV0["accessEnforcement"], string> = {
+	"read-write": "read-write intended",
+	"read-only-observed": "read-only, observed: this session's own sandbox reports read-only",
+	"read-only-not-enforceable":
+		"read-only INTENDED, NOT ENFORCED: this harness has no read-only boundary, so the session can still write to this worktree",
+};
+
 /** The plan, whole, as the operator reads it before typing the phrase. The brief is the exact prompt that would be sent. */
 export function endoTerminalDispatchQuestionV0(plan: EndoAssignmentDispatchPlanV0, expiresAtMs: number): string {
 	const hhmmss = new Date(expiresAtMs).toTimeString().slice(0, 8);
@@ -71,6 +79,7 @@ export function endoTerminalDispatchQuestionV0(plan: EndoAssignmentDispatchPlanV
 		`session     ${clip(plan.sessionKey, 200)}`,
 		`attachment  ${clip(plan.attachmentId, 120)}  instance ${clip(plan.instanceId, 80)}`,
 		`worktree    ${clip(plan.worktreePath, 400)}`,
+		`access      ${ACCESS_WORDS[plan.accessEnforcement]}`,
 		`proposal    ${plan.proposalDigest}`,
 		`expires     ${hhmmss}`,
 		"--- the exact brief, sent as the prompt ---",
@@ -81,6 +90,22 @@ export function endoTerminalDispatchQuestionV0(plan: EndoAssignmentDispatchPlanV
 		`Type ${plan.requiredPhrase} to send exactly this brief; anything else declines.`,
 		"",
 	].join("\n");
+}
+
+/**
+ * Codex's own read-only observation, for a read-only-intended assignment: the effective sandbox Codex reported when its thread started
+ * (`adapters/codex/checks.ts` verifies it against what was asked). `true` only for `readOnly`; `null` before any thread policy is known.
+ */
+export function endoCodexReadOnlyObserverV0(
+	view: () => {
+		effectivePolicy: { sandbox: unknown } | null;
+	},
+): EndoAssignmentReadOnlyObserverV0 {
+	return () => {
+		const sandbox = view().effectivePolicy?.sandbox;
+		if (typeof sandbox !== "object" || sandbox === null || !("type" in sandbox)) return null;
+		return sandbox.type === "readOnly";
+	};
 }
 
 /**
@@ -97,6 +122,8 @@ export async function runEndoTerminalDispatchV0(options: {
 	ask: EndoTerminalDispatchAskV0;
 	via: "controlling-terminal" | "workbench-terminal";
 	signal: AbortSignal;
+	/** This session's own read-only observation (Codex); a harness with none (Pi) passes nothing. */
+	observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
 	approvalWindowMs?: number;
 	now?: () => number;
 }): Promise<EndoAssignmentDispatchOutcomeV0> {
@@ -117,11 +144,24 @@ export async function runEndoTerminalDispatchV0(options: {
 			routeClaimed: false,
 			authorizationWritten: false,
 		};
+	// A route record that cannot be read is never taken as absent: refuse before asking, as the in-lock claim would.
+	if (route.state === "problem")
+		return {
+			status: "refused",
+			stage: "plan",
+			attemptId: options.attemptId,
+			assignmentId: options.assignmentId,
+			code: "unreadable",
+			detail: `attempt route record could not be read (${route.reason}); nothing was asked or sent`,
+			routeClaimed: false,
+			authorizationWritten: false,
+		};
 	return dispatchEndoAssignmentAttemptV0({
 		root: options.root,
 		assignmentId: options.assignmentId,
 		attemptId: options.attemptId,
 		adapter: options.adapter,
+		...(options.observeReadOnly === undefined ? {} : { observeReadOnly: options.observeReadOnly }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		approve: async (plan) => {
 			if (options.signal.aborted) return { approved: false, reason: "aborted" };
@@ -195,7 +235,7 @@ export function endoTerminalBindingWordsV0(adapter: EndoDevelopLiveAdapterV0): s
 	if (sessionKey === null) return "binding: this session has no established session key yet, so it cannot be bound.";
 	const fingerprint = d.runtimeFingerprint.status === "identified" ? d.runtimeFingerprint.fingerprintId : null;
 	return [
-		`binding: ${d.harness.family} ${d.session.source} in ${d.attachment.projectScope ?? "(no workspace)"}`,
-		`  endo assign bind --assignment <id> --revision <n> --source ${d.session.source} --session-key ${sessionKey} --attachment ${d.attachment.attachmentId} --instance ${d.attachment.instanceId}${fingerprint === null ? "" : ` --fingerprint ${fingerprint}`}`,
+		`binding: ${clip(d.harness.family, 40)} ${clip(d.session.source, 40)} in ${d.attachment.projectScope === null ? "(no workspace)" : clip(d.attachment.projectScope, 400)}`,
+		`  endo assign bind --assignment <id> --revision <n> --source ${clip(d.session.source, 40)} --session-key ${clip(sessionKey, 200)} --attachment ${clip(d.attachment.attachmentId, 120)} --instance ${clip(d.attachment.instanceId, 80)}${fingerprint === null ? "" : ` --fingerprint ${clip(fingerprint, 120)}`}`,
 	].join("\n");
 }

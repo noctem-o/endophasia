@@ -71,6 +71,10 @@
   random per-plan code (it was the first 8 hex digits of the proposal digest, which could be computed in advance), and a read-only
   assignment that targets a candidate is dispatched only into a clean worktree whose HEAD is that candidate's commit
   (`target-candidate-mismatch`, checked before the question and again after approval; an observation, not an enforcement).
+  An assignment is sent only by a session of the harness it names (`harness-mismatch`, bound or not). A read-only assignment
+  on Codex is sent only into a sandbox Codex reports as read-only (`access-not-enforced` otherwise); Pi has no read-only boundary,
+  so on Pi the question says read-only is intended but not enforced. `revoke` and `unjoin` typed into an open dispatch question
+  still do what they say; a STOP from the page, the workbench stopping, or the terminal closing ends the question declined.
   A provider-free end-to-end test (`tests/develop-dispatch-e2e.test.ts`) runs a Codex builder and a Pi reviewer through real CLI
   processes and keeps dispatch, candidate, receipt, review and status separate.
 

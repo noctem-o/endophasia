@@ -17,12 +17,14 @@ import {
 	existsSync,
 	linkSync,
 	mkdirSync,
+	realpathSync,
 	renameSync,
 	symlinkSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { createServer } from "node:net";
+import { homedir, userInfo } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -137,9 +139,9 @@ describe("endophasia-status plugin against a mocked OpenClaw boundary", () => {
 			file: call.args[call.args.indexOf("--") + 1],
 			args: call.args.slice(call.args.indexOf("--") + 2),
 		}).toEqual({
-			file: process.execPath,
+			file: realpathSync(process.execPath),
 			args: [
-				CLI,
+				realpathSync(CLI),
 				"coordinator",
 				"status",
 				"--quiet",
@@ -447,21 +449,23 @@ describe("endophasia-status plugin end to end (real CLI, real store)", () => {
 			mkdirSync(join(scratch, "unrequested-project"), { recursive: true });
 			writeFileSync(join(scratch, "unrequested-project", "secret.txt"), "canary");
 			mkdirSync(code, { recursive: true });
+			writeFileSync(join(code, "package.json"), "{}");
 			const probe = join(code, "probe.mjs");
 			const c = validateEndophasiaStatusConfigV0({
 				...config({ storeRoot: store, projects: [{ id: PROJECT, root: project }] }),
 				endo: { node: process.execPath, entry: probe },
 			});
 			const cmd = endophasiaStatusCommandV0(c, [PROJECT]);
-			// bwrap creates the parent directories of a bind it was given, so a node prefix under the home directory (nvm) leaves a
-			// skeleton of the home inside: the home exists there, holding only the first component of each such bind (".nvm").
-			// What must not be there is anything else of the home, and the credential must not be readable.
+			// bwrap creates the parent directories of a bind it was given, so a node binary under the home directory (nvm) leaves a
+			// skeleton of the home inside. The expected skeleton is derived from this test's own layout, never from the command: every
+			// path this test configures is under `scratch`, and the only other bind is the running node binary itself. Anything else of
+			// the home inside fails the control, and the credential must not be readable.
 			const home = homedir();
 			const skeleton = [
 				...new Set(
-					cmd.args.flatMap((x, i) => {
-						const rel = x === "--ro-bind" ? relative(home, cmd.args[i + 1]!) : "..";
-						return rel === "" || rel.startsWith("..") ? [] : [rel.split(sep)[0]!];
+					[realpathSync(process.execPath), scratch].flatMap((path) => {
+						const rel = relative(home, path);
+						return path.startsWith("/usr/") || rel === "" || rel.startsWith("..") ? [] : [rel.split(sep)[0]!];
 					}),
 				),
 			];
@@ -477,6 +481,7 @@ describe("endophasia-status plugin end to end (real CLI, real store)", () => {
 			writeFileSync(
 				probe,
 				[
+					'import { spawnSync } from "node:child_process";',
 					'import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";',
 					`const p = ${JSON.stringify(paths)};`,
 					"let write = 'written';",
@@ -485,145 +490,265 @@ describe("endophasia-status plugin end to end (real CLI, real store)", () => {
 					"let credential = 'read';",
 					"try { readFileSync(p.credential, 'utf8'); } catch (e) { credential = e.code; }",
 					"const homeBeyondSkeleton = existsSync(p.hostHome) ? readdirSync(p.hostHome).filter((n) => !p.skeleton.includes(n)) : [];",
+					"const userns = existsSync('/usr/bin/unshare') ? spawnSync('/usr/bin/unshare', ['-Ur', 'true']).status : 'no-unshare';",
+					"const capEff = /CapEff:\\s*(\\w+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1];",
 					"const interfaces = Object.keys((await import('node:os')).networkInterfaces()).sort();",
-					"console.log(JSON.stringify({ write, seen, credential, homeBeyondSkeleton, interfaces, env: Object.keys(process.env).sort(), store: readFileSync(p.storeFile, 'utf8') }));",
+					"console.log(JSON.stringify({ write, seen, credential, homeBeyondSkeleton, userns, capEff, interfaces, env: Object.keys(process.env).sort(), store: readFileSync(p.storeFile, 'utf8') }));",
 				].join("\n"),
 			);
-			const run = spawnSync(cmd.file, cmd.args, { env: cmd.env, encoding: "utf8" });
-			expect(run.status, run.stderr).toBe(0);
-			const inside = JSON.parse(run.stdout) as {
+			type Inside = {
 				write: string;
 				seen: Record<string, boolean>;
 				credential: string;
 				homeBeyondSkeleton: string[];
+				userns: number | null | string;
+				capEff: string;
 				interfaces: string[];
 				env: string[];
 				store: string;
 			};
-			expect(inside.write).toBe("EROFS");
-			expect(inside.store).toBe("{}");
-			expect(inside.seen).toEqual({ storeFile: true, control: false, unrequested: false });
-			expect(inside.credential).toBe("ENOENT");
-			expect(inside.homeBeyondSkeleton).toEqual([]);
-			expect(inside.interfaces.filter((i) => i !== "lo")).toEqual([]);
-			expect(inside.env).toEqual(["HOME", "LANG", "PATH"].concat(inside.env.includes("PWD") ? ["PWD"] : []).sort());
+			const runInside = (args: string[]) => {
+				const run = spawnSync(cmd.file, args, { env: cmd.env, encoding: "utf8" });
+				expect(run.status, run.stderr).toBe(0);
+				return JSON.parse(run.stdout) as Inside;
+			};
+			const confined = (inside: Inside) => {
+				expect(inside.write).toBe("EROFS");
+				expect(inside.store).toBe("{}");
+				expect(inside.seen).toEqual({ storeFile: true, control: false, unrequested: false });
+				expect(inside.credential).toBe("ENOENT");
+				expect(inside.homeBeyondSkeleton).toEqual([]);
+				// No nested user namespace and no capabilities (--unshare-user --disable-userns --cap-drop ALL).
+				expect(inside.userns).not.toBe(0);
+				expect(inside.capEff).toMatch(/^0+$/);
+				expect(inside.interfaces.filter((i) => i !== "lo")).toEqual([]);
+				expect(inside.env).toEqual(
+					["HOME", "LANG", "PATH"].concat(inside.env.includes("PWD") ? ["PWD"] : []).sort(),
+				);
+			};
+			confined(runInside(cmd.args));
+			// Mutation: a launcher bug that bound a directory of the home (here a synthetic stand-in for ~/.config) must fail the
+			// control, which a skeleton taken from the command's own binds would have accepted.
+			const standIn = join(scratch, "config-stand-in");
+			mkdirSync(standIn);
+			const mutated = [...cmd.args];
+			mutated.splice(mutated.indexOf("--"), 0, "--ro-bind", standIn, join(home, ".config"));
+			const leaked = runInside(mutated);
+			expect(leaked.homeBeyondSkeleton).toEqual([".config"]);
+			expect(() => confined(leaked)).toThrow();
 			// Control for the control: outside the sandbox the same probe writes and sees every one of those paths.
 			const outside = spawnSync(process.execPath, [probe], { env: cmd.env, encoding: "utf8" });
-			const seenOutside = JSON.parse(outside.stdout) as typeof inside;
+			const seenOutside = JSON.parse(outside.stdout) as Inside;
 			expect(seenOutside.write).toBe("written");
 			expect(seenOutside.seen).toEqual({ storeFile: true, control: true, unrequested: true });
 			expect(seenOutside.credential).toBe("read");
 			// A count, not the names: the real home's listing is not test output.
 			expect(seenOutside.homeBeyondSkeleton.length).toBeGreaterThan(0);
+			expect(seenOutside.userns).toBe(0);
 			expect(seenOutside.interfaces.some((i) => i !== "lo")).toBe(true);
 		},
 	);
 });
 
-describe("endophasia-status sandbox never mounts the home directory, ~/.local or / (F-03)", () => {
+describe("endophasia-status sandbox never mounts the home directory, its XDG or credential directories, the store or / (F-03)", () => {
 	const SENTINEL = "F03-SENTINEL-synthetic-not-a-credential";
 
-	/** A pure host view: only `files` exist, nothing is a symlink, and `real` maps through `reals`. */
-	function fakeHost(home: string, files: string[], reals: Record<string, string> = {}): EndophasiaHostViewV0 {
+	/** A pure host view: only `files` exist (as files) and `dirs` as directories, nothing is a symlink, and `real` maps through `reals`. */
+	function fakeHost(
+		homes: string[],
+		files: string[],
+		o: { reals?: Record<string, string>; dirs?: string[]; env?: Record<string, string> } = {},
+	): EndophasiaHostViewV0 {
 		return {
-			exists: (p) => files.includes(p),
+			exists: (p) => files.includes(p) || (o.dirs ?? []).includes(p),
 			link: () => null,
-			kind: () => "missing",
-			real: (p) => reals[p] ?? p,
-			home: () => home,
+			kind: (p) => ((o.dirs ?? []).includes(p) ? "directory" : files.includes(p) ? "other" : "missing"),
+			real: (p) => o.reals?.[p] ?? p,
+			homes: () => homes,
+			env: () => o.env ?? {},
 		};
 	}
 
-	const pureRead = (endo: { node: string; entry: string }, host: EndophasiaHostViewV0) => {
+	const pureRead = (endo: { node: string; entry: string }, host: EndophasiaHostViewV0, storeRoot = "/store") => {
 		const { calls, run } = recorder();
 		const read = readEndophasiaStatusV0(
-			validateEndophasiaStatusConfigV0(config({ endo, projects: [{ id: PROJECT, root: "/repo/alpha" }] })),
+			validateEndophasiaStatusConfigV0(
+				config({ endo, storeRoot, projects: [{ id: PROJECT, root: "/repo/alpha" }] }),
+			),
 			[PROJECT],
 			{ run, host },
 		);
 		return { calls, read };
 	};
+	const command = (endo: { node: string; entry: string }, host: EndophasiaHostViewV0, storeRoot = "/store") => {
+		const a = endophasiaStatusCommandV0(
+			validateEndophasiaStatusConfigV0(config({ endo, storeRoot })),
+			[PROJECT],
+			host,
+		).args;
+		return {
+			binds: a.flatMap((x, i) => (x === "--ro-bind" ? [a[i + 1]] : [])),
+			exec: a.slice(a.indexOf("--") + 1, a.indexOf("--") + 3),
+			args: a,
+		};
+	};
+	const endoPackage = ["/opt/endo/package.json", "/opt/endo/node_modules"];
 
-	it("refuses a node prefix that is, or contains, the home directory, ~/.local or / before launch", async () => {
+	it("binds only the resolved node binary, never its install prefix, and executes that resolved path", () => {
+		const host = fakeHost(["/home/op"], endoPackage, {
+			reals: { "/home/op/bin/node-link": "/home/op/.nvm/versions/node/v22.19.0/bin/node" },
+		});
 		const entry = "/opt/endo/cli/index.ts";
-		const code = ["/opt/endo/package.json", "/opt/endo/node_modules"];
-		for (const [node, reals] of [
-			["/home/op/bin/node", {}],
-			["/home/op/.local/bin/node", {}],
-			["/bin/node", {}], // a non-merged /bin: the prefix is /
-			["/home/node", {}], // the prefix /home contains the home directory
-			["/opt/node/bin/node", { "/opt/node/bin/node": "/data/op/bin/node", "/home/op": "/data/op" }], // a symlinked home
+		for (const node of [
+			"/home/op/bin/node",
+			"/home/op/.local/bin/node",
+			"/home/op/.local/share/bin/node",
+			"/home/op/.config/bin/node",
+			"/home/op/.nvm/versions/node/v22.19.0/bin/node",
+			"/opt/node/bin/node",
+		]) {
+			const cmd = command({ node, entry }, host);
+			expect(cmd.binds, node).toEqual(["/usr", node, "/opt/endo", "/repo/alpha"]);
+			expect(cmd.exec, node).toEqual([node, entry]);
+		}
+		expect(command({ node: "/usr/bin/node", entry }, host).binds).toEqual(["/usr", "/opt/endo", "/repo/alpha"]);
+		// A symlinked node is bound and executed at its resolved path, which is the one that exists inside (F-03 F3).
+		const linked = command({ node: "/home/op/bin/node-link", entry }, host);
+		expect(linked.binds).toEqual([
+			"/usr",
+			"/home/op/.nvm/versions/node/v22.19.0/bin/node",
+			"/opt/endo",
+			"/repo/alpha",
+		]);
+		expect(linked.exec).toEqual(["/home/op/.nvm/versions/node/v22.19.0/bin/node", entry]);
+		// A symlinked entry is resolved before its code root is found, and the resolved entry is what runs.
+		const viaLink = command(
+			{ node: "/usr/bin/node", entry: "/srv/endo-link/cli/index.ts" },
+			fakeHost(["/home/op"], endoPackage, { reals: { "/srv/endo-link/cli/index.ts": entry } }),
+		);
+		expect(viaLink.binds).toEqual(["/usr", "/opt/endo", "/repo/alpha"]);
+		expect(viaLink.exec).toEqual(["/usr/bin/node", entry]);
+	});
+
+	it("refuses a node that resolves to a directory or into a credential store or the control directory", async () => {
+		const entry = "/opt/endo/cli/index.ts";
+		for (const [node, dirs] of [
+			["/opt/node-dir", ["/opt/node-dir"]],
+			["/home/op/.ssh/node", []],
+			["/home/op/.openclaw/bin/node", []],
+			["/store/control/node", []],
 		] as const) {
-			const { calls, read } = pureRead({ node, entry }, fakeHost("/home/op", code, reals));
-			expect(await read, node).toMatchObject({
-				availability: "unavailable",
-				reason: "node-prefix-refused",
-				detail: expect.stringContaining("home directory"),
-			});
+			const { calls, read } = pureRead({ node, entry }, fakeHost(["/home/op"], endoPackage, { dirs: [...dirs] }));
+			expect(await read, node).toMatchObject({ availability: "unavailable", reason: "node-binary-refused" });
 			expect(calls, node).toEqual([]);
 		}
 	});
 
-	it("still mounts a dedicated node prefix (nvm) and nothing above it; /usr/bin/node needs no prefix bind", () => {
-		const host = fakeHost("/home/op", ["/opt/endo/package.json", "/opt/endo/node_modules"]);
-		const binds = (node: string) => {
-			const c = validateEndophasiaStatusConfigV0(config({ endo: { node, entry: "/opt/endo/cli/index.ts" } }));
-			const a = endophasiaStatusCommandV0(c, [PROJECT], host).args;
-			return a.flatMap((x, i) => (x === "--ro-bind" ? [a[i + 1]] : []));
-		};
-		expect(binds("/home/op/.nvm/versions/node/v22.19.0/bin/node")).toEqual([
-			"/usr",
-			"/home/op/.nvm/versions/node/v22.19.0",
-			"/opt/endo",
-			"/repo/alpha",
-		]);
-		expect(binds("/usr/bin/node")).toEqual(["/usr", "/opt/endo", "/repo/alpha"]);
-	});
-
-	it("bounds endo's code root to the entry's own package, below the home directory (F-03b)", async () => {
+	it("requires endo's code root to be the entry's own package, refusing one that is or contains a guarded directory", async () => {
 		const node = "/usr/bin/node";
 		const homeIsAPackage = ["/home/op/package.json", "/home/op/node_modules"];
-		const codeRoot = (entry: string, files: string[]) => {
-			const c = validateEndophasiaStatusConfigV0(config({ endo: { node, entry } }));
-			const a = endophasiaStatusCommandV0(c, [PROJECT], fakeHost("/home/op", files)).args;
-			return a.flatMap((x, i) => (x === "--ro-bind" ? [a[i + 1]] : []))[1];
-		};
-		// An entry with no package of its own under a home that has package.json and node_modules: its directory, not the home.
-		expect(codeRoot("/home/op/work/probe.mjs", homeIsAPackage)).toBe("/home/op/work");
-		expect(codeRoot("/home/op/a/b/probe.mjs", homeIsAPackage)).toBe("/home/op/a/b");
+		expect(command({ node, entry: "/opt/endo/cli/index.ts" }, fakeHost(["/home/op"], endoPackage)).binds[1]).toBe(
+			"/opt/endo",
+		);
 		// The entry's own package, even when an enclosing package has the node_modules.
+		const nested = [
+			...homeIsAPackage,
+			"/home/op/src/endo/packages/cli/package.json",
+			"/home/op/src/endo/package.json",
+			"/home/op/src/endo/node_modules",
+		];
 		expect(
-			codeRoot("/home/op/src/endo/packages/cli/main.ts", [
-				...homeIsAPackage,
-				"/home/op/src/endo/packages/cli/package.json",
-				"/home/op/src/endo/package.json",
-				"/home/op/src/endo/node_modules",
-			]),
+			command({ node, entry: "/home/op/src/endo/packages/cli/main.ts" }, fakeHost(["/home/op"], nested)).binds[1],
 		).toBe("/home/op/src/endo/packages/cli");
-		expect(codeRoot("/home/op/src/endo/cli/index.ts", ["/home/op/src/endo/package.json"])).toBe("/home/op/src/endo");
-		// An entry whose own directory is the home, ~/.local or / is refused before launch.
-		for (const entry of ["/home/op/probe.mjs", "/home/op/.local/probe.mjs", "/probe.mjs"]) {
-			const { calls, read } = pureRead({ node, entry }, fakeHost("/home/op", homeIsAPackage));
+		const refused: [string, string[], { homes?: string[]; env?: Record<string, string>; store?: string }][] = [
+			// No package of its own below the home (which has package.json and node_modules): refused, never the home.
+			["/home/op/work/probe.mjs", homeIsAPackage, {}],
+			["/home/op/Documents/x.mjs", homeIsAPackage, {}],
+			["/home/op/probe.mjs", homeIsAPackage, {}],
+			// The XDG and credential directories, as the entry's directory or the package that contains it.
+			["/home/op/.local/share/probe.mjs", ["/home/op/.local/share/package.json"], {}],
+			["/home/op/.local/state/probe.mjs", ["/home/op/.local/state/package.json"], {}],
+			["/home/op/.config/probe.mjs", ["/home/op/.config/package.json"], {}],
+			["/home/op/.cache/probe.mjs", ["/home/op/.cache/package.json"], {}],
+			["/home/op/.ssh/endo/probe.mjs", ["/home/op/.ssh/endo/package.json"], {}],
+			["/home/op/.openclaw/endo/probe.mjs", ["/home/op/.openclaw/endo/package.json"], {}],
+			["/srv/probe.mjs", ["/srv/package.json"], { env: { XDG_CONFIG_HOME: "/srv/op-config" } }],
+			// A package that contains the store (and its control socket).
+			[
+				"/home/op/.local/share/endophasia/probe.mjs",
+				["/home/op/.local/share/endophasia/package.json"],
+				{ store: "/home/op/.local/share/endophasia/store" },
+			],
+			["/opt/endo/store/control/x.mjs", ["/opt/endo/store/control/package.json"], { store: "/opt/endo/store" }],
+			// A home that is the passwd entry's but not $HOME's is guarded as well.
+			["/home/op/probe.mjs", ["/home/op/package.json"], { homes: ["/tmp/other-home", "/home/op"] }],
+			// No package anywhere: refused rather than mounting the entry's directory.
+			["/opt/bare/probe.mjs", [], {}],
+			["/probe.mjs", [], {}],
+		];
+		for (const [entry, files, o] of refused) {
+			const host = fakeHost(o.homes ?? ["/home/op"], files, o.env === undefined ? {} : { env: o.env });
+			const { calls, read } = pureRead({ node, entry }, host, o.store);
 			expect(await read, entry).toMatchObject({ availability: "unavailable", reason: "code-root-refused" });
 			expect(calls, entry).toEqual([]);
+		}
+		// Contrast: guarding only $HOME's home would have made the passwd home the code root.
+		expect(
+			command({ node, entry: "/home/op/probe.mjs" }, fakeHost(["/tmp/other-home"], ["/home/op/package.json"]))
+				.binds[1],
+		).toBe("/home/op");
+	});
+
+	it("runs with no nested user namespace and no capabilities", () => {
+		const { args } = command(
+			{ node: "/usr/bin/node", entry: "/opt/endo/cli/index.ts" },
+			fakeHost(["/home/op"], endoPackage),
+		);
+		expect(args.slice(0, args.indexOf("--"))).toEqual(
+			expect.arrayContaining(["--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL"]),
+		);
+		expect(args[args.indexOf("--cap-drop") + 1]).toBe("ALL");
+	});
+
+	it("guards both the HOME variable's home and the passwd entry's home on the real host view", async () => {
+		const passwdHome = userInfo().homedir;
+		const other = coordinatorTempDirV0("endo-coord-other-home-");
+		const saved = process.env.HOME;
+		process.env.HOME = other;
+		try {
+			expect(realHostViewV0.homes?.()).toEqual(expect.arrayContaining([other, passwdHome]));
+			// An entry directly in the passwd home (which has package.json on some hosts) is refused even with HOME elsewhere.
+			const { calls, read } = pureRead(
+				{ node: "/usr/bin/node", entry: join(passwdHome, "probe.mjs") },
+				realHostViewV0,
+			);
+			expect(await read).toMatchObject({ availability: "unavailable", reason: "code-root-refused" });
+			expect(calls).toEqual([]);
+		} finally {
+			process.env.HOME = saved;
 		}
 	});
 
 	/**
 	 * A real synthetic home: sentinel files where credentials and personal data usually live, a package.json and node_modules at its
-	 * top (as on a host where npm was once run in ~), and a working node binary at each install layout under it (hard links to one copy
-	 * of the running node, so each is a real executable whose real path is its own). The probe entry has no package of its own (F-03b).
-	 * The store and the project live outside the home, so nothing of it is mounted on their account.
+	 * top (as on a host where npm was once run in ~), the default store under ~/.local/share with a live control socket, and a working
+	 * node binary at each install layout (hard links to one copy of the running node, so each is a real executable whose real path is
+	 * its own, plus a symlink). The nvm prefix holds a sentinel etc/npmrc and a global package. The project lives outside the home.
 	 */
 	function syntheticHome() {
 		const home = coordinatorTempDirV0("endo-coord-home-");
+		const nvm = join(home, ".nvm", "versions", "node", "v22.0.0");
 		const sentinels = {
 			ssh: join(home, ".ssh", "id_ed25519"),
 			openclaw: join(home, ".openclaw", "openclaw.json"),
 			localShare: join(home, ".local", "share", "keyrings", "login.keyring"),
 			localState: join(home, ".local", "state", "history"),
+			config: join(home, ".config", "gh", "hosts.yml"),
+			cache: join(home, ".cache", "token"),
 			homeFile: join(home, ".netrc"),
 			homeModules: join(home, "node_modules", "left-behind", "index.js"),
+			nvmNpmrc: join(nvm, "etc", "npmrc"),
+			nvmGlobal: join(nvm, "lib", "node_modules", "global-cli", "index.js"),
 		};
 		for (const path of Object.values(sentinels)) {
 			mkdirSync(dirname(path), { recursive: true });
@@ -631,77 +756,126 @@ describe("endophasia-status sandbox never mounts the home directory, ~/.local or
 		}
 		writeFileSync(join(home, "package.json"), "{}");
 		const nodes = {
-			nvm: join(home, ".nvm", "versions", "node", "v22.0.0", "bin", "node"),
+			nvm: join(nvm, "bin", "node"),
 			localBin: join(home, ".local", "bin", "node"),
 			homeBin: join(home, "bin", "node"),
+			localShareBin: join(home, ".local", "share", "bin", "node"),
+			configBin: join(home, ".config", "bin", "node"),
+			symlink: join(home, "links", "node"),
 		};
 		mkdirSync(dirname(nodes.nvm), { recursive: true });
 		copyFileSync(process.execPath, nodes.nvm);
 		chmodSync(nodes.nvm, 0o755);
-		for (const path of [nodes.localBin, nodes.homeBin]) {
+		for (const path of [nodes.localBin, nodes.homeBin, nodes.localShareBin, nodes.configBin]) {
 			mkdirSync(dirname(path), { recursive: true });
 			linkSync(nodes.nvm, path);
 		}
+		mkdirSync(dirname(nodes.symlink), { recursive: true });
+		symlinkSync(nodes.nvm, nodes.symlink);
+		const store = join(home, ".local", "share", "endophasia", "store");
+		for (const d of ["develop", "events", "control"]) mkdirSync(join(store, d), { recursive: true });
+		const socket = join(store, "control", "endpoint.sock");
 		const probe = [
 			'import { readFileSync } from "node:fs";',
+			'import { connect } from "node:net";',
 			`const paths = ${JSON.stringify(sentinels)};`,
 			"const read = (p) => { try { return readFileSync(p, 'utf8'); } catch (e) { return e.code; } };",
-			"console.log(JSON.stringify(Object.fromEntries(Object.entries(paths).map(([k, p]) => [k, read(p)]))));",
+			"const out = Object.fromEntries(Object.entries(paths).map(([k, p]) => [k, read(p)]));",
+			`out.control = await new Promise((done) => { const s = connect(${JSON.stringify(socket)}); s.on("connect", () => { s.destroy(); done("connected"); }); s.on("error", (e) => done(e.code)); });`,
+			"console.log(JSON.stringify(out));",
 		].join("\n");
-		const entries = { work: join(home, "work", "probe.mjs"), home: join(home, "probe.mjs") };
-		mkdirSync(join(home, "work"));
-		for (const entry of Object.values(entries)) writeFileSync(entry, probe);
-		const outside = coordinatorTempDirV0("endo-coord-home-outside-");
-		const store = join(outside, "store");
-		const project = join(outside, "project");
-		for (const d of ["develop", "events"]) mkdirSync(join(store, d), { recursive: true });
+		const entries = {
+			pkg: join(home, "src", "endo", "probe.mjs"),
+			link: join(home, "links", "probe.mjs"),
+			home: join(home, "probe.mjs"),
+			documents: join(home, "Documents", "probe.mjs"),
+			localShare: join(home, ".local", "share", "probe.mjs"),
+			storeParent: join(home, ".local", "share", "endophasia", "probe.mjs"),
+		};
+		for (const [name, entry] of Object.entries(entries)) {
+			if (name === "link") continue;
+			mkdirSync(dirname(entry), { recursive: true });
+			writeFileSync(entry, probe);
+		}
+		writeFileSync(join(dirname(entries.pkg), "package.json"), "{}");
+		writeFileSync(join(dirname(entries.storeParent), "package.json"), "{}");
+		symlinkSync(entries.pkg, entries.link);
+		const project = join(coordinatorTempDirV0("endo-coord-home-project-"), "project");
 		mkdirSync(join(project, ".git"), { recursive: true });
-		return { home, sentinels, nodes, entries, store, project };
+		return { home, sentinels, nodes, entries, store, socket, project };
 	}
 
 	type Home = ReturnType<typeof syntheticHome>;
-	const layouts: { name: string; node: (h: Home) => string; entry?: keyof Home["entries"]; outcome: string }[] = [
-		{ name: "/usr/bin/node", node: () => "/usr/bin/node", outcome: "launched" },
-		{ name: "an nvm prefix", node: (h) => h.nodes.nvm, outcome: "launched" },
-		{ name: "~/.local/bin/node", node: (h) => h.nodes.localBin, outcome: "node-prefix-refused" },
-		{ name: "~/bin/node", node: (h) => h.nodes.homeBin, outcome: "node-prefix-refused" },
-		{ name: "an nvm prefix, entry in ~", node: (h) => h.nodes.nvm, entry: "home", outcome: "code-root-refused" },
+	const layouts: {
+		name: string;
+		node: keyof Home["nodes"] | "/usr/bin/node";
+		entry: keyof Home["entries"];
+		outcome: "launched" | "code-root-refused";
+	}[] = [
+		{ name: "/usr/bin/node", node: "/usr/bin/node", entry: "pkg", outcome: "launched" },
+		{ name: "an nvm prefix with etc/npmrc", node: "nvm", entry: "pkg", outcome: "launched" },
+		{ name: "~/.local/bin/node", node: "localBin", entry: "pkg", outcome: "launched" },
+		{ name: "~/bin/node", node: "homeBin", entry: "pkg", outcome: "launched" },
+		{ name: "~/.local/share/bin/node", node: "localShareBin", entry: "pkg", outcome: "launched" },
+		{ name: "~/.config/bin/node", node: "configBin", entry: "pkg", outcome: "launched" },
+		{ name: "a symlinked node, symlinked entry", node: "symlink", entry: "link", outcome: "launched" },
+		{ name: "an nvm prefix, entry in ~", node: "nvm", entry: "home", outcome: "code-root-refused" },
+		{ name: "an nvm prefix, entry in ~/Documents", node: "nvm", entry: "documents", outcome: "code-root-refused" },
+		{
+			name: "an nvm prefix, entry in ~/.local/share",
+			node: "nvm",
+			entry: "localShare",
+			outcome: "code-root-refused",
+		},
+		{
+			name: "an nvm prefix, entry in a package holding the store",
+			node: "nvm",
+			entry: "storeParent",
+			outcome: "code-root-refused",
+		},
 	];
 	for (const layout of layouts)
-		it.skipIf(!bwrapWorks || (layout.name === "/usr/bin/node" && !existsSync("/usr/bin/node")))(
-			`node at ${layout.name}: every home sentinel is unreadable inside the sandbox, or the read is refused before launch`,
+		it.skipIf(!bwrapWorks || (layout.node === "/usr/bin/node" && !existsSync("/usr/bin/node")))(
+			`node at ${layout.name}: no home sentinel or control socket is reachable inside, or the read is refused before launch`,
 			async () => {
 				const h = syntheticHome();
-				const node = layout.node(h);
-				const entry = h.entries[layout.entry ?? "work"];
-				const host: EndophasiaHostViewV0 = { ...realHostViewV0, home: () => h.home };
-				let launched = false;
-				let stdout = "";
-				const run: EndophasiaRunV0 = async (command, options) => {
-					launched = true;
-					const ran = await execEndophasiaV0(command, options);
-					stdout = ran.stdout;
-					return ran;
-				};
-				const c = validateEndophasiaStatusConfigV0(
-					config({ storeRoot: h.store, projects: [{ id: PROJECT, root: h.project }], endo: { node, entry } }),
-				);
-				const read = await readEndophasiaStatusV0(c, [PROJECT], { run, host });
-				const absent = Object.fromEntries(Object.keys(h.sentinels).map((k) => [k, "ENOENT"]));
-				if (layout.outcome === "launched") {
-					// The probe ran and printed its own JSON, which is not a status document.
-					expect(read).toMatchObject({ availability: "unavailable", reason: "invalid-status" });
-					expect(JSON.parse(stdout)).toEqual(absent);
-				} else {
-					expect(read).toMatchObject({ availability: "unavailable", reason: layout.outcome });
-					expect(launched).toBe(false);
+				const node = layout.node === "/usr/bin/node" ? layout.node : h.nodes[layout.node];
+				const entry = h.entries[layout.entry];
+				const host: EndophasiaHostViewV0 = { ...realHostViewV0, homes: () => [h.home] };
+				const server = createServer();
+				await new Promise<void>((done) => server.listen(h.socket, done));
+				try {
+					let launched = false;
+					let stdout = "";
+					const run: EndophasiaRunV0 = async (command, options) => {
+						launched = true;
+						const ran = await execEndophasiaV0(command, options);
+						stdout = ran.stdout;
+						return ran;
+					};
+					const c = validateEndophasiaStatusConfigV0(
+						config({ storeRoot: h.store, projects: [{ id: PROJECT, root: h.project }], endo: { node, entry } }),
+					);
+					const read = await readEndophasiaStatusV0(c, [PROJECT], { run, host });
+					const keys = [...Object.keys(h.sentinels), "control"];
+					if (layout.outcome === "launched") {
+						// The probe ran and printed its own JSON, which is not a status document.
+						expect(read).toMatchObject({ availability: "unavailable", reason: "invalid-status" });
+						expect(JSON.parse(stdout)).toEqual(Object.fromEntries(keys.map((k) => [k, "ENOENT"])));
+					} else {
+						expect(read).toMatchObject({ availability: "unavailable", reason: layout.outcome });
+						expect(launched).toBe(false);
+					}
+					// Control: outside the sandbox the same node runs the same probe, reads every sentinel and reaches the socket.
+					const outside = spawnSync(node, [entry], { encoding: "utf8" });
+					expect(outside.status, outside.stderr).toBe(0);
+					expect(JSON.parse(outside.stdout)).toEqual({
+						...Object.fromEntries(Object.keys(h.sentinels).map((k) => [k, SENTINEL])),
+						control: "connected",
+					});
+				} finally {
+					await new Promise((done) => server.close(done));
 				}
-				// Control: outside the sandbox the same node runs the same probe and reads every sentinel.
-				const outside = spawnSync(node, [entry], { encoding: "utf8" });
-				expect(outside.status, outside.stderr).toBe(0);
-				expect(JSON.parse(outside.stdout)).toEqual(
-					Object.fromEntries(Object.keys(h.sentinels).map((k) => [k, SENTINEL])),
-				);
 			},
 		);
 });
@@ -757,7 +931,9 @@ describe("endophasia-status plugin fails closed when bubblewrap is unavailable (
 	function failClosedProbe() {
 		const scratch = coordinatorTempDirV0("endo-coord-failclosed-");
 		const marker = join(scratch, "endo-ran");
-		const entry = join(scratch, "endo.mjs");
+		const entry = join(scratch, "code", "endo.mjs");
+		mkdirSync(join(scratch, "code"));
+		writeFileSync(join(scratch, "code", "package.json"), "{}");
 		writeFileSync(
 			entry,
 			`import { writeFileSync } from "node:fs"; try { writeFileSync(${JSON.stringify(marker)}, "ran"); } catch {} console.log("ENDO-RAN");`,

@@ -57,6 +57,7 @@ import {
 	PI_CHECK_DEFINITIONS_V0,
 	PI_SURFACE_REVIEWED_VERSIONS,
 	type PiCheckRunV0,
+	PiLocalChecksCancelledV0,
 	piStaticSurfaceV0,
 	runPiLiveStudyV0,
 	runPiLocalChecksV0,
@@ -364,7 +365,7 @@ export class PiAttachmentV0 {
 	 * Run the automatic checks that current evidence does not already cover: the static-surface classification (only
 	 * for a tested version) and the local protocol checks. Returns the recorded evidence and the resulting state.
 	 */
-	async checkLocal(options: { force?: boolean } = {}): Promise<{
+	async checkLocal(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<{
 		ran: boolean;
 		/** False when the runtime changed while the checks ran: their results were discarded. */
 		recorded: boolean;
@@ -391,6 +392,7 @@ export class PiAttachmentV0 {
 				...(await runPiLocalChecksV0({
 					executable: this.launchPath(fingerprint),
 					env: { ...this.#env(), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" },
+					...(options.signal === undefined ? {} : { signal: options.signal }),
 					...(this.options.requestTimeoutMs === undefined
 						? {}
 						: { requestTimeoutMs: this.options.requestTimeoutMs }),
@@ -468,6 +470,9 @@ export class PiAttachmentV0 {
 			this.#opened = true;
 		} catch (error) {
 			writer.close();
+			// F-02: local checks abandoned before the session's Pi was started; how the check's Pi was ended is reported like a failed start.
+			if (error instanceof PiLocalChecksCancelledV0 && error.cleanup.length > 0)
+				this.#failedStartCleanup = Promise.resolve([...error.cleanup]);
 			throw error;
 		}
 		let stopping: Promise<void> | null = null;

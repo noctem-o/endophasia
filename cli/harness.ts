@@ -22,6 +22,7 @@
 import { resolve } from "node:path";
 import { piAssessmentV0, renderPiAssessmentV0 } from "../adapters/pi/assessment.ts";
 import { type PiAttachmentOptionsV0, PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import { PiLocalChecksCancelledV0 } from "../adapters/pi/checks.ts";
 import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import { piVersionStandingV0 } from "../adapters/pi/version.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
@@ -117,6 +118,46 @@ function options(parsed: ParsedV0): PiAttachmentOptionsV0 {
 /** After the session closed: how each Pi it started, and what that Pi started, was cleaned up (never just "Pi exited"). */
 async function reportCleanup(session: { processCleanup(): Promise<Parameters<typeof describeProcessCleanupV0>[0]> }) {
 	for (const line of describeProcessCleanupV0(await session.processCleanup())) process.stderr.write(`${line}\n`);
+}
+
+/**
+ * F-02: while Pi is starting (from before it is first launched until its session is open), SIGINT and SIGTERM abandon the start
+ * through `signal`, so the start ends Pi and reports its cleanup, instead of ending this process by the default disposition with no
+ * report. Each is taken once: a second one still ends a start that does not stop. `stop()` hands the signals back.
+ */
+function interruptibleStartV0(): { signal: AbortSignal; readonly received: NodeJS.Signals | null; stop(): void } {
+	const controller = new AbortController();
+	let received: NodeJS.Signals | null = null;
+	const take = (name: NodeJS.Signals) => () => {
+		received ??= name;
+		controller.abort();
+	};
+	const onInterrupt = take("SIGINT");
+	const onTerminate = take("SIGTERM");
+	process.once("SIGINT", onInterrupt);
+	process.once("SIGTERM", onTerminate);
+	return {
+		signal: controller.signal,
+		get received() {
+			return received;
+		},
+		stop() {
+			process.removeListener("SIGINT", onInterrupt);
+			process.removeListener("SIGTERM", onTerminate);
+		},
+	};
+}
+
+/** The error an interrupted start ends with (a non-zero exit); a failure other than the cancellation itself is kept in it. */
+function startInterruptedV0(signal: NodeJS.Signals, launched: boolean, error: unknown): Error {
+	const cancelled =
+		error === null ||
+		error instanceof PiLocalChecksCancelledV0 ||
+		(error instanceof Error && error.message === "Pi session startup cancelled");
+	return new Error(
+		`${signal} while Pi was starting: the session was not opened, and nothing was served.${launched ? "" : " No Pi session process had been started."}${cancelled ? "" : ` The start also failed: ${error instanceof Error ? error.message : String(error)}`}`,
+		{ cause: error },
+	);
 }
 
 /** Print a notification to stderr as text. */
@@ -391,30 +432,43 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 					`--protection ${profile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
 				);
 		}
-		const live = isolated === null ? await liveContainmentV0() : null;
-		for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
-		const pi = new PiAttachmentV0({
-			...(isolated?.options ?? selected),
-			...(parsed.switches.has("--workbench") ? { workbenchRunGuard: true } : {}),
-			...(live?.containment == null
-				? {}
-				: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),
-		});
 		let identified!: Awaited<ReturnType<PiAttachmentV0["identify"]>>;
 		let checked!: Awaited<ReturnType<PiAttachmentV0["checkLocal"]>>;
 		let session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>;
+		// F-02: listening starts before Pi is first launched, and ends once the session is open (attachWithControl listens itself).
+		const starting = interruptibleStartV0();
+		let pi: PiAttachmentV0 | null = null;
 		try {
-			session = await pi.openSession(undefined, async () => {
-				identified = await pi.identify();
+			const live = isolated === null ? await liveContainmentV0() : null;
+			for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
+			const attachment = new PiAttachmentV0({
+				...(isolated?.options ?? selected),
+				...(parsed.switches.has("--workbench") ? { workbenchRunGuard: true } : {}),
+				...(live?.containment == null
+					? {}
+					: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),
+			});
+			pi = attachment;
+			session = await attachment.openSession(starting.signal, async () => {
+				identified = await attachment.identify();
 				printNotificationV0(identified.notification);
-				checked = await pi.checkLocal();
+				checked = await attachment.checkLocal({ signal: starting.signal });
 				if (parsed.flags.has("--prompt")) process.stderr.write(`note: ${ENDO_PROMPT_COST_NOTICE_V0}\n`);
 			});
 		} catch (error) {
 			// A start that failed after launching Pi still reports what it left (Codex, #133), then fails as before.
-			const failed = pi.failedStartCleanup();
+			const failed = pi?.failedStartCleanup() ?? null;
 			if (failed !== null) await reportCleanup({ processCleanup: () => failed });
+			if (starting.received !== null) throw startInterruptedV0(starting.received, failed !== null, error);
 			throw error;
+		} finally {
+			starting.stop();
+		}
+		if (starting.received !== null) {
+			// The signal came as the open completed: the session is closed and reported like an interrupted start.
+			await session.close();
+			await reportCleanup(session);
+			throw startInterruptedV0(starting.received, true, null);
 		}
 		if (isolated !== null) {
 			try {

@@ -7,7 +7,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { type ProcessCleanupV0, ProcessGroupV0, type ProcessScopeV0 } from "../adapters/rpc-jsonl/process-group.ts";
@@ -396,4 +396,102 @@ describe.runIf(linux)("LIVE-PROCESS-CONTAINMENT-001: Ctrl-C on `endo harness att
 		const overview = spawnSync(process.execPath, [CLI, "harness", "overview", "--root", root], { encoding: "utf8" });
 		expect(overview.stdout).toContain('"state": "detached"');
 	}, 60_000);
+});
+
+// F-02 (ENDOPHASIA-INDEPENDENT-AUDIT-003): before "serving control", while Pi has not answered get_state, a signal used to end the
+// command by the default disposition (no exit code, no cleanup report). Both places Pi can stall there are covered: the automatic
+// local check's ephemeral Pi (a first start, before any evidence), and the session's own Pi (local checks already recorded).
+describe.runIf(linux)("F-02: SIGINT or SIGTERM while Pi is starting (fake Pi that never answers get_state)", () => {
+	const piPid = (install: ReturnType<typeof installFakePi>) => {
+		const file = join(dirname(install.packageJson), "rpc-pid");
+		return existsSync(file) && readFileSync(file, "utf8") !== "" ? Number(readFileSync(file, "utf8")) : null;
+	};
+	const cmdline = (pid: number) => {
+		try {
+			return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+		} catch {
+			return [];
+		}
+	};
+	for (const phase of ["local check", "session start"] as const)
+		for (const signal of ["SIGINT", "SIGTERM"] as const)
+			it(`${signal} during the ${phase}: the start is abandoned, Pi is ended and its cleanup reported, and the exit is deliberate and non-zero`, async () => {
+				const install = installFakePi("1.0.0");
+				cleanup.push(() => install.remove());
+				const root = temp("endo-f02-");
+				const cwd = temp("endo-f02-cwd-");
+				const dir = temp("endo-f02-log-");
+				const log = join(dir, "commands.log");
+				const descendantFile = join(dir, "descendant.pid");
+				if (phase === "session start") {
+					// The local checks are recorded first, so the next start goes straight to the session's own Pi.
+					const checked = spawnSync(process.execPath, [CLI, "harness", "check", root, "--pi", install.bin], {
+						env: { ...process.env, ...fakePiEnv() },
+						encoding: "utf8",
+						timeout: 60_000,
+					});
+					expect(checked.status, checked.stderr).toBe(0);
+				}
+				let stdout = "";
+				let stderr = "";
+				const child = spawn(
+					process.execPath,
+					[CLI, "harness", "attach", root, "--pi", install.bin, "--cwd", cwd, "--control"],
+					{
+						env: {
+							...process.env,
+							...fakePiEnv({
+								FAKE_PI_SCENARIO: `hang-on:get_state,record-rpc-pid,detached-child:${descendantFile}`,
+								FAKE_PI_LOG: log,
+							}),
+						},
+						stdio: ["ignore", "pipe", "pipe"],
+					},
+				);
+				cleanup.push(() => {
+					if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+				});
+				child.stdout?.on("data", (chunk) => {
+					stdout += chunk;
+				});
+				child.stderr?.on("data", (chunk) => {
+					stderr += chunk;
+				});
+				const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) =>
+					child.on("close", (code, signal) => done({ code, signal })),
+				);
+				// Pi has get_state and never answers it.
+				expect(
+					await until(
+						() => existsSync(log) && /^get_state$/m.test(readFileSync(log, "utf8")) && piPid(install) !== null,
+						30_000,
+					),
+				).toBe(true);
+				const pi = piPid(install) as number;
+				owned(pi);
+				expect(running(pi)).toBe(true);
+				// The Pi that is stalled is the one this phase is about: the ephemeral check's, or the session's own.
+				expect(cmdline(pi).includes("--no-session")).toBe(phase === "local check");
+				const descendant = phase === "session start" ? await descendantOf(descendantFile) : null;
+				child.kill(signal);
+				const end = await exited;
+				expect(end).toEqual({ code: 1, signal: null });
+				expect(stderr).not.toContain("serving control at");
+				expect(stderr).toMatch(/^harness: Pi (has exited; whether every|and every) process it started/m);
+				expect(stderr).toContain(`${signal} while Pi was starting: the session was not opened`);
+				expect(stdout).toBe("");
+				expect(running(pi)).toBe(false);
+				if (descendant !== null) {
+					if (contained === null) {
+						expect(stderr).toMatch(
+							/^harness: Pi has exited; whether every process it started has ended is UNVERIFIED/m,
+						);
+					} else {
+						expect(stderr).toMatch(
+							/^harness: Pi and every process it started have ended \(scope endo-live-[0-9a-f]{24} stopped/m,
+						);
+						expect(running(descendant)).toBe(false);
+					}
+				}
+			}, 90_000);
 });

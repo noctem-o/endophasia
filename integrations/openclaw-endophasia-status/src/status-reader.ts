@@ -3,8 +3,11 @@
 // It runs ONE fixed command, `endo coordinator status --quiet --root <storeRoot> --project <id>...`, with an argv built only from the
 // operator's plugin config: the model chooses at most which permitted project to ask about, never a path, a flag or a command. No shell,
 // a scrubbed environment (the gateway's provider credentials never reach the child), a timeout, an output bound, and always a
-// bubblewrap sandbox: no network, an empty root, and read-only binds of exactly what the read needs (the system's /usr, the node
-// binary, endo's own code, the store's develop/ and events/ directories, and the requested projects' roots).
+// bubblewrap sandbox: no network, no nested user namespace, no capabilities, an empty root, and read-only binds of exactly what the
+// read needs (the system's /usr, the resolved node binary, endo's own package, the store's develop/ and events/ directories, and the
+// requested projects' roots). A code root that is not a package of its own, or that is or contains the home directory, its XDG or
+// credential directories, the store or /, is refused before launch, as is a node binary that is a directory or lies in a credential
+// store (F-03).
 // There is no unsandboxed mode: if bubblewrap is missing or cannot start, the read is `unavailable` and endo never runs. What comes back is
 // validated against the protocol's own validator before anything is relayed; another schema version is refused, not guessed at.
 //
@@ -12,6 +15,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	type EndoCoordinatorStatusV0,
@@ -132,6 +136,21 @@ export interface EndophasiaHostViewV0 {
 	link(path: string): string | null;
 	kind(path: string): "directory" | "other" | "missing";
 	real(path: string): string;
+	/** The gateway user's home directories to guard: the HOME variable's and the passwd entry's. Injected in tests. */
+	homes?(): readonly string[];
+	/** The environment the XDG base directories are read from (process.env when absent). Injected in tests. */
+	env?(): Readonly<Record<string, string | undefined>>;
+}
+
+/** The HOME variable's home and, when it can be read, the passwd entry's: a gateway started with another HOME still guards both. */
+function hostHomesV0(): string[] {
+	const homes = [homedir()];
+	try {
+		homes.push(userInfo().homedir);
+	} catch {
+		// No passwd entry for this uid: the HOME variable's home is all there is.
+	}
+	return homes.filter((h) => isAbsolute(h));
 }
 
 export const realHostViewV0: EndophasiaHostViewV0 = {
@@ -148,16 +167,82 @@ export const realHostViewV0: EndophasiaHostViewV0 = {
 			return path;
 		}
 	},
+	homes: hostHomesV0,
+	env: () => process.env,
 };
 
 class ProjectGitLayoutError extends Error {}
 class ProjectRootError extends Error {}
+class NodeBinaryError extends Error {}
+class CodeRootError extends Error {}
 
-/** endo's own code: the nearest ancestor of the entry with a package.json and node_modules, else the entry's directory. */
-function codeRootOf(entry: string, host: EndophasiaHostViewV0): string {
-	for (let dir = dirname(entry); dir !== dirname(dir); dir = dirname(dir))
-		if (host.exists(join(dir, "package.json")) && host.exists(join(dir, "node_modules"))) return dir;
-	return dirname(entry);
+/** Home directories a bind must not be or contain (F-03). */
+const GUARDED_HOME_DIRS = [
+	".local",
+	".local/share",
+	".local/state",
+	".config",
+	".cache",
+	".ssh",
+	".gnupg",
+	".openclaw",
+];
+/** Home directories a bind must not even be inside: credential stores. */
+const SECRET_HOME_DIRS = [".ssh", ".gnupg", ".openclaw"];
+const XDG_DIRS = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
+
+interface GuardedPathsV0 {
+	/** A bind that is, or contains, one of these is refused. */
+	notContaining: string[];
+	/** A bind that is, or is inside, one of these is refused. */
+	notInside: string[];
+}
+
+function guardedPathsOf(config: EndophasiaStatusConfigV0, host: EndophasiaHostViewV0): GuardedPathsV0 {
+	const homes = (host.homes ?? hostHomesV0)();
+	const env = (host.env ?? (() => process.env))();
+	const xdg = XDG_DIRS.flatMap((k) => {
+		const v = env[k];
+		return typeof v === "string" && isAbsolute(v) ? [v] : [];
+	});
+	const control = join(config.storeRoot, "control");
+	const forms = (paths: string[]) => [...new Set(paths.flatMap((p) => [resolve(p), host.real(p)]))];
+	return {
+		notContaining: forms([
+			"/",
+			...homes,
+			...homes.flatMap((h) => GUARDED_HOME_DIRS.map((d) => join(h, d))),
+			...xdg,
+			config.storeRoot,
+			control,
+		]),
+		notInside: forms([...homes.flatMap((h) => SECRET_HOME_DIRS.map((d) => join(h, d))), control]),
+	};
+}
+
+/** `path` is `dir` or below it. */
+const within = (dir: string, path: string) => {
+	const below = relative(dir, path);
+	return below === "" || !(below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below));
+};
+
+/** Whether a read-only bind of `path`, as configured or resolved, would expose a guarded path (F-03). */
+function refusedBind(path: string, guarded: GuardedPathsV0, host: EndophasiaHostViewV0): boolean {
+	return [resolve(path), host.real(path)].some(
+		(b) => guarded.notContaining.some((g) => within(b, g)) || guarded.notInside.some((g) => within(g, b)),
+	);
+}
+
+/**
+ * endo's own code: the entry's own package, its nearest ancestor with a package.json. The walk never goes above that package, and an
+ * entry with no package of its own is refused, as is a walk that reaches a guarded directory first (F-03b): a package.json and
+ * node_modules left in the home directory never make the home the code root, and a bare script never mounts its whole directory.
+ */
+function codeRootOf(entry: string, guarded: GuardedPathsV0, host: EndophasiaHostViewV0): string {
+	for (let dir = dirname(entry); ; dir = dirname(dir)) {
+		if (refusedBind(dir, guarded, host)) throw new CodeRootError();
+		if (host.exists(join(dir, "package.json"))) return dir;
+	}
 }
 
 /**
@@ -170,8 +255,8 @@ export function endophasiaStatusCommandV0(
 	host: EndophasiaHostViewV0 = realHostViewV0,
 ): EndophasiaCommandV0 & { projectRoots: { projectId: string; resolvedRoot: string }[] } {
 	const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", LANG: "C.UTF-8" };
-	const endoArgs = [
-		config.endo.entry,
+	const endoArgs = (entry: string) => [
+		entry,
 		"coordinator",
 		"status",
 		"--quiet",
@@ -187,7 +272,14 @@ export function endophasiaStatusCommandV0(
 		const target = host.link(p);
 		return target === null ? roTry(p) : ["--symlink", target, p];
 	});
+	// The resolved node binary is bound alone (never its install prefix, whose etc/npmrc and global packages it does not need) and is
+	// what runs, so a symlinked endo.node exists inside. The entry is resolved before its package is found, and the resolved entry runs.
+	const guarded = guardedPathsOf(config, host);
 	const node = host.real(config.endo.node);
+	const bindNode = !node.startsWith("/usr/");
+	if (bindNode && (host.kind(node) === "directory" || refusedBind(node, guarded, host))) throw new NodeBinaryError();
+	const entry = host.real(config.endo.entry);
+	const codeRoot = codeRootOf(entry, guarded, host);
 	const roots = config.projects
 		.filter((p) => projectIds.includes(p.id))
 		.map((p) => {
@@ -217,11 +309,15 @@ export function endophasiaStatusCommandV0(
 			"--unshare-all",
 			"--tmpfs",
 			"/tmp",
+			"--unshare-user",
+			"--disable-userns",
+			"--cap-drop",
+			"ALL",
 			...ro("/usr"),
 			...system,
 			...SYSTEM_FILES.flatMap(roTry),
-			...(node.startsWith("/usr/") ? [] : ro(dirname(dirname(node)))),
-			...ro(codeRootOf(config.endo.entry, host)),
+			...(bindNode ? ro(node) : []),
+			...ro(codeRoot),
 			...STORE_DIRS.flatMap((d) => roTry(join(config.storeRoot, d))),
 			...roots.flatMap(({ configuredRoot, resolvedRoot }) =>
 				configuredRoot === resolvedRoot
@@ -237,8 +333,8 @@ export function endophasiaStatusCommandV0(
 			"--clearenv",
 			...Object.entries(env).flatMap(([k, v]) => ["--setenv", k, v]),
 			"--",
-			config.endo.node,
-			...endoArgs,
+			node,
+			...endoArgs(entry),
 		],
 		env,
 	};
@@ -256,6 +352,8 @@ export type EndophasiaStatusReadV0 =
 			reason:
 				| "project-git-layout-refused"
 				| "project-root-refused"
+				| "node-binary-refused"
+				| "code-root-refused"
 				| "spawn-failed"
 				| "timed-out"
 				| "output-too-large"
@@ -327,13 +425,21 @@ export async function readEndophasiaStatusV0(
 					? "project-root-refused"
 					: error instanceof ProjectGitLayoutError
 						? "project-git-layout-refused"
-						: "spawn-failed",
+						: error instanceof NodeBinaryError
+							? "node-binary-refused"
+							: error instanceof CodeRootError
+								? "code-root-refused"
+								: "spawn-failed",
 			detail:
 				error instanceof ProjectRootError
 					? "the configured project root resolves outside its parent directory"
 					: error instanceof ProjectGitLayoutError
 						? "Git metadata indirection is unsupported; only a project with its Git directory inside its configured root can be read"
-						: "sandbox paths could not be checked",
+						: error instanceof NodeBinaryError
+							? "endo.node resolves to a directory, or into a credential store or the store's control directory; point it at a node binary"
+							: error instanceof CodeRootError
+								? "endo.entry has no package of its own (a package.json) below the home directory, its XDG and credential directories, the store and /; point endo.entry into endo's own package"
+								: "sandbox paths could not be checked",
 			durationMs: now() - started,
 		};
 	}

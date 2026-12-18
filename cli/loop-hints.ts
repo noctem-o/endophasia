@@ -16,7 +16,8 @@ export function attachSummaryV0(input: {
 	root: string;
 	attachment: string | undefined;
 	piSessionId: string | null;
-	prompt: { disposition: string; settled: boolean | null } | null;
+	/** A null disposition: the prompt was sent, and the session was ended before Pi answered it. */
+	prompt: { disposition: string | null; settled: boolean | null } | null;
 	waitMs: number;
 	/**
 	 * The session served control (`--control`, which the workbench needs): prompts approved on its terminal are sent by the broker, not by
@@ -29,16 +30,18 @@ export function attachSummaryV0(input: {
 	const lines: string[] = [];
 	if (input.prompt === null && input.control === true)
 		lines.push(
-			"no --prompt was given; whatever was approved and sent from the workbench or the control socket is in the session's records (endo attempt show, endo harness overview), not in this summary",
+			"no --prompt was sent; whatever was approved and sent from the workbench or the control socket is in the session's records (endo attempt show, endo harness overview), not in this summary",
 		);
 	else if (input.prompt === null)
 		lines.push("no prompt was sent; the session was opened and closed (observed lifecycle only)");
 	else {
 		const { disposition, settled } = input.prompt;
 		lines.push(
-			disposition === "started"
-				? "Pi accepted the prompt (acceptance is not completion)"
-				: `Pi answered the prompt with disposition "${disposition}"`,
+			disposition === null
+				? "the prompt was sent, and the session was closed before Pi answered it: whether Pi acted on it is not known"
+				: disposition === "started"
+					? "Pi accepted the prompt (acceptance is not completion)"
+					: `Pi answered the prompt with disposition "${disposition}"`,
 		);
 		if (settled === true) lines.push("Pi reported the run settled");
 		else if (settled === false)

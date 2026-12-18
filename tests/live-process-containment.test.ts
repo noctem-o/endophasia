@@ -358,4 +358,42 @@ describe.runIf(linux)("LIVE-PROCESS-CONTAINMENT-001: Ctrl-C on `endo harness att
 			expect(running(descendant)).toBe(false);
 		}
 	}, 60_000);
+
+	it("Ctrl-C while Pi has not answered --prompt still ends the session, reports the cleanup, and does not say no prompt was given", async () => {
+		const install = installFakePi("1.0.0");
+		cleanup.push(() => install.remove());
+		const root = temp("endo-lpc-unanswered-");
+		const cwd = temp("endo-lpc-unanswered-cwd-");
+		const log = join(temp("endo-lpc-unanswered-log-"), "commands.log");
+		let stdout = "";
+		let stderr = "";
+		const child = spawn(
+			process.execPath,
+			[CLI, "harness", "attach", root, "--pi", install.bin, "--cwd", cwd, "--control", "--prompt", "hello"],
+			{
+				env: { ...process.env, ...fakePiEnv({ FAKE_PI_SCENARIO: "hang-on:prompt", FAKE_PI_LOG: log }) },
+				stdio: ["ignore", "pipe", "pipe"],
+			},
+		);
+		cleanup.push(() => {
+			if (child.exitCode === null) child.kill("SIGKILL");
+		});
+		child.stdout?.on("data", (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr?.on("data", (chunk) => {
+			stderr += chunk;
+		});
+		const exited = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+		// Pi has the prompt and never answers it: the signal arrives while the command waits for that answer.
+		expect(await until(() => existsSync(log) && /^prompt$/m.test(readFileSync(log, "utf8")), 30_000)).toBe(true);
+		child.kill("SIGINT");
+		expect(await exited).toBe(0);
+		expect(stderr).toMatch(/^harness: Pi (has exited; whether every|and every) process it started/m);
+		expect(stderr).toContain("the prompt was sent, and the session was closed before Pi answered it");
+		expect(stderr).not.toContain("no --prompt was sent");
+		expect(JSON.parse(stdout)).toMatchObject({ prompt: "unanswered" });
+		const overview = spawnSync(process.execPath, [CLI, "harness", "overview", "--root", root], { encoding: "utf8" });
+		expect(overview.stdout).toContain('"state": "detached"');
+	}, 60_000);
 });

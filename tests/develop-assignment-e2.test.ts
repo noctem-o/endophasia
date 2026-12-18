@@ -305,7 +305,7 @@ describe.skipIf(!haveGit)("E2-A & E2-B: Governed harness-neutral assignment disp
 				expect(plan.assignmentRevision).toBe(assignment.revision);
 				expect(plan.taskRevision).toBe(0);
 				expect(plan.harnessFamily).toBe("codex");
-				expect(plan.requiredPhrase).toMatch(/^APPROVE ATTEMPT [0-9a-f]{8}$/);
+				expect(plan.requiredPhrase).toMatch(/^APPROVE ATTEMPT [0-9a-f]{6}$/);
 				return { approved: true, mechanism: "terminal-phrase", via: "controlling-terminal" };
 			},
 		});

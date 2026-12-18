@@ -211,6 +211,10 @@ Commands that run a prompted agent session or an experiment:
                                      [--authority-lifetime 30m] [--authority-max-sends 5] optional ceilings on paired session authority
                                      [--confirm phrase|short] short: a request may be approved by the four-character code this terminal
                                      shows for it (never for an attempt). See research/develop-ux/DEVELOP-UX-002.md
+                                     On a Pi or Codex terminal, "dispatch <assignmentId> <attemptId>" sends an assignment's prepared attempt
+                                     through the governed dispatcher: the plan and brief are shown whole and sent once only after its own
+                                     APPROVE ATTEMPT phrase (new random code each time) is typed there; never by a session authority, never
+                                     retried; "binding" prints this session's "endo assign bind" flags. ACP refuses dispatch
   harness attach <root> ...          start a Pi session
                                      with --control --workbench --project <id>, type "attempt <id>" on that terminal, or use the
                                      paired page's Task view, to ask to send a prepared attempt's brief to this Pi session as a new

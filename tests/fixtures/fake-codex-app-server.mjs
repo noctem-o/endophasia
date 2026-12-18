@@ -4,7 +4,9 @@
  * Speaks the exact stdio JSON-RPC wire shape observed on `codex-cli 0.171.0` (no `jsonrpc` field on replies/notifications).
  */
 
+import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--version")) {
@@ -54,6 +56,8 @@ const send = (obj) => {
 };
 
 let threadId = "019a0000-0000-7000-8000-000000000010";
+// builder-commit: the thread's working directory, where a prompted turn writes and commits one file (ENDOPHASIA-DISPATCH-001).
+let threadCwd = process.cwd();
 let sessionId = "019a0000-0000-7000-8000-000000000000";
 let turnSeq = 0;
 let activeTurnId = null;
@@ -215,6 +219,7 @@ function handleMessage(msg) {
 			sandbox = { type: "workspaceWrite", writableRoots: [], networkAccess: false };
 		}
 
+		threadCwd = params.cwd ?? process.cwd();
 		const thread = {
 			id: threadId,
 			sessionId,
@@ -328,6 +333,15 @@ function handleMessage(msg) {
 		const turnId = `019a0000-0000-7000-8000-${String(turnSeq).padStart(12, "0")}`;
 		activeTurnId = turnId;
 		const turn = { id: turnId, rootTurnId: turnId, items: [], itemsView: "complete", status: "inProgress", error: null };
+		if (scenarios.has("builder-commit")) {
+			// A stand-in for a builder's work: one file, committed in the thread's working directory. Test-only; a real Codex decides
+			// for itself what to change.
+			const text = Array.isArray(params.input) && params.input[0]?.text ? String(params.input[0].text) : "";
+			writeFileSync(join(threadCwd, "BUILT-BY-FAKE-CODEX.md"), `turn ${turnSeq}\n\n${text}\n`);
+			const env = { ...process.env, GIT_AUTHOR_NAME: "fake codex", GIT_AUTHOR_EMAIL: "fake@codex.invalid", GIT_COMMITTER_NAME: "fake codex", GIT_COMMITTER_EMAIL: "fake@codex.invalid" };
+			spawnSync("git", ["-C", threadCwd, "add", "BUILT-BY-FAKE-CODEX.md"], { env });
+			spawnSync("git", ["-C", threadCwd, "commit", "-q", "-m", `fake codex turn ${turnSeq}`], { env });
+		}
 		if (scenarios.has("turn-start-invalid-after-complete") && turnSeq === 1) {
 			activeTurnId = null;
 			send({ method: "turn/started", params: { threadId, turn } });

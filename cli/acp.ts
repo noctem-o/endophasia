@@ -40,6 +40,11 @@ import {
 	endoProtectionAtLeastV0,
 } from "../runtime/contracts/execution-protection.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
+import {
+	ENDO_TERMINAL_DISPATCH_ACP_REFUSAL_V0,
+	endoTerminalDispatchReportV0,
+	parseEndoTerminalDispatchLineV0,
+} from "./assignment-dispatch-terminal.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { ENDO_ACP_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
@@ -1198,6 +1203,17 @@ async function runAcpWorkbenchWithWriter(
 				const msg = line.slice("prompt ".length).trim();
 				const out = await broker.controller.requestPrompt(msg, shutdownAbort.signal);
 				write(`${JSON.stringify(out)}\n`);
+				continue;
+			}
+			if (line === "dispatch" || line.startsWith("dispatch ")) {
+				// ENDOPHASIA-DISPATCH-001: not offered for ACP. Refused here, typed, before anything is read, recorded or sent.
+				const parsed = parseEndoTerminalDispatchLineV0(line);
+				const ids =
+					parsed !== null && parsed.kind === "dispatch"
+						? { assignmentId: parsed.assignmentId, attemptId: parsed.attemptId }
+						: { assignmentId: "", attemptId: "" };
+				const report = endoTerminalDispatchReportV0(ENDO_TERMINAL_DISPATCH_ACP_REFUSAL_V0, ids);
+				write(`${report.words}\n${report.json}\n`);
 				continue;
 			}
 			write("Unknown command. Use: pair | control | revoke | cancel | status | view | prompt <text> | quit\n");

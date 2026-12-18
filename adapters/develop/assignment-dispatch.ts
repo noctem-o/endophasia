@@ -51,6 +51,7 @@ import {
 	type EndoDevelopCoordinationStoreOptionsV0,
 } from "../../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
+import { endoApprovalPhraseV0 } from "./approval-phrase.ts";
 import { DevelopCoordinationGitV0 } from "./coordination.ts";
 
 export interface EndoAssignmentDispatchPlanV0 {
@@ -98,7 +99,8 @@ export type EndoAssignmentDispatchPlanResultV0 =
 				| "worktree-not-registered"
 				| "session-binding-stale"
 				| "already-authorized"
-				| "admission-refused";
+				| "admission-refused"
+				| "target-candidate-mismatch";
 			admissionCode?: string;
 			detail: string;
 	  };
@@ -178,6 +180,40 @@ const real = (p: string): string | null => {
 		return null;
 	}
 };
+
+/**
+ * A read-only assignment that targets a candidate (a reviewer) is dispatched only into a clean worktree whose HEAD is exactly that
+ * candidate's commit, in the candidate's repository (ENDOPHASIA-DISPATCH-001). This is an observation at the moment of the check,
+ * not an enforcement: nothing here stops a later change to the worktree, and the read-only intent is not a filesystem boundary.
+ * Returns null when there is nothing to check or the check holds; otherwise the refusal detail.
+ */
+async function targetCandidateProblemV0(
+	file: { taskCandidates: readonly { taskId: string; projectId: string; candidates: readonly unknown[] }[] },
+	assignment: {
+		projectId: string;
+		targetCandidate: { taskId: string; candidateId: string } | null;
+		workspace: { worktreePath: string; accessIntent: string };
+	},
+	git: DevelopCoordinationGitV0,
+): Promise<string | null> {
+	if (assignment.targetCandidate === null || assignment.workspace.accessIntent !== "read-only-intended") return null;
+	const target = assignment.targetCandidate;
+	const entry = file.taskCandidates.find((t) => t.projectId === assignment.projectId && t.taskId === target.taskId);
+	const candidate = entry?.candidates.find(
+		(c) => (c as { candidateId?: string }).candidateId === target.candidateId,
+	) as { kind?: string; commitSha?: string; commonDir?: string } | undefined;
+	if (candidate === undefined) return `target candidate ${target.candidateId} is not declared`;
+	if (candidate.kind !== "git-commit" || candidate.commitSha === undefined)
+		return `target candidate ${target.candidateId} is not a Git commit whose checkout can be observed`;
+	const here = await git.workspace(assignment.workspace.worktreePath);
+	if (here === null) return "the assignment's worktree could not be observed with Git";
+	if (here.commonDir !== candidate.commonDir) return "the assignment's worktree is not in the candidate's repository";
+	if (here.commit !== candidate.commitSha)
+		return `the assignment's worktree HEAD (${here.commit}) is not the target candidate's commit (${candidate.commitSha})`;
+	if (!here.clean)
+		return "the assignment's worktree has uncommitted changes; a read-only participant reviews a clean candidate";
+	return null;
+}
 
 export function computeEndoAssignmentProposalDigestV0(fields: {
 	attemptId: string;
@@ -278,6 +314,9 @@ export async function planEndoAssignmentDispatchV0(args: {
 			"unregistered sibling worktrees are refused for governed execution; register with `endo worktree register`",
 		);
 	}
+
+	const targetProblem = await targetCandidateProblemV0(coordRead.file, assignment, git);
+	if (targetProblem !== null) return refuse("target-candidate-mismatch", targetProblem);
 
 	const attemptsRead = new DevelopAttemptsStoreV0(args.root).read();
 	if (!attemptsRead.ok) return refuse("attempts-unreadable", `attempts unreadable (${attemptsRead.reason})`);
@@ -445,7 +484,10 @@ export async function planEndoAssignmentDispatchV0(args: {
 			verifiedCandidates,
 			request,
 			payloadDigest,
-			requiredPhrase: `APPROVE ATTEMPT ${proposalDigest.slice(0, 8)}`,
+			// A new random code for each plan (ENDOPHASIA-DISPATCH-001): never derived from the proposal digest, so it cannot be
+			// computed in advance or carried from one asking to another. What is approved stays bound by proposalDigest and the
+			// in-lock revision checks, not by this code.
+			requiredPhrase: endoApprovalPhraseV0("attempt"),
 		},
 	};
 }
@@ -509,6 +551,30 @@ export async function dispatchEndoAssignmentAttemptV0(
 			routeClaimed: false,
 			authorizationWritten: false,
 		};
+	}
+
+	// The operator may take minutes to answer: a reviewer's checkout is observed again after approval, before anything is recorded.
+	{
+		const reread = new DevelopCoordinationStoreV0(options.root).read();
+		const current =
+			reread.ok && reread.exists
+				? reread.file.assignments.find((a) => a.assignmentId === plan.assignmentId)
+				: undefined;
+		const problem =
+			reread.ok && reread.exists && current !== undefined
+				? await targetCandidateProblemV0(reread.file, current, options.git ?? new DevelopCoordinationGitV0())
+				: null;
+		if (problem !== null)
+			return {
+				status: "refused",
+				stage: "commit",
+				attemptId: plan.attemptId,
+				assignmentId: plan.assignmentId,
+				code: "target-candidate-mismatch",
+				detail: problem,
+				routeClaimed: false,
+				authorizationWritten: false,
+			};
 	}
 
 	const approvedAtMs = now();

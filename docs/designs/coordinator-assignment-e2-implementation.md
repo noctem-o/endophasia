@@ -76,6 +76,27 @@ All non-negotiable architectural invariants from `docs/designs/coordinator-assig
 
 ---
 
+### E2-G: Operator terminal surface (ENDOPHASIA-DISPATCH-001, December 2026)
+
+Until this change `dispatchEndoAssignmentAttemptV0` had no caller outside tests. It is now reached by
+`dispatch <assignmentId> <attemptId>` on an `endo develop` Pi or Codex terminal (`cli/assignment-dispatch-terminal.ts`), with
+that terminal's own live adapter, and by nothing else: no Studio route, no browser approval, no session authority.
+
+- **Confirmation.** `plan.requiredPhrase` is `APPROVE ATTEMPT <6 random hex>`, made with each plan (`endoApprovalPhraseV0`),
+  replacing the digest-derived `APPROVE ATTEMPT <digest8>`. The phrase is compared only with the answer to that plan's own question,
+  within a 5-minute window, through the terminal's one-question-at-a-time queue; cancellation or the terminal closing declines it.
+  What is approved stays bound by `proposalDigest` and the in-lock revision checks.
+- **Outcomes** are the dispatcher's own (`accepted`, `refused`, `unknown`, `declined`, `aborted-before-transport`), printed as one
+  sentence and one JSON line. `unknown` is never retried. An attempt whose route is already claimed is refused before the
+  question is asked (a read-only pre-check; the in-lock claim remains authoritative).
+- **Reviewer checkout.** A read-only assignment with a `targetCandidate` is refused (`target-candidate-mismatch`) unless its
+  worktree is clean, in the candidate's repository, at the candidate's commit: checked while planning and again after approval.
+  This is a point-in-time observation; read-only intent is still not a filesystem boundary.
+- **ACP** terminals refuse `dispatch` with a typed `harness-unsupported` refusal before reading or recording anything.
+- **`binding`** prints the terminal's session identity as `endo assign bind` flags. It records nothing.
+- **Evidence.** `tests/develop-dispatch-e2e.test.ts` (real CLI processes, fake Codex builder that commits, fake Pi reviewer) and
+  `tests/develop-dispatch-terminal.test.ts` (expiry, cancellation, replay, `unknown` and no retry, output escaping).
+
 ## 3. Acceptance Test Matrix (AT01–AT24)
 
 | ID | Scenario | Status | Evidence / Suite |

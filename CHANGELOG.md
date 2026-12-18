@@ -61,6 +61,19 @@
   reported as `unanswered`.
 
 ### Added
+- **ENDOPHASIA-DISPATCH-001: governed assignment dispatch from the operator's terminal.** `dispatch <assignmentId> <attemptId>`
+  on an `endo develop` Pi or Codex terminal calls the existing E2 dispatcher (`dispatchEndoAssignmentAttemptV0`) with that
+  terminal's own live adapter: the plan and the exact brief are shown, and it is sent once only after the plan's own
+  `APPROVE ATTEMPT <code>` phrase is typed there. The outcome is reported as `accepted`, `refused`, `unknown`, `declined` or
+  `aborted-before-transport`, as the dispatcher records it; `unknown` is never retried, and dispatching an attempt whose route is
+  already claimed is refused before the operator is asked. `binding` prints the session's `endo assign bind` flags (read-only).
+  ACP terminals refuse `dispatch` with a typed `harness-unsupported` refusal. Two dispatcher changes: the attempt phrase is now a
+  random per-plan code (it was the first 8 hex digits of the proposal digest, which could be computed in advance), and a read-only
+  assignment that targets a candidate is dispatched only into a clean worktree whose HEAD is that candidate's commit
+  (`target-candidate-mismatch`, checked before the question and again after approval; an observation, not an enforcement).
+  A provider-free end-to-end test (`tests/develop-dispatch-e2e.test.ts`) runs a Codex builder and a Pi reviewer through real CLI
+  processes and keeps dispatch, candidate, receipt, review and status separate.
+
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a
   labelled fallback to Canvas 2D Storm. Contours remains the default; Rain and Storm keep their renderer. See
   [the rendering study and review procedure](docs/develop-tempest.md).

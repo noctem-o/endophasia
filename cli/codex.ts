@@ -36,6 +36,13 @@ import {
 	endoProtectionAtLeastV0,
 } from "../runtime/contracts/execution-protection.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
+import {
+	ENDO_TERMINAL_DISPATCH_USAGE_V0,
+	endoTerminalBindingWordsV0,
+	endoTerminalDispatchReportV0,
+	parseEndoTerminalDispatchLineV0,
+	runEndoTerminalDispatchV0,
+} from "./assignment-dispatch-terminal.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
@@ -900,7 +907,9 @@ async function runCodexWorkbenchWithWriter(
 				: `workbench: mode STRICT: every prompt, steer and interruption is approved here.\n${protectionWords(control.protection, args.profile)}\n`,
 		);
 		showCode(args.mode === "everyday");
-		write("workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | quit\n");
+		write(
+			"workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
+		);
 
 		while (!shuttingDown && !rlClosed) {
 			const result = await enqueuePrompt(
@@ -970,7 +979,49 @@ async function runCodexWorkbenchWithWriter(
 				write(`${JSON.stringify(out)}\n`);
 				continue;
 			}
-			write("Unknown command. Use: pair | revoke | status | view | stop | prompt <text> | quit\n");
+			if (line === "binding") {
+				write(`${endoTerminalBindingWordsV0(adapter)}\n`);
+				continue;
+			}
+			const dispatchLine = parseEndoTerminalDispatchLineV0(line);
+			if (dispatchLine !== null) {
+				if (dispatchLine.kind === "usage") {
+					write(`${ENDO_TERMINAL_DISPATCH_USAGE_V0}\n`);
+					continue;
+				}
+				// ENDOPHASIA-DISPATCH-001: the governed assignment dispatcher with this terminal's own adapter; its phrase is asked
+				// here, through the same one-question-at-a-time queue as every other approval on this terminal.
+				const liveAdapter = adapter;
+				const outcome = await runEndoTerminalDispatchV0({
+					root: args.root,
+					adapter: liveAdapter,
+					assignmentId: dispatchLine.assignmentId,
+					attemptId: dispatchLine.attemptId,
+					via: "controlling-terminal",
+					signal: shutdownAbort.signal,
+					ask: (text, signal) =>
+						enqueuePrompt(async () => {
+							const combined = AbortSignal.any([signal, shutdownAbort.signal]);
+							if (shuttingDown || rlClosed || combined.aborted) return null;
+							write(text);
+							try {
+								return await rl.question("dispatch-approval> ", { signal: combined });
+							} catch {
+								if (!shuttingDown && !rlClosed) {
+									rl.write(null, { ctrl: true, name: "u" });
+									write("\nworkbench: that dispatch question ended without confirmation.\n");
+								}
+								return null;
+							}
+						}, true),
+				});
+				const report = endoTerminalDispatchReportV0(outcome, dispatchLine);
+				write(`${report.words}\n${report.json}\n`);
+				continue;
+			}
+			write(
+				"Unknown command. Use: pair | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
+			);
 		}
 	} finally {
 		process.off("SIGINT", onSignal);

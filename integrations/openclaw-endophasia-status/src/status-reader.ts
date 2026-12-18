@@ -4,7 +4,8 @@
 // operator's plugin config: the model chooses at most which permitted project to ask about, never a path, a flag or a command. No shell,
 // a scrubbed environment (the gateway's provider credentials never reach the child), a timeout, an output bound, and always a
 // bubblewrap sandbox: no network, an empty root, and read-only binds of exactly what the read needs (the system's /usr, the node
-// binary, endo's own code, the store's develop/ and events/ directories, and the requested projects' roots).
+// binary's install prefix, endo's own code, the store's develop/ and events/ directories, and the requested projects' roots). A node
+// prefix or code root that would be, or contain, the home directory, ~/.local or / is refused before launch (F-03).
 // There is no unsandboxed mode: if bubblewrap is missing or cannot start, the read is `unavailable` and endo never runs. What comes back is
 // validated against the protocol's own validator before anything is relayed; another schema version is refused, not guessed at.
 //
@@ -12,6 +13,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
 	type EndoCoordinatorStatusV0,
@@ -132,6 +134,8 @@ export interface EndophasiaHostViewV0 {
 	link(path: string): string | null;
 	kind(path: string): "directory" | "other" | "missing";
 	real(path: string): string;
+	/** The gateway user's home directory; os.homedir() when absent. */
+	home?(): string;
 }
 
 export const realHostViewV0: EndophasiaHostViewV0 = {
@@ -148,15 +152,39 @@ export const realHostViewV0: EndophasiaHostViewV0 = {
 			return path;
 		}
 	},
+	home: homedir,
 };
 
 class ProjectGitLayoutError extends Error {}
 class ProjectRootError extends Error {}
+class NodePrefixError extends Error {}
+class CodeRootError extends Error {}
 
-/** endo's own code: the nearest ancestor of the entry with a package.json and node_modules, else the entry's directory. */
+/**
+ * Whether a read-only bind of `dir` would expose the filesystem root, the home directory or ~/.local (F-03): `dir`, as configured or
+ * resolved, is or contains one of them, as given or resolved.
+ */
+function exposesHome(dir: string, host: EndophasiaHostViewV0): boolean {
+	const home = (host.home ?? homedir)();
+	const guarded = ["/", home, join(home, ".local")].flatMap((p) => [resolve(p), host.real(p)]);
+	return [resolve(dir), host.real(dir)].some((d) =>
+		guarded.some((g) => {
+			const below = relative(d, g);
+			return below === "" || !(below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below));
+		}),
+	);
+}
+
+/**
+ * endo's own code: the entry's own package (its nearest ancestor with a package.json), else the entry's directory. The walk never
+ * goes above that package and stops before a directory that is, or contains, the home directory, ~/.local or / (F-03b), so a
+ * package.json and node_modules left in the home directory never make the whole home the code root. An entry whose own directory is
+ * one of those is refused.
+ */
 function codeRootOf(entry: string, host: EndophasiaHostViewV0): string {
-	for (let dir = dirname(entry); dir !== dirname(dir); dir = dirname(dir))
-		if (host.exists(join(dir, "package.json")) && host.exists(join(dir, "node_modules"))) return dir;
+	for (let dir = dirname(entry); !exposesHome(dir, host); dir = dirname(dir))
+		if (host.exists(join(dir, "package.json"))) return dir;
+	if (exposesHome(dirname(entry), host)) throw new CodeRootError();
 	return dirname(entry);
 }
 
@@ -188,6 +216,9 @@ export function endophasiaStatusCommandV0(
 		return target === null ? roTry(p) : ["--symlink", target, p];
 	});
 	const node = host.real(config.endo.node);
+	const nodePrefix = node.startsWith("/usr/") ? null : dirname(dirname(node));
+	if (nodePrefix !== null && exposesHome(nodePrefix, host)) throw new NodePrefixError();
+	const codeRoot = codeRootOf(config.endo.entry, host);
 	const roots = config.projects
 		.filter((p) => projectIds.includes(p.id))
 		.map((p) => {
@@ -220,8 +251,8 @@ export function endophasiaStatusCommandV0(
 			...ro("/usr"),
 			...system,
 			...SYSTEM_FILES.flatMap(roTry),
-			...(node.startsWith("/usr/") ? [] : ro(dirname(dirname(node)))),
-			...ro(codeRootOf(config.endo.entry, host)),
+			...(nodePrefix === null ? [] : ro(nodePrefix)),
+			...ro(codeRoot),
 			...STORE_DIRS.flatMap((d) => roTry(join(config.storeRoot, d))),
 			...roots.flatMap(({ configuredRoot, resolvedRoot }) =>
 				configuredRoot === resolvedRoot
@@ -256,6 +287,8 @@ export type EndophasiaStatusReadV0 =
 			reason:
 				| "project-git-layout-refused"
 				| "project-root-refused"
+				| "node-prefix-refused"
+				| "code-root-refused"
 				| "spawn-failed"
 				| "timed-out"
 				| "output-too-large"
@@ -327,13 +360,21 @@ export async function readEndophasiaStatusV0(
 					? "project-root-refused"
 					: error instanceof ProjectGitLayoutError
 						? "project-git-layout-refused"
-						: "spawn-failed",
+						: error instanceof NodePrefixError
+							? "node-prefix-refused"
+							: error instanceof CodeRootError
+								? "code-root-refused"
+								: "spawn-failed",
 			detail:
 				error instanceof ProjectRootError
 					? "the configured project root resolves outside its parent directory"
 					: error instanceof ProjectGitLayoutError
 						? "Git metadata indirection is unsupported; only a project with its Git directory inside its configured root can be read"
-						: "sandbox paths could not be checked",
+						: error instanceof NodePrefixError
+							? "the node binary's install prefix is, or contains, the home directory, ~/.local or /, so mounting it would expose them; use a node with its own prefix, such as /usr/bin/node or an nvm version"
+							: error instanceof CodeRootError
+								? "endo's code root would be, or contain, the home directory, ~/.local or /; point endo.entry into its own package"
+								: "sandbox paths could not be checked",
 			durationMs: now() - started,
 		};
 	}

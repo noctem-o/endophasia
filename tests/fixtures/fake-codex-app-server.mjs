@@ -765,7 +765,7 @@ function handleMessage(msg) {
 }
 
 function runApprovalTurn(turnId) {
-	const reqId = `srv-req-${turnSeq}`;
+	const reqId = scenarios.has("same-server-req-id") ? "srv-req-same" : `srv-req-${turnSeq}`;
 	pendingServerReqId = reqId;
 	pendingServerResolve = (reply) => {
 		const accepted = reply.result?.decision === "accept";
@@ -853,6 +853,10 @@ function runApprovalTurn(turnId) {
 		}
 		if (scenarios.has("duplicate-server-req")) {
 			send(req);
+		}
+		// The same ID again, for another command, while the first is still waiting for its answer.
+		if (scenarios.has("duplicate-server-req-waiting")) {
+			afterIdleTrigger(() => send({ ...req, params: { ...req.params, command: "rm -rf build" } }));
 		}
 	} else if (scenarios.has("native-approval-file")) {
 		send({

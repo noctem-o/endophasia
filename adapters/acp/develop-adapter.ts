@@ -82,6 +82,7 @@ import {
 	AcpClientV0,
 	type AcpInitializeEvidenceV0,
 	type AcpLiveUpdateEventV0,
+	type AcpPermissionHandlerAnswerV0,
 	type AcpPermissionOverflowInfoV0,
 	type AcpSessionCapabilitiesV0,
 	AcpTimeoutErrorV0,
@@ -284,6 +285,11 @@ const ACP_MAX_LIVE_CONFIG_CHOICES = 16;
 /** An inert identifier. `[`, `]` and `@` are in because providers use them in model names: `sonnet[1m]`, `opus@20260101`. */
 const configurationId = (x: unknown, limit: number): string | null =>
 	typeof x === "string" && x.length <= limit && /^[A-Za-z0-9_][A-Za-z0-9._:/+@[\]-]*$/.test(x) ? x : null;
+/** Nobody chose this: the adapter ended the request itself. */
+const ACP_CANCELLED_BY_ADAPTER: AcpPermissionHandlerAnswerV0 = {
+	outcome: { outcome: "cancelled" },
+	decidedBy: "adapter-default",
+};
 const projectedConfigKeys = new Set(["id", "category", "type", "currentValue", "name"]);
 
 function parseConfigOptionsForLiveView(
@@ -1795,7 +1801,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	async #onAcpPermissionRequest(
 		request: acp.RequestPermissionRequest,
 		clientSignal?: AbortSignal,
-	): Promise<acp.RequestPermissionResponse> {
+	): Promise<AcpPermissionHandlerAnswerV0> {
 		const sessionKey = endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? "acp-live:launch:unknown";
 		this.#permissionSeq += 1;
 		const requestId = `acp-perm:${this.#instanceId}:${this.#permissionSeq}`;
@@ -1840,7 +1846,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				},
 				"controller-observed",
 			);
-			return { outcome: { outcome: "cancelled" } };
+			return ACP_CANCELLED_BY_ADAPTER;
 		}
 
 		const parsed = parseAcpPermissionRequestV0({
@@ -1876,7 +1882,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				},
 				"controller-observed",
 			);
-			return { outcome: { outcome: "cancelled" } };
+			return ACP_CANCELLED_BY_ADAPTER;
 		}
 
 		const retainedBytes = acpPendingPermissionBytesV0(parsed);
@@ -1894,7 +1900,7 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				},
 				"controller-observed",
 			);
-			return { outcome: { outcome: "cancelled" } };
+			return ACP_CANCELLED_BY_ADAPTER;
 		}
 
 		const run = this.#activeRun;
@@ -1970,7 +1976,24 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				},
 				"controller-observed",
 			);
-			return { outcome: { outcome: "cancelled" } };
+			return ACP_CANCELLED_BY_ADAPTER;
+		}
+
+		// The operator was asked and no answer came back (the terminal closed, or the handler failed). Declining would tell
+		// the agent, and the record, that somebody refused.
+		if (this.#o.onNativePermissionRequest !== undefined && decisionInput === null) {
+			recordRecent("cancelled", null, "no-operator-decision", parsed.toolCallId);
+			this.#emitObservation(
+				{
+					kind: "native-approval",
+					phase: "resolved",
+					requestId,
+					approvalKind: parsed.normalized.approvalKind,
+					resolution: "cancelled",
+				},
+				"controller-observed",
+			);
+			return ACP_CANCELLED_BY_ADAPTER;
 		}
 
 		const outcome = this.handleNativeApproval(parsed.normalized, decisionInput?.decision ?? null, {
@@ -1999,7 +2022,8 @@ export class AcpDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			},
 			"controller-observed",
 		);
-		return encoded.response;
+		const operatorsOwn = code === null || code === "operator-declined" || code === "operator-cancelled";
+		return operatorsOwn ? encoded.response : { ...encoded.response, decidedBy: "adapter-default" };
 	}
 
 	#cancelAllPendingPermissions(reason: string): void {

@@ -5,6 +5,7 @@ import {
 	ENDO_LIVE_ATTACHMENT_REFUSALS_V0,
 	ENDO_LIVE_ATTACHMENT_SELECTOR_V0,
 	ENDO_LIVE_ATTACHMENTS_SCHEMA_V0,
+	ENDO_LIVE_MODEL_NAME_V0,
 	type EndoLiveAttachmentHarnessV0,
 	type EndoLiveAttachmentRecordingV0,
 	type EndoLiveAttachmentSelectorV0,
@@ -26,7 +27,6 @@ export const ENDO_LIVE_ATTACHMENT_MAX_REPLY_BYTES_V0 = 16 * 1024 * 1024;
 const PROBE: EndoCockpitWorkbenchRequestV0 = { method: "GET", route: ["status"], query: "", grant: null, body: null };
 const WORKBENCH_SCHEMA = "endo.workbench-status.v0";
 const TARGET = /^[a-f0-9]{64}$/;
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}$/;
 const NO_CAPABILITIES = { prompt: null, attempt: null, steer: null, queue: null, stop: null };
 
 export interface EndoLiveAttachmentRegistrationV0 {
@@ -103,8 +103,8 @@ export class EndoLiveAttachmentRegistryV0 {
 			!isWellFormedKindV0(attachmentId) ||
 			!/^[a-f0-9]{16}$/.test(launchId) ||
 			(harness !== "pi" && harness !== "codex" && harness !== "acp") ||
-			!MODEL.test(displayLabel) ||
-			(model != null && !MODEL.test(model)) ||
+			!ENDO_LIVE_MODEL_NAME_V0.test(displayLabel) ||
+			(model != null && !ENDO_LIVE_MODEL_NAME_V0.test(model)) ||
 			(recording !== undefined &&
 				recording !== "available" &&
 				recording !== "unavailable" &&
@@ -210,7 +210,7 @@ export class EndoLiveAttachmentRegistryV0 {
 				const model =
 					!connected || native === null || !Object.hasOwn(native, "model")
 						? entry.row.model
-						: typeof effectiveModel === "string" && MODEL.test(effectiveModel)
+						: typeof effectiveModel === "string" && ENDO_LIVE_MODEL_NAME_V0.test(effectiveModel)
 							? effectiveModel
 							: null;
 				const awaiting = record(status.command)?.state === "awaiting-approval";

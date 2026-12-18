@@ -9,6 +9,7 @@ import {
 } from "../cockpit-http/live-attachment-ipc.ts";
 import { EndoLiveAttachmentRegistryV0 } from "../cockpit-http/live-attachments.ts";
 import type { EndoLiveIpcRegistrationV0 } from "../protocol/live-attachment-ipc.ts";
+import { ENDO_LIVE_MODEL_NAME_V0 } from "../protocol/live-attachments.ts";
 import type { EndoCockpitWorkbenchV0 } from "../protocol/workbench-http.ts";
 import type { LifecycleSource } from "../runtime/contracts/broker-lifecycle.ts";
 import { bindBroker } from "../runtime/observation/broker.ts";
@@ -70,7 +71,7 @@ export async function joinEndoWorkbenchStudioV0(args: {
 		identity: {
 			...args.identity,
 			root: realpathSync(root),
-			model: model !== null && /^[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}$/.test(model) ? model : null,
+			model: model !== null && ENDO_LIVE_MODEL_NAME_V0.test(model) ? model : null,
 			keyFingerprint: key.fingerprint,
 		},
 		broker: args.broker,

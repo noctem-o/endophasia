@@ -12,14 +12,18 @@
 
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
+import { createInterface, type Interface } from "node:readline/promises";
 import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
 import {
 	buildCodexNativeApprovalDecisionV0,
 	CodexLiveControllerV0,
 	type CodexOperationApproverV0,
 } from "../adapters/codex/controller.ts";
-import { CodexDevelopAdapterV0, type CodexNativeApprovalHandlerV0 } from "../adapters/codex/develop-adapter.ts";
+import {
+	CODEX_APPROVAL_ID_REUSED_V0,
+	CodexDevelopAdapterV0,
+	type CodexNativeApprovalHandlerV0,
+} from "../adapters/codex/develop-adapter.ts";
 import { validateCodexSandboxModeV0 } from "../adapters/codex/isolated-home.ts";
 import { CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0 } from "../adapters/codex/native-approvals.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
@@ -250,6 +254,13 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	return withCodexWriter(args, (writer) => runCodexTerminalSession(args, writer));
 }
 
+/** A native approval prompt ended without an answer: drop what was typed for it, and say so if Codex's reuse of its ID ended it. */
+function endNativeApprovalPrompt(rl: Interface, signal: AbortSignal, write: (text: string) => void): void {
+	rl.write(null, { ctrl: true, name: "u" });
+	if (signal.reason === CODEX_APPROVAL_ID_REUSED_V0)
+		write("\nCodex used this request's ID again, so an answer could be for either. Nothing was allowed.\n");
+}
+
 async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
 	const { root, projectScope, attachmentId, executable, model, effort, sandboxMode, ephemeral } = args;
 	const live = await liveContainmentV0();
@@ -353,6 +364,7 @@ async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: E
 					if (decision !== "unbound") return buildCodexNativeApprovalDecisionV0({ request, decision });
 					write(TERMINAL_PERMISSION_UNBOUND_V0);
 				} catch {
+					if (!shuttingDown && combinedSignal.aborted) endNativeApprovalPrompt(rl, combinedSignal, write);
 					return null;
 				} finally {
 					confirmation.end();
@@ -659,9 +671,7 @@ async function runCodexWorkbenchWithWriter(
 								decision: buildCodexNativeApprovalDecisionV0({ request, decision }),
 							};
 						} catch {
-							if (!shuttingDown && !rlClosed) {
-								rl.write(null, { ctrl: true, name: "u" });
-							}
+							if (!shuttingDown && !rlClosed) endNativeApprovalPrompt(rl, combinedSignal, write);
 							if (localAbort.signal.aborted && !combinedSignal.aborted) {
 								return { kind: "preempted" as const };
 							}

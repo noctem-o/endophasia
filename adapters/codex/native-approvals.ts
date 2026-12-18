@@ -99,10 +99,15 @@ export function parseCodexServerRequestV0(args: {
 	readonly request: CodexServerRequestV0;
 	readonly source: string;
 	readonly sessionKey: string;
+	/**
+	 * Which request of this attachment it is. Codex may use an ID again once its request is settled, so the ID alone
+	 * does not name one request.
+	 */
+	readonly sequence?: number;
 }): ParsedCodexServerRequestV0 {
-	const { request, source, sessionKey } = args;
+	const { request, source, sessionKey, sequence } = args;
 	const params = isRecord(request.params) ? request.params : {};
-	const requestId = codexServerRequestIdStringV0(request.id);
+	const requestId = `${codexServerRequestIdStringV0(request.id)}${sequence === undefined ? "" : `:${sequence}`}`;
 	const threadId = optStr(params.threadId, 256) ?? optStr(params.conversationId, 256);
 	const turnId = optStr(params.turnId, 256);
 	const itemId = optStr(params.itemId, 256) ?? optStr(params.callId, 256);

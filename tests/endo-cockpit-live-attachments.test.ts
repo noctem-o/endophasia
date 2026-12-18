@@ -103,6 +103,41 @@ async function serve(root: string, registry: EndoLiveAttachmentRegistryV0) {
 	return { base, server, discovery, call, status, pair, target, idle, run };
 }
 
+it.each(["claude-sonnet-4-6[1m]", "vendor/model@2026-12-01", "provider:model+tools"])(
+	"registers and lists the model name %s, which the agent reports and the adapter keeps",
+	async (model) => {
+		const registry = new EndoLiveAttachmentRegistryV0();
+		const launchId = "0123456789abcdef";
+		const attachmentId = "acp.fixture";
+		const body = {
+			schemaVersion: "endo.workbench-status.v0",
+			launchId,
+			attachment: attachmentId,
+			harness: "acp",
+			connection: "connected",
+			acp: { model },
+		};
+		const broker: EndoCockpitWorkbenchV0 = { handle: async () => ({ status: 200, body }) };
+		register(registry, { attachmentId, launchId, harness: "acp", model, broker });
+		expect((await registry.discover(new AbortController().signal)).attachments).toMatchObject([
+			{ broker: "available", model },
+		]);
+	},
+);
+
+it.each(["[1m]", "model\n", "a<b>", "x".repeat(129)])("still refuses %j as a model name", (model) => {
+	const broker: EndoCockpitWorkbenchV0 = { handle: async () => ({ status: 503, body: null }) };
+	expect(
+		new EndoLiveAttachmentRegistryV0().register({
+			attachmentId: "acp.fixture",
+			launchId: "0123456789abcdef",
+			harness: "acp",
+			model,
+			broker,
+		}),
+	).toEqual({ ok: false, error: "invalid-registration" });
+});
+
 it.each(["acp", "codex"] as const)(
 	"distinguishes a %s broker's current model from registration metadata",
 	async (harness) => {

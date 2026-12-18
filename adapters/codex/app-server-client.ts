@@ -121,6 +121,8 @@ export interface CodexAppServerClientOptionsV0 {
 	/** Handlers for notifications, server-initiated requests, transport faults, and exit. */
 	readonly onNotification?: (notification: CodexServerNotificationV0) => void;
 	readonly onServerRequest?: (request: CodexServerRequestV0) => void | Promise<void>;
+	/** Codex used the ID of a request that is still open for another one. The open one must be ended: an answer could be for either. */
+	readonly onServerRequestIdReused?: (id: CodexJsonRpcIdV0) => void;
 	readonly onFault?: (fault: CodexTransportFaultV0) => void;
 	readonly onDisconnect?: (info: { instanceId: string; reason: string; exit: ProcessExitV0 | null }) => void;
 }
@@ -183,6 +185,7 @@ export class CodexAppServerClientV0 {
 	readonly #defaultTimeoutMs: number;
 	readonly #shutdownGraceMs: number;
 	readonly #onNotification: ((n: CodexServerNotificationV0) => void) | undefined;
+	readonly #onServerRequestIdReused: ((id: CodexJsonRpcIdV0) => void) | undefined;
 	readonly #onServerRequest: ((r: CodexServerRequestV0) => void | Promise<void>) | undefined;
 	readonly #onFault: ((f: CodexTransportFaultV0) => void) | undefined;
 	readonly #onDisconnect:
@@ -209,6 +212,7 @@ export class CodexAppServerClientV0 {
 		this.#shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
 		this.#onNotification = options.onNotification;
 		this.#onServerRequest = options.onServerRequest;
+		this.#onServerRequestIdReused = options.onServerRequestIdReused;
 		this.#onFault = options.onFault;
 		this.#onDisconnect = options.onDisconnect;
 		this.#decoder = new JsonlDecoderV0({ maxRecordBytes: options.maxRecordBytes ?? DEFAULT_MAX_RECORD_BYTES });
@@ -653,6 +657,15 @@ export class CodexAppServerClientV0 {
 				const key = rpcIdKey(frame.id);
 				if (this.#pendingServerRequests.has(key)) {
 					this.#emitFault("duplicate-server-request-id", `duplicate in-flight server request id ${key}`);
+					// Neither request can be allowed. Codex still gets an answer to each, so that neither is left waiting.
+					const reused = "Request ID used again while its request was open (fail-closed).";
+					try {
+						this.#onServerRequestIdReused?.(frame.id);
+					} catch {
+						// The open request is still refused below.
+					}
+					this.rejectServerRequest(frame.id, -32600, reused);
+					this.#writeFrame({ id: frame.id, error: { code: -32600, message: reused } });
 					return;
 				}
 				if (this.#pendingServerRequests.size >= this.#maxPendingServerRequests) {

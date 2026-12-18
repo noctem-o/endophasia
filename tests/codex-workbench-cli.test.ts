@@ -186,10 +186,11 @@ describe.skipIf(!hasScript)("endo develop --harness codex controlling-terminal w
 				202,
 			);
 			const prompt =
-				/Request: (codex-req:string:srv-req-\d+)[\s\S]*?Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval> /;
+				/Request: (codex-req:string:srv-req-\d+:\d+)[\s\S]*?Type "(ALLOW ONCE \w{4})"[\s\S]*?native-approval> /;
 			const first = await term.waitFor(prompt);
 			const requestId = first[1]!;
-			const rpcId = requestId.split(":").at(-1);
+			// `codex-req:string:<Codex's own ID>:<which request of this attachment>`
+			const rpcId = requestId.split(":").at(-2);
 			const events = (kind: string) => {
 				const log = endoStoreSessionLogV0(root);
 				if (log.state === "unavailable") throw new Error("canonical log unavailable");

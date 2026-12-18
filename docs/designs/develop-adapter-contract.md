@@ -74,7 +74,7 @@ The contract enforces the seven distinct facts structurally in `runtime/contract
 
 Harness-native approval requests (such as Codex's `item/commandExecution/requestApproval` or `item/fileChange/requestApproval`) are completely separate from Endophasia's prompt authorization:
 
-* Missing operator decision → `declined` (`no-operator-decision`). Never auto-accepted.
+* Missing operator decision → `declined` (`no-operator-decision`). Never auto-accepted. The Codex and ACP adapters answer `cancelled` instead when an operator was asked and no answer came back, so that nobody is recorded as having refused.
 * Prompt-derived basis → `declined` (`prompt-authority-not-inheritable`).
 * Unknown or unlisted `approvalKind` → `declined` (`unknown-approval-kind`), even if an accept decision is supplied.
 * Mismatched `requestId`, `source`, `sessionKey`, `instanceId`, `turnId`, or `itemId` → `declined` (`binding-mismatch` / `stale-attachment`).

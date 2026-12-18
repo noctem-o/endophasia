@@ -22,6 +22,7 @@ import {
 } from "../../protocol/develop-adapter.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
 import { endoObserveAdapterLivenessV0 } from "../../runtime/contracts/develop-session-liveness.ts";
+import { endoApprovalPhraseV0 } from "../develop/approval-phrase.ts";
 import { CODEX_LIVE_CONTROL_PATH_V0, type CodexDevelopAdapterV0 } from "./develop-adapter.ts";
 
 export interface CodexApprovalPromptV0 {
@@ -303,14 +304,8 @@ export class CodexLiveControllerV0 {
 			};
 		}
 
-		const shortDigest = payloadDigest.slice(0, 6);
 		const targetTurnId = request.kind === "prompt" ? null : (request.targetTurnId ?? null);
-		const requiredPhrase =
-			request.kind === "prompt"
-				? `APPROVE PROMPT ${shortDigest}`
-				: request.kind === "stop"
-					? `APPROVE STOP ${shortDigest}`
-					: `APPROVE STEER ${shortDigest}`;
+		const requiredPhrase = endoApprovalPhraseV0(request.kind);
 		const preview =
 			request.kind === "stop"
 				? `Interrupt active turn ${targetTurnId ?? "(missing)"}`

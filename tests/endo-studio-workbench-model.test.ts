@@ -479,6 +479,43 @@ describe("launch, pairing and availability", () => {
 			expect(reduceWorkbench(closed, { type: "reply", reply, at })).toBe(closed);
 	});
 
+	it("keeps nothing of a closed attachment that an unpaired page would not be given", () => {
+		const acp = {
+			model: "claude-sonnet-4-6[1m]",
+			sessionId: "PRIVATE session",
+			lastStopReason: "end_turn",
+			lastTurnFailure: { kind: "agent-refused", errorCode: -32603 },
+			contextUsage: { used: 1, size: 2, cost: null },
+			plan: { total: 1, pending: 1, inProgress: 0, completed: 0 },
+			pendingNativePermissions: [],
+			recentNativePermissions: [],
+		} as unknown as NonNullable<WorkbenchStatus["acp"]>;
+		const codex = {
+			model: "gpt-6",
+			threadId: "PRIVATE thread",
+			activeTurnId: "PRIVATE turn",
+			usage: { last: null, total: null, modelContextWindow: 1 },
+			pendingNativeApprovals: [],
+			recentNativeApprovals: [],
+		} as unknown as NonNullable<WorkbenchStatus["codex"]>;
+		const closed = reduceWorkbench(
+			reduceWorkbench(withStatus(), {
+				type: "reply",
+				reply: { kind: "status", record: status({ acp, codex }) },
+				at,
+			}),
+			{ type: "closed" },
+		);
+		expect(closed.status?.acp).toEqual({
+			...acp,
+			sessionId: null,
+			lastTurnFailure: null,
+			contextUsage: null,
+			plan: null,
+		});
+		expect(closed.status?.codex).toEqual({ ...codex, threadId: null, activeTurnId: null, usage: null });
+	});
+
 	it("says closed for an attachment that ended, and unknown only for a broker that did not answer", () => {
 		const reported = status({ run: "active" });
 		expect(runStripWords(reported, true)).toBe(

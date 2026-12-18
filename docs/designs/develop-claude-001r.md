@@ -189,8 +189,8 @@ Claude Code reports a subscription sign-in with no API key, checks both hashes, 
 
 - Ten short turns show that the path works. They say nothing about the quality, speed or reliability of Claude's replies.
 - Section 5 says which corrections were seen with Claude. The rest were tested with synthetic agents only.
-- `APPROVE PROMPT` is bound to the words of a prompt, not to one request. The same words asked for twice in one session have the
-  same phrase.
+- In the attempt described here, `APPROVE PROMPT` was bound to the words of a prompt, not to one request: the same words asked
+  for twice in one session had the same phrase. It has had a new code for every request since the follow-up of 16 December 2026.
 - *Sent* means that the operating system took the prompt, not that the agent read it.
 - Process cleanup is reported as *unverified* on this host: the process group ended, containment was not proven.
 - One layout test of a narrow joined Studio fails now and then: once in an earlier full run, and once here. It then passed 26 times

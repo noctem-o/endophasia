@@ -6,6 +6,8 @@ import {
 
 export const ENDO_LIVE_ATTACHMENTS_SCHEMA_V0 = "endo.live-attachments.v0";
 export const ENDO_LIVE_ATTACHMENT_SELECTOR_V0 = /^a1-[a-f0-9]{32}-[a-f0-9]{8}$/;
+/** A model name or label. `[`, `]`, `@` and `+` are in because agents report them: `sonnet[1m]`, `opus@20260101`. */
+export const ENDO_LIVE_MODEL_NAME_V0 = /^[A-Za-z0-9_][A-Za-z0-9._:/+@[\] -]{0,127}$/;
 export const ENDO_LIVE_ATTACHMENT_COOKIE_V0 = "endo_live_wa";
 export const ENDO_LIVE_ATTACHMENT_OPERATIONS_V0 = ["prompt", "attempt", "steer", "queue", "stop"] as const;
 

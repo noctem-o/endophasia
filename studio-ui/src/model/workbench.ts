@@ -281,8 +281,31 @@ function closedStatus(status: WorkbenchStatus | null): WorkbenchStatus | null {
 		offers: { prompt: none, attempt: none, steer: none, queue: none, stop: none },
 		command: null,
 		interventions: [],
-		...(codex === undefined ? {} : { codex: { ...codex, pendingNativeApprovals: [], recentNativeApprovals: [] } }),
-		...(acp === undefined ? {} : { acp: { ...acp, pendingNativePermissions: [], recentNativePermissions: [] } }),
+		...(codex === undefined
+			? {}
+			: {
+					codex: {
+						...codex,
+						threadId: null,
+						activeTurnId: null,
+						usage: null,
+						pendingNativeApprovals: [],
+						recentNativeApprovals: [],
+					},
+				}),
+		...(acp === undefined
+			? {}
+			: {
+					acp: {
+						...acp,
+						sessionId: null,
+						lastTurnFailure: null,
+						contextUsage: null,
+						plan: null,
+						pendingNativePermissions: [],
+						recentNativePermissions: [],
+					},
+				}),
 	};
 }
 

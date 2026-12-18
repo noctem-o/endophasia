@@ -15,6 +15,8 @@ import { randomInt } from "node:crypto";
 /** Lower case, with no character that reads as another. */
 const CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const CODE_LENGTH = 4;
+/** How many codes to try for one showing. Nearly a million exist, so this many repeats mean the source is broken. */
+const MAX_CODE_TRIES = 1_000;
 
 /** A short code for one question on the terminal. */
 export function terminalShortCodeV0(): string {
@@ -50,7 +52,11 @@ export class TerminalPermissionConfirmationsV0 {
 	/** A new code for one showing of one request. */
 	issue(): TerminalPermissionConfirmationV0 {
 		let code = this.#newCode();
-		while (this.#issued.has(code)) code = this.#newCode();
+		for (let tries = 1; this.#issued.has(code); tries += 1) {
+			// A handler that throws allows nothing: the request is cancelled.
+			if (tries === MAX_CODE_TRIES) throw new Error("no new code could be found for this request");
+			code = this.#newCode();
+		}
 		this.#issued.add(code);
 		const phrase = `ALLOW ONCE ${code}`;
 		let live = true;

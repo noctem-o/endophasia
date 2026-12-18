@@ -18,6 +18,7 @@ import {
 } from "../../protocol/develop-adapter.ts";
 import { endoDevelopOperationPayloadDigestV0 } from "../../runtime/contracts/develop-adapter.ts";
 import { endoObserveAdapterLivenessV0 } from "../../runtime/contracts/develop-session-liveness.ts";
+import { endoApprovalPhraseV0 } from "../develop/approval-phrase.ts";
 import { ACP_LIVE_CONTROL_PATH_V0, type AcpDevelopAdapterV0 } from "./develop-adapter.ts";
 
 export interface AcpApprovalPromptV0 {
@@ -241,7 +242,7 @@ export class AcpLiveControllerV0 {
 			};
 		}
 
-		const requiredPhrase = `APPROVE PROMPT ${payloadDigest.slice(0, 6)}`;
+		const requiredPhrase = endoApprovalPhraseV0("prompt");
 		const preview = sanitizePreview(message, 160);
 		const abort = new AbortController();
 		const onExternalAbort = () => abort.abort(signal?.reason);

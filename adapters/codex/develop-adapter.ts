@@ -70,6 +70,7 @@ import type { ProcessCleanupV0, ProcessExitV0, ProcessScopeV0 } from "../rpc-jso
 import {
 	CodexAppServerClientV0,
 	type CodexInitializeResultV0,
+	type CodexJsonRpcIdV0,
 	CodexRpcErrorV0,
 	type CodexServerNotificationV0,
 	type CodexServerRequestV0,
@@ -107,6 +108,8 @@ import {
 } from "./native-approvals.ts";
 
 export const CODEX_LIVE_CONTROL_PATH_V0 = "codex-live-controller";
+/** The abort reason a native approval handler's signal carries when Codex used the open request's ID for another one. */
+export const CODEX_APPROVAL_ID_REUSED_V0 = "request-id-reused";
 
 /** Thrown when `thread/start` returns an effective policy that violates Endophasia's governed boundaries. */
 export class CodexPolicyViolationErrorV0 extends Error {
@@ -404,6 +407,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	readonly #consumedAuthorizations = new Set<string>();
 	readonly #consumedNativeApprovals = new Set<string>();
 	readonly #pendingApprovals = new Map<string, PendingApprovalEntry>();
+	#nativeApprovalSeq = 0;
 	readonly #guard: EndoObservationGuardV0;
 	readonly #listeners = new Set<(observation: EndoDevelopObservationV0) => void>();
 	readonly #deltaListeners = new Set<(delta: CodexTranscriptDeltaV0) => void>();
@@ -612,6 +616,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				...(this.#o.maxRecordBytes === undefined ? {} : { maxRecordBytes: this.#o.maxRecordBytes }),
 				onNotification: (n) => this.#onNotification(n),
 				onServerRequest: (req) => this.#onServerRequest(req),
+				onServerRequestIdReused: (id) => this.#onServerRequestIdReused(id),
 				onFault: (fault) => this.#onTransportFault(fault),
 				onDisconnect: (info) => this.#onDisconnect(info),
 			});
@@ -1252,7 +1257,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	handleNativeApproval(
 		request: EndoDevelopNativeApprovalRequestV0,
 		decision?: EndoDevelopNativeApprovalDecisionV0 | null,
-		options: { nowMs?: number; allowSessionOrPolicyScope?: boolean } = {},
+		options: { nowMs?: number; allowSessionOrPolicyScope?: boolean; unanswered?: boolean } = {},
 	): EndoDevelopNativeApprovalOutcomeV0 {
 		if (this.#consumedNativeApprovals.has(request.requestId)) {
 			return {
@@ -1323,10 +1328,26 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						},
 					});
 
-		// Unified single-use cleanup, protocol reply, canonical record, and observation emission.
+		// The operator was asked and no answer came back (the terminal closed, or the handler failed). Declining would tell
+		// Codex, and the record, that somebody refused.
+		return this.#settleNativeApproval(
+			pending,
+			options.unanswered === true && outcome.resolution === "declined" && outcome.code === "no-operator-decision"
+				? { ...outcome, resolution: "cancelled" }
+				: outcome,
+		);
+	}
+
+	/** Unified single-use cleanup, protocol reply, canonical record, and observation emission. */
+	#settleNativeApproval(
+		pending: PendingApprovalEntry,
+		outcome: EndoDevelopNativeApprovalOutcomeV0,
+		abortReason?: string,
+	): EndoDevelopNativeApprovalOutcomeV0 {
+		const authoritativeRequest = pending.parsed.normalized;
 		this.#consumedNativeApprovals.add(authoritativeRequest.requestId);
 		this.#pendingApprovals.delete(authoritativeRequest.requestId);
-		pending.abort.abort();
+		pending.abort.abort(abortReason);
 		const reply = encodeCodexNativeApprovalReplyV0(pending.parsed, outcome);
 		if (reply.kind === "result") {
 			this.#client?.respondServerRequest(pending.parsed.rpcId, reply.result);
@@ -1479,7 +1500,13 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			return;
 		}
 		const sessionKey = endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? `codex-live:launch:${this.#launchId}`;
-		const parsed = parseCodexServerRequestV0({ request: req, source: "codex-live", sessionKey });
+		this.#nativeApprovalSeq += 1;
+		const parsed = parseCodexServerRequestV0({
+			request: req,
+			source: "codex-live",
+			sessionKey,
+			sequence: this.#nativeApprovalSeq,
+		});
 
 		// Enforce strict owned-thread isolation: interactive approvals MUST explicitly name our owned `threadId`
 		// (omitting `threadId` or naming another thread fails closed immediately).
@@ -1546,15 +1573,34 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		}
 
 		// Asynchronous operator decision: never blocks stdout notification/disconnect processing.
-		void Promise.resolve(this.#o.onNativeApprovalRequest(parsed.normalized, abort.signal))
+		const ask = this.#o.onNativeApprovalRequest;
+		void (async () => ask(parsed.normalized, abort.signal))()
+			.catch(() => null)
 			.then((decision) => {
 				if (abort.signal.aborted || !this.#pendingApprovals.has(parsed.requestId)) return;
-				this.handleNativeApproval(parsed.normalized, decision);
-			})
-			.catch(() => {
-				if (abort.signal.aborted || !this.#pendingApprovals.has(parsed.requestId)) return;
-				this.handleNativeApproval(parsed.normalized, null);
+				this.handleNativeApproval(parsed.normalized, decision, { unanswered: decision === null });
 			});
+	}
+
+	/** The open request under a JSON-RPC ID. Codex gives an ID to one open request at a time. */
+	#pendingApprovalByRpcId(id: CodexJsonRpcIdV0): PendingApprovalEntry | undefined {
+		return [...this.#pendingApprovals.values()].find((entry) => entry.parsed.rpcId === id);
+	}
+
+	#onServerRequestIdReused(id: CodexJsonRpcIdV0): void {
+		const pending = this.#pendingApprovalByRpcId(id);
+		if (pending === undefined) return;
+		this.#settleNativeApproval(
+			pending,
+			{
+				resolution: "cancelled",
+				requestId: pending.parsed.requestId,
+				code: "binding-mismatch",
+				reason: "Codex used this request's ID again while it was open, so an answer could be for either.",
+				grantsEndophasiaAuthority: false,
+			},
+			CODEX_APPROVAL_ID_REUSED_V0,
+		);
 	}
 
 	#onNotification(notification: CodexServerNotificationV0): void {
@@ -1852,9 +1898,9 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			case "serverRequest/resolved": {
 				const rawId = params.requestId;
 				if (typeof rawId === "string" || typeof rawId === "number") {
-					const reqId = `codex-req:${typeof rawId}:${String(rawId)}`;
-					const entry = this.#pendingApprovals.get(reqId);
+					const entry = this.#pendingApprovalByRpcId(rawId);
 					if (entry !== undefined) {
+						const reqId = entry.parsed.requestId;
 						this.#pendingApprovals.delete(reqId);
 						this.#consumedNativeApprovals.add(reqId);
 						entry.abort.abort();

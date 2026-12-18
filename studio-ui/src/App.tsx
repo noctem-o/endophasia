@@ -76,7 +76,11 @@ export function App(): ReactElement {
 	// must be seen to, and must drop its private text.
 	const directory = useAttachmentDirectory(workspace === "develop");
 	const routed = directory.kind === "routed";
-	const develop = useDevelop(workspace === "develop", routed ? "joined" : observe.streams);
+	// The first snapshot says which format the store has. DEVELOP waits for that read to end, and asks the stream inventory if it failed.
+	const develop = useDevelop(
+		workspace === "develop" && (routed || state.attempts > 0),
+		routed || state.loaded === null ? "per-attachment" : observe.streams,
+	);
 	const workbench = useWorkbench(workspace === "develop" && !routed, workspace === "coordinator");
 	const [brokers, setBrokers] = useState<ReadonlyMap<string, BrokerWorkbench>>(() => new Map());
 	const report = useCallback((id: string, wb: BrokerWorkbench | null) => {
@@ -431,14 +435,12 @@ export function App(): ReactElement {
 							onRoutedView={setRoutedView}
 							develop={develop}
 							streamControl={
-								routed ||
-								observe.streams !== "per-attachment" ||
-								develop.availableStreams.length === 0 ? null : (
+								routed || develop.availableStreams.length === 0 ? null : (
 									<div className="develop-stream-picker">
 										<label>
 											<span className="sr-only">Recorded attachment to read</span>
 											<select
-												value={develop.stream ?? "legacy"}
+												value={develop.stream ?? ""}
 												onChange={(event) => {
 													const selection = develop.availableStreams.find(
 														(stream) => stream === event.target.value,
@@ -446,11 +448,9 @@ export function App(): ReactElement {
 													if (selection !== undefined) develop.selectStream(selection);
 												}}
 											>
-												{develop.availableStreams.includes("legacy") ? null : (
-													<option value="legacy" disabled>
-														Select an attachment
-													</option>
-												)}
+												<option value="" disabled>
+													Select an attachment
+												</option>
 												{develop.availableStreams.map((stream) => (
 													<option value={stream} key={stream}>
 														{stream === "legacy" ? "Legacy" : stream.slice(11)}

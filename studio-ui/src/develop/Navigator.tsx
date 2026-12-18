@@ -147,6 +147,14 @@ export function Navigator({
 		buttons[next]?.focus();
 	};
 	const condition = inventory === null ? null : known(SOURCE_STATE, inventory.source.condition.state);
+	const others =
+		inventory === null || inventory.otherSessions === 0
+			? null
+			: `${inventory.otherSessions} other session${inventory.otherSessions === 1 ? "" : "s"} in the log ${
+					inventory.otherSessions === 1
+						? "is not a Pi or DSH recording and is"
+						: "are not Pi or DSH recordings and are"
+				} not listed.`;
 	return (
 		<Panel
 			id="develop-sessions"
@@ -199,7 +207,7 @@ export function Navigator({
 				<p className="dim small develop-empty">
 					{develop.recordingChoice === "none-available"
 						? "No recordings are available from this store."
-						: "Select a recording from the attachment rail to read its sessions."}
+						: "Select a recording above to read its sessions."}
 				</p>
 			)}
 			{reading && inventory === null ? (
@@ -231,8 +239,11 @@ export function Navigator({
 										? "No event store here"
 										: inventory.source.condition.state === "degraded"
 											? "No verified sessions in the readable part"
-											: "No recorded sessions"}
+											: others === null
+												? "No recorded sessions"
+												: "No Pi or DSH sessions"}
 							</h3>
+							{others === null ? null : <p>{others}</p>}
 							<p>
 								{inventory.source.condition.state === "unopenable"
 									? "Reload the list to try again."
@@ -291,13 +302,7 @@ export function Navigator({
 									Read at {state.readAt.toLocaleTimeString([], { hour12: false })} (browser clock).
 								</p>
 							)}
-							{inventory.otherSessions === 0 ? null : (
-								<p className="dim small">
-									{inventory.otherSessions} other session{inventory.otherSessions === 1 ? "" : "s"} in the log{" "}
-									{inventory.otherSessions === 1 ? "is" : "are"} not Pi or DSH recording
-									{inventory.otherSessions === 1 ? "" : "s"} and not listed.
-								</p>
-							)}
+							{others === null ? null : <p className="dim small">{others}</p>}
 							{rows.length === 0 ? (
 								<Note>
 									No loaded session matches these filters.{" "}

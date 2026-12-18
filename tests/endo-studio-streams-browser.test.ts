@@ -5,9 +5,13 @@ import { WorkbenchBrokerV0 } from "../adapters/pi/workbench.ts";
 import { loadEndoStudioUiFilesV0 } from "../cockpit-http/studio-ui.ts";
 import { endoEventStreamPathV0 } from "../storage/event-stream-path.ts";
 import { endoStoreFormatPathsV0 } from "../storage/store-format.ts";
-import { attachEndoEventStoreWriterV0, initEndoEventStoreV0 } from "../storage/store-format-write.ts";
+import {
+	attachEndoEventStoreWriterV0,
+	initEndoEventStoreV0,
+	migrateEndoEventStoreV0,
+} from "../storage/store-format-write.ts";
 import { Browser, findBrowser, type Page } from "./cockpit-browser.ts";
-import { ATTACHMENT, removeTempRoots, seedRegistry, tempRoot } from "./cockpit-fixtures.ts";
+import { ATTACHMENT, ingestAll, removeTempRoots, seedRegistry, tempRoot } from "./cockpit-fixtures.ts";
 import { serve, stopServers } from "./cockpit-http-fixtures.ts";
 import { OTHER_KEY } from "./cockpit-keyed.ts";
 import { concurrentEvent } from "./helpers/concurrent-event-fixture.ts";
@@ -353,6 +357,152 @@ suite("Concurrent Studio Observe", () => {
 			expect(await page.eval("document.querySelector('#stream-timeline') === null")).toBe(true);
 			expect(page.seen.requests.filter((url) => /\/workbench\/(prompt|intervention|attempt)/.test(url))).toEqual([]);
 			if (screenshots) writeFileSync(join(screenshots, "observe-barrier-unavailable.png"), await page.screenshot());
+		} finally {
+			await page.close();
+		}
+	});
+});
+
+/** One terminal's Studio: a broker for one attachment, and no attachment directory (that is the joined Studio). */
+const oneTerminal = () =>
+	new WorkbenchBrokerV0({
+		session: new FakeSession(),
+		key: OTHER_KEY,
+		attachment: ATTACHMENT,
+		approver: new Approval().approver,
+	});
+const SESSIONS = "#develop-sessions";
+const READ_DONE = "document.querySelector('#develop-refresh:enabled')";
+const says = (text: string) => `document.querySelector("${SESSIONS}")?.textContent.includes(${JSON.stringify(text)})`;
+/** The recording's own row: the live row names the same session, so it is told apart by what it is. */
+const RECORDED_ROW =
+	"[...document.querySelectorAll('[data-testid=session-row][data-qualification=inspectable]')].find(row => row.textContent.startsWith('pi.fake-session-1'))";
+const rail = (key: string) => `[data-testid=rail-item][data-attachment-id="recording:${key}"]`;
+const sessionReads = (page: Page) =>
+	page.seen.requests
+		.map((url) => new URL(url).pathname)
+		.filter((path) => path.endsWith("/develop/sessions"))
+		.map((path) => path.slice(path.indexOf("/api/v0/")));
+
+async function openDevelop(root: string, blocked: string[] = [], workbench?: WorkbenchBrokerV0) {
+	const ui = loadEndoStudioUiFilesV0(await ensureSharedStudioUiDir());
+	const server = await serve(root, { ui, workbench, readBudget: { duty: 1, burstMs: 1e6 } });
+	const page = await browser!.open();
+	await page.block(blocked);
+	await page.goto(`${server.baseUrl}/`);
+	await page.settled();
+	if (!(await page.eval<boolean>("Boolean(document.querySelector('[data-testid=develop]'))")))
+		await page.click("button[data-workspace=develop]");
+	if (workbench !== undefined) await page.waitFor("document.querySelector('[data-testid=live-row]')");
+	await page.waitFor(READ_DONE);
+	return page;
+}
+
+suite("DEVELOP on a single terminal's per-attachment store", () => {
+	it("asks for a recording, reads the chosen stream, and still reports one that cannot be read", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root, 3);
+		const other = attachEndoEventStoreWriterV0(root, "pi.unreadable");
+		try {
+			other.store.ingest(concurrentEvent("pi.unreadable"));
+		} finally {
+			other.close();
+		}
+		const page = await openDevelop(root, [], oneTerminal());
+		try {
+			await page.waitFor(says("Select a recording"));
+			expect(await page.text("#main")).not.toContain("unopenable");
+			expect(await page.text("#main")).not.toContain("Recorded sessions unavailable");
+			expect(sessionReads(page)).toEqual([]);
+
+			await page.click(rail(`attachment:${ATTACHMENT}`));
+			await page.waitFor(RECORDED_ROW);
+			expect(await page.text(SESSIONS)).not.toContain("unopenable");
+
+			const log = endoEventStreamPathV0(root, { kind: "attachment", attachmentId: "pi.unreadable" });
+			renameSync(log, join(root, "withheld-synthetic-stream"));
+			await page.click(rail("attachment:pi.unreadable"));
+			await page.waitFor(says("Recorded sessions unavailable"));
+			expect(await page.text("[data-testid=develop-source-note]")).toContain("unopenable");
+			expect(sessionReads(page)).toEqual([
+				`/api/v0/streams/attachment:${ATTACHMENT}/develop/sessions`,
+				"/api/v0/streams/attachment:pi.unreadable/develop/sessions",
+			]);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it.each([
+		["one terminal's", oneTerminal],
+		["the read-only", () => undefined],
+	])("offers the recording on %s page when the first snapshot never said the store's format", async (_, host) => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root, 3);
+		const page = await openDevelop(root, ["*/api/v0/snapshot*"], host());
+		try {
+			await page.waitFor(says("Select a recording"));
+			expect(await page.text("#main")).not.toContain("unopenable");
+			expect(sessionReads(page)).toEqual([]);
+			await chooseStream(page, ATTACHMENT);
+			await page.waitFor(RECORDED_ROW);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it.each(["rail", "picker"])("reads a migrated store's earlier log when it is chosen in the %s", async (control) => {
+		const root = tempRoot();
+		ingestAll(root, comparePiEvents("baseline", targetSession));
+		migrateEndoEventStoreV0(root, true);
+		const page = await openDevelop(root, [], oneTerminal());
+		try {
+			await page.waitFor(says("Select a recording"));
+			expect(await page.eval("document.querySelector('.develop-stream-picker select').value")).toBe("");
+			expect(
+				await page.eval(
+					"document.querySelector('[data-testid=rail-item][data-attachment-kind=recording][data-viewed=true]')",
+				),
+			).toBe(null);
+			if (control === "rail") await page.click(rail("legacy"));
+			else
+				await page.eval(`(() => {
+					const picker = document.querySelector(".develop-stream-picker select");
+					picker.value = "legacy";
+					picker.dispatchEvent(new Event("change", { bubbles: true }));
+				})()`);
+			await page.waitFor(RECORDED_ROW);
+			expect(sessionReads(page)).toEqual(["/api/v0/streams/legacy/develop/sessions"]);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("still reads a legacy store without asking for a stream", async () => {
+		const root = tempRoot();
+		ingestAll(root, comparePiEvents("baseline", targetSession));
+		const page = await openDevelop(root, [], oneTerminal());
+		try {
+			await page.waitFor(RECORDED_ROW);
+			expect(sessionReads(page)).toEqual(["/api/v0/develop/sessions"]);
+			expect(page.seen.requests.filter((url) => url.endsWith("/api/v0/streams"))).toEqual([]);
+		} finally {
+			await page.close();
+		}
+	});
+
+	it("tells the read-only page's activity pane to choose a recording, not to press a button that reads nothing", async () => {
+		const root = tempRoot();
+		initEndoEventStoreV0(root);
+		seedHandoffStream(root, 3);
+		const page = await openConcurrent(root);
+		try {
+			await page.click("button[data-workspace=develop]");
+			await page.waitFor(says("Select a recording"));
+			expect(await page.text("[data-testid=activity-empty]")).toContain("Select a recording");
+			expect(await page.text("[data-testid=activity-empty]")).not.toContain("press Read sessions");
 		} finally {
 			await page.close();
 		}

@@ -7,7 +7,12 @@ import { type DevelopRequest, initialDevelop, paced, reduceDevelop } from "./mod
 
 const emptyInventory = { keys: [], rows: [], problem: null, scoped: false };
 
-export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" | "joined" = "legacy") {
+/**
+ * `per-attachment` reads the store's stream inventory first, and then only a stream the operator chose: the unscoped route reads the
+ * legacy log alone, so on such a store it can only refuse, which says nothing about the recordings. It is also the mode for a store
+ * whose format this page has not been told: the inventory says which it is, and a legacy store is then read as one.
+ */
+export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | "unavailable" = "legacy") {
 	const [state, dispatch] = useReducer(reduceDevelop, undefined, initialDevelop);
 	const latest = useRef(state);
 	latest.current = state;
@@ -24,7 +29,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 	}>(emptyInventory);
 	const selectedStream = useRef(stream);
 	const legacyDefault = useRef(false);
-	const discover = mode === "per-attachment" || mode === "joined";
+	const discover = mode === "per-attachment";
 	const previousMode = useRef(mode);
 	const focusAfterRead = useRef<string | null>(null);
 	const cancel = useCallback(() => {
@@ -47,7 +52,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 				if (discoverStreams) {
 					const inventory = await fetchCockpitStreams(controller.signal);
 					if (sequence.current !== id) return;
-					legacyDefault.current = mode === "joined" && inventory?.mode === "legacy";
+					legacyDefault.current = inventory?.mode === "legacy";
 					if (legacyDefault.current) {
 						setStreamInventory(emptyInventory);
 					} else if (inventory?.mode !== "per-attachment") {
@@ -56,7 +61,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 							problem: "Attachment inventory unavailable. Reload the list to try again.",
 						}));
 					} else {
-						if (mode === "joined" && selectedStream.current === undefined && latest.current.inventory !== null) {
+						if (selectedStream.current === undefined && latest.current.inventory !== null) {
 							latest.current = initialDevelop();
 							dispatch({ type: "reset" });
 							dispatch({ type: "start", id, read });
@@ -84,7 +89,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 						});
 					}
 				}
-				if (mode === "joined" && !legacyDefault.current && selectedStream.current === undefined) {
+				if (discover && !legacyDefault.current && selectedStream.current === undefined) {
 					running.current = null;
 					dispatch({ type: "discovered", id });
 					return;
@@ -95,7 +100,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 				dispatch({ type: "finish", id, reply, now: performance.now(), at: new Date() });
 			})();
 		},
-		[mode],
+		[discover],
 	);
 	useEffect(() => {
 		if (active && !entered.current) {
@@ -172,7 +177,7 @@ export function useDevelop(active: boolean, mode: "legacy" | "per-attachment" | 
 		streamRows: streamInventory.rows,
 		streamInventoryProblem: streamInventory.problem,
 		recordingChoice:
-			mode === "joined" && stream === undefined && streamInventory.scoped && streamInventory.problem === null
+			discover && stream === undefined && streamInventory.scoped && streamInventory.problem === null
 				? streamInventory.rows.length === 0
 					? ("none-available" as const)
 					: ("not-selected" as const)

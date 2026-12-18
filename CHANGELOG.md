@@ -179,6 +179,9 @@
     document measures that cost and leaves what to do about it as the operator's decision.
 
 ### Fixed
+- **Develop no longer calls a healthy per-attachment store "unopenable" (December 2026).** With one terminal (`endo develop` without
+  `--join`) the page read the legacy session list on a store that has none. It now lists the recordings and reads the one you choose,
+  as the joined Studio does. A recording that cannot be read still says so, and the legacy reader is unchanged.
 - **A/A host inspection no longer fails when an unrelated process exits during its scan.** The visible-owner scan listed `/proc` with
   `opendir`, which throws when a process exits while the kernel is listing it, so a launch or readiness check could be refused
   (`PROCESS_OR_FILE_UNAVAILABLE`, `identity-changed`) on a busy host. It now lists names only. A process that exits before its

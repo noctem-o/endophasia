@@ -209,7 +209,7 @@ function bindAssignment(
 	opts: {
 		participantId?: string;
 		role?: "builder" | "reviewer" | "investigator";
-		harness?: "codex" | "pi";
+		harness?: "codex" | "pi" | "any";
 		worktreePath?: string;
 		registration?: "project-path" | "registered-sibling" | "same-repository-unregistered";
 		accessIntent?: "read-write-intended" | "read-only-intended";
@@ -305,7 +305,7 @@ describe.skipIf(!haveGit)("E2-A & E2-B: Governed harness-neutral assignment disp
 				expect(plan.assignmentRevision).toBe(assignment.revision);
 				expect(plan.taskRevision).toBe(0);
 				expect(plan.harnessFamily).toBe("codex");
-				expect(plan.requiredPhrase).toMatch(/^APPROVE ATTEMPT [0-9a-f]{8}$/);
+				expect(plan.requiredPhrase).toMatch(/^APPROVE ATTEMPT [0-9a-f]{6}$/);
 				return { approved: true, mechanism: "terminal-phrase", via: "controlling-terminal" };
 			},
 		});
@@ -574,7 +574,9 @@ describe.skipIf(!haveGit)("E2-A & E2-B: Governed harness-neutral assignment disp
 
 		// And reverse direction: if Pi workbench claims the attempt first, Codex is refused `already-authorized`!
 		const env2 = createRepoStore("repo-pi-first");
-		const { assignment: a2 } = bindAssignment(env2, { harness: "pi" });
+		// An assignment either harness may serve (`any`): one for Pi only is refused to Codex while planning (harness-mismatch,
+		// ENDOPHASIA-DISPATCH-001), before the shared route is reached, so this race is between two harnesses that are both allowed.
+		const { assignment: a2 } = bindAssignment(env2, { harness: "any" });
 		const dispatch2 = new DevelopAttemptDispatchV0(env2.tasks, env2.attempts, {
 			projectId: env2.projectId,
 			launchDirectory: env2.repo,

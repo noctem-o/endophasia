@@ -8,6 +8,7 @@
  * or a redirected stream cannot approve a prompt. The same rule as the terminal-governed A/A operator, written here for production
  * code (production `cli/` never imports `research/`).
  */
+
 import { randomInt } from "node:crypto";
 import { fstatSync, readFileSync, realpathSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
@@ -28,6 +29,13 @@ import type { EndoInteractionModeV0, EndoProtectionProfileV0 } from "../runtime/
 import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
 import { loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
+import {
+	ENDO_TERMINAL_DISPATCH_USAGE_V0,
+	endoTerminalBindingWordsV0,
+	endoTerminalDispatchReportV0,
+	parseEndoTerminalDispatchLineV0,
+	runEndoTerminalDispatchV0,
+} from "./assignment-dispatch-terminal.ts";
 import { endoDevelopObservationsV0, endoDevelopServiceV0 } from "./develop-service.ts";
 import { endoStudioUiDirectoryV0 } from "./studio.ts";
 
@@ -218,7 +226,10 @@ export async function startWorkbenchV0(
 	// complete into the next question's answer. The next question is compared to its own exact phrase, which carries its operation and
 	// digest, so even a complete stale phrase could only ever decline it.
 	let questioning: Promise<unknown> = Promise.resolve();
+	// An open dispatch question (`dispatch <assignmentId> <attemptId>` below), so a STOP never waits behind it.
+	let dispatchQuestion: AbortController | null = null;
 	const approver: WorkbenchApproverV0 = (request, signal) => {
+		if (request.operation === "stop") dispatchQuestion?.abort("superseded-by-stop");
 		const asked = questioning.then(() => ask(request, signal));
 		questioning = asked.catch(() => {});
 		return asked;
@@ -524,6 +535,73 @@ export async function startWorkbenchV0(
 				);
 		});
 	}
+	// `dispatch <assignmentId> <attemptId>` (ENDOPHASIA-DISPATCH-001): an assignment-linked attempt, through the governed dispatcher with
+	// this session's own adapter. Its phrase is asked here, one question at a time with every other approval; nothing else answers it.
+	// Ended by the session exiting, the workbench stopping, or this terminal's input closing: a question can outlive none of them.
+	const dispatchClosed = new AbortController();
+	let inputClosed = false;
+	void session.exited().then(
+		() => dispatchClosed.abort(),
+		() => dispatchClosed.abort(),
+	);
+	input.once("close", () => {
+		inputClosed = true;
+		dispatchClosed.abort();
+	});
+	const dispatchAssignment = async (assignmentId: string, attemptId: string): Promise<void> => {
+		try {
+			const outcome = await runEndoTerminalDispatchV0({
+				root: session.owner.options.root,
+				adapter: broker.adapter,
+				assignmentId,
+				attemptId,
+				via: "workbench-terminal",
+				signal: dispatchClosed.signal,
+				ask: (text, signal) => {
+					const asked = questioning.then(async () => {
+						if (signal.aborted || inputClosed) return null;
+						const local = new AbortController();
+						dispatchQuestion = local;
+						write(text);
+						try {
+							const answer = await input.question("> ", { signal: AbortSignal.any([signal, local.signal]) });
+							// `revoke` and `unjoin` typed while this question is open are read by it, not by the line handler below. They
+							// still mean what they say, as at every other question here; the dispatch is declined.
+							if (answer.trim() === "revoke") {
+								if (!broker.revokeSessionControl())
+									write("workbench: no session control was in effect. That dispatch was declined.\n");
+								return null;
+							}
+							if (answer.trim() === "unjoin" && joinActive) {
+								void joined?.close();
+								return null;
+							}
+							return answer;
+						} catch {
+							if (inputClosed || dispatchClosed.signal.aborted) return null;
+							input.write(null, { ctrl: true, name: "u" });
+							write(
+								local.signal.aborted
+									? "\nworkbench: that dispatch question was cancelled, unapproved, because a stop was requested. Nothing was sent.\n"
+									: "\nworkbench: that dispatch question ended without confirmation.\n",
+							);
+							return null;
+						} finally {
+							if (dispatchQuestion === local) dispatchQuestion = null;
+						}
+					});
+					questioning = asked.catch(() => {});
+					return asked;
+				},
+			});
+			const report = endoTerminalDispatchReportV0(outcome, { assignmentId, attemptId });
+			write(`${report.words}\n${report.json}\n`);
+		} catch (error) {
+			write(
+				`workbench: dispatch failed before an outcome was known (${error instanceof Error ? error.message.slice(0, 200) : "error"}). It will not be retried.\n`,
+			);
+		}
+	};
 	input.on("line", (line) => {
 		const words = line.trim().split(/\s+/);
 		if (line.trim() === "pair") showCode();
@@ -537,14 +615,19 @@ export async function startWorkbenchV0(
 					? "" // the broker's own notice says it ended, and why
 					: "workbench: no session control was in effect. Any code waiting to be typed now carries none.\n",
 			);
-		else if (words[0] === "attempt" && words.length === 2) requestAttempt(words[1] as string);
+		else if (line.trim() === "binding") write(`${endoTerminalBindingWordsV0(broker.adapter)}\n`);
+		else if (words[0] === "dispatch") {
+			const parsed = parseEndoTerminalDispatchLineV0(line);
+			if (parsed === null || parsed.kind === "usage") write(`${ENDO_TERMINAL_DISPATCH_USAGE_V0}\n`);
+			else void dispatchAssignment(parsed.assignmentId, parsed.attemptId);
+		} else if (words[0] === "attempt" && words.length === 2) requestAttempt(words[1] as string);
 		else if (words[0] === "attempt")
 			write(
 				"workbench: `attempt` takes one attempt id, typed here: `attempt endo.attempt.<32 hex digits>`. `endo attempt list --project <id>` lists a project's attempts; the page's Task view can also ask for one.\n",
 			);
 		else if (line.trim() !== "")
 			write(
-				"workbench: type `pair` for a new pairing code, `control` for one that also grants session control, `revoke` to end session control, or `attempt <id>` to ask to send a prepared attempt's brief; approvals are typed when a request is waiting\n",
+				"workbench: type `pair` for a new pairing code, `control` for one that also grants session control, `revoke` to end session control, `attempt <id>` to ask to send a prepared attempt's brief, `binding` for this session's `endo assign bind` flags, or `dispatch <assignmentId> <attemptId>` to send an assignment's attempt; approvals are typed when a request is waiting\n",
 			);
 	});
 	if (launched !== undefined) {
@@ -617,6 +700,7 @@ export async function startWorkbenchV0(
 		address: launched === undefined ? null : `${launched.server.baseUrl}/`,
 		broker,
 		stop: async () => {
+			dispatchClosed.abort();
 			await joined?.close();
 			await broker.dispose();
 			input.close();

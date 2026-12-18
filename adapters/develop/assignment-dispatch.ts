@@ -51,6 +51,7 @@ import {
 	type EndoDevelopCoordinationStoreOptionsV0,
 } from "../../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
+import { endoApprovalPhraseV0 } from "./approval-phrase.ts";
 import { DevelopCoordinationGitV0 } from "./coordination.ts";
 
 export interface EndoAssignmentDispatchPlanV0 {
@@ -77,7 +78,20 @@ export interface EndoAssignmentDispatchPlanV0 {
 	readonly request: EndoDevelopOperationRequestV0;
 	readonly payloadDigest: string;
 	readonly requiredPhrase: string;
+	/**
+	 * What bounds this session's writes for this assignment, as observed before the operator is asked (ENDOPHASIA-DISPATCH-001):
+	 * - `read-write`: the assignment intends writes.
+	 * - `read-only-observed`: the session's own runtime reports a read-only sandbox (Codex `--sandbox read-only`).
+	 * - `read-only-not-enforceable`: the harness has no read-only boundary to observe (Pi), so read-only is recorded intent only.
+	 */
+	readonly accessEnforcement: "read-write" | "read-only-observed" | "read-only-not-enforceable";
 }
+
+/**
+ * What a session's own runtime observes about its write boundary: `true` an observed read-only sandbox, `false` an observed writable
+ * one, `null` nothing observable. A harness that has no such observation passes no observer at all.
+ */
+export type EndoAssignmentReadOnlyObserverV0 = () => boolean | null;
 
 export type EndoAssignmentDispatchPlanResultV0 =
 	| { ok: true; plan: EndoAssignmentDispatchPlanV0 }
@@ -98,7 +112,10 @@ export type EndoAssignmentDispatchPlanResultV0 =
 				| "worktree-not-registered"
 				| "session-binding-stale"
 				| "already-authorized"
-				| "admission-refused";
+				| "admission-refused"
+				| "target-candidate-mismatch"
+				| "harness-mismatch"
+				| "access-not-enforced";
 			admissionCode?: string;
 			detail: string;
 	  };
@@ -160,6 +177,8 @@ export interface EndoAssignmentDispatchOptionsV0 {
 	/** Optional override operation (defaults to `{ kind: "prompt", message: brief }`). Useful for testing unsupported ops. */
 	readonly buildRequest?: (brief: string) => EndoDevelopOperationRequestV0;
 	readonly approve: (plan: EndoAssignmentDispatchPlanV0) => Promise<EndoAssignmentDispatchApprovalV0>;
+	/** This session's own read-only observation, required for a read-only-intended assignment on a harness that can run read-only. */
+	readonly observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
 	readonly admissionOptions?: Omit<EndoDevelopAdmissionOptionsV0, "nowMs">;
 	readonly coordinationOptions?: EndoDevelopCoordinationStoreOptionsV0;
 	readonly git?: DevelopCoordinationGitV0;
@@ -178,6 +197,40 @@ const real = (p: string): string | null => {
 		return null;
 	}
 };
+
+/**
+ * A read-only assignment that targets a candidate (a reviewer) is dispatched only into a clean worktree whose HEAD is exactly that
+ * candidate's commit, in the candidate's repository (ENDOPHASIA-DISPATCH-001). This is an observation at the moment of the check,
+ * not an enforcement: nothing here stops a later change to the worktree, and the read-only intent is not a filesystem boundary.
+ * Returns null when there is nothing to check or the check holds; otherwise the refusal detail.
+ */
+async function targetCandidateProblemV0(
+	file: { taskCandidates: readonly { taskId: string; projectId: string; candidates: readonly unknown[] }[] },
+	assignment: {
+		projectId: string;
+		targetCandidate: { taskId: string; candidateId: string } | null;
+		workspace: { worktreePath: string; accessIntent: string };
+	},
+	git: DevelopCoordinationGitV0,
+): Promise<string | null> {
+	if (assignment.targetCandidate === null || assignment.workspace.accessIntent !== "read-only-intended") return null;
+	const target = assignment.targetCandidate;
+	const entry = file.taskCandidates.find((t) => t.projectId === assignment.projectId && t.taskId === target.taskId);
+	const candidate = entry?.candidates.find(
+		(c) => (c as { candidateId?: string }).candidateId === target.candidateId,
+	) as { kind?: string; commitSha?: string; commonDir?: string } | undefined;
+	if (candidate === undefined) return `target candidate ${target.candidateId} is not declared`;
+	if (candidate.kind !== "git-commit" || candidate.commitSha === undefined)
+		return `target candidate ${target.candidateId} is not a Git commit whose checkout can be observed`;
+	const here = await git.workspace(assignment.workspace.worktreePath);
+	if (here === null) return "the assignment's worktree could not be observed with Git";
+	if (here.commonDir !== candidate.commonDir) return "the assignment's worktree is not in the candidate's repository";
+	if (here.commit !== candidate.commitSha)
+		return `the assignment's worktree HEAD (${here.commit}) is not the target candidate's commit (${candidate.commitSha})`;
+	if (!here.clean)
+		return "the assignment's worktree has uncommitted changes; a read-only participant reviews a clean candidate";
+	return null;
+}
 
 export function computeEndoAssignmentProposalDigestV0(fields: {
 	attemptId: string;
@@ -216,6 +269,7 @@ export async function planEndoAssignmentDispatchV0(args: {
 	admissionOptions?: Omit<EndoDevelopAdmissionOptionsV0, "nowMs">;
 	git?: DevelopCoordinationGitV0;
 	now?: () => number;
+	observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
 }): Promise<EndoAssignmentDispatchPlanResultV0> {
 	const refuse = (
 		code: Extract<EndoAssignmentDispatchPlanResultV0, { ok: false }>["code"],
@@ -279,6 +333,9 @@ export async function planEndoAssignmentDispatchV0(args: {
 		);
 	}
 
+	const targetProblem = await targetCandidateProblemV0(coordRead.file, assignment, git);
+	if (targetProblem !== null) return refuse("target-candidate-mismatch", targetProblem);
+
 	const attemptsRead = new DevelopAttemptsStoreV0(args.root).read();
 	if (!attemptsRead.ok) return refuse("attempts-unreadable", `attempts unreadable (${attemptsRead.reason})`);
 	if (endoAttemptProblemsOfV0(attemptsRead.problems, args.attemptId).length > 0)
@@ -323,6 +380,24 @@ export async function planEndoAssignmentDispatchV0(args: {
 		return refuse("session-binding-stale", "live adapter has no established session key", "cross-session-control");
 	if (d.runtimeFingerprint.status !== "identified")
 		return refuse("admission-refused", d.runtimeFingerprint.reason, "runtime-unidentified");
+
+	// The assignment names the harness it is for; a session of another harness never sends it, bound or not (ENDOPHASIA-DISPATCH-001).
+	// The participant cannot change without a new assignment revision, which the in-lock check pins, so this holds through commitment.
+	const intended = assignment.participant.intendedHarnessFamily;
+	if (intended !== null && intended !== "any" && intended !== d.harness.family)
+		return refuse(
+			"harness-mismatch",
+			`assignment ${assignment.assignmentId} is for ${intended}; this session is ${d.harness.family}`,
+		);
+
+	// A read-only reviewer is sent only into a sandbox observed as read-only where the harness has one (Codex). Pi has no read-only
+	// boundary: its read-only stays recorded intent, and the operator is told so in the question before approving.
+	const accessEnforcement = readOnlyAccessV0(
+		assignment.workspace.accessIntent,
+		d.harness.family,
+		args.observeReadOnly,
+	);
+	if (accessEnforcement.ok === false) return refuse("access-not-enforced", accessEnforcement.detail);
 
 	// Verify live adapter matches the assignment's declared session binding when present (AT11).
 	if (assignment.session !== null) {
@@ -445,9 +520,37 @@ export async function planEndoAssignmentDispatchV0(args: {
 			verifiedCandidates,
 			request,
 			payloadDigest,
-			requiredPhrase: `APPROVE ATTEMPT ${proposalDigest.slice(0, 8)}`,
+			// A new random code for each plan (ENDOPHASIA-DISPATCH-001): never derived from the proposal digest, so it cannot be
+			// computed in advance or carried from one asking to another. What is approved stays bound by proposalDigest and the
+			// in-lock revision checks, not by this code.
+			requiredPhrase: endoApprovalPhraseV0("attempt"),
+			accessEnforcement: accessEnforcement.value,
 		},
 	};
+}
+
+function readOnlyAccessV0(
+	accessIntent: string,
+	family: string,
+	observe: EndoAssignmentReadOnlyObserverV0 | undefined,
+): { ok: true; value: EndoAssignmentDispatchPlanV0["accessEnforcement"] } | { ok: false; detail: string } {
+	if (accessIntent !== "read-only-intended") return { ok: true, value: "read-write" };
+	let observed: boolean | null;
+	try {
+		observed = observe?.() ?? null;
+	} catch {
+		observed = null;
+	}
+	if (observed === true) return { ok: true, value: "read-only-observed" };
+	if (observed === false)
+		return { ok: false, detail: "the assignment is read-only, but this session's sandbox is observed as writable" };
+	if (family === "codex")
+		return {
+			ok: false,
+			detail:
+				"the assignment is read-only, and Codex can run read-only (--sandbox read-only), but no read-only sandbox was observed",
+		};
+	return { ok: true, value: "read-only-not-enforceable" };
 }
 
 /**
@@ -467,6 +570,7 @@ export async function dispatchEndoAssignmentAttemptV0(
 		...(options.buildRequest === undefined ? {} : { buildRequest: options.buildRequest }),
 		...(options.admissionOptions === undefined ? {} : { admissionOptions: options.admissionOptions }),
 		...(options.git === undefined ? {} : { git: options.git }),
+		...(options.observeReadOnly === undefined ? {} : { observeReadOnly: options.observeReadOnly }),
 		now,
 	});
 	if (!planned.ok) {
@@ -509,6 +613,45 @@ export async function dispatchEndoAssignmentAttemptV0(
 			routeClaimed: false,
 			authorizationWritten: false,
 		};
+	}
+
+	// The operator may take minutes to answer: the session's write boundary, as observed, must still be what the question said.
+	if (plan.accessEnforcement === "read-only-observed") {
+		const again = readOnlyAccessV0("read-only-intended", plan.harnessFamily, options.observeReadOnly);
+		if (!again.ok || again.value !== "read-only-observed")
+			return {
+				status: "refused",
+				stage: "commit",
+				attemptId: plan.attemptId,
+				assignmentId: plan.assignmentId,
+				code: "access-not-enforced",
+				detail: again.ok ? "the read-only sandbox is no longer observed" : again.detail,
+				routeClaimed: false,
+				authorizationWritten: false,
+			};
+	}
+	// The operator may take minutes to answer: a reviewer's checkout is observed again after approval, before anything is recorded.
+	{
+		const reread = new DevelopCoordinationStoreV0(options.root).read();
+		const current =
+			reread.ok && reread.exists
+				? reread.file.assignments.find((a) => a.assignmentId === plan.assignmentId)
+				: undefined;
+		const problem =
+			reread.ok && reread.exists && current !== undefined
+				? await targetCandidateProblemV0(reread.file, current, options.git ?? new DevelopCoordinationGitV0())
+				: null;
+		if (problem !== null)
+			return {
+				status: "refused",
+				stage: "commit",
+				attemptId: plan.attemptId,
+				assignmentId: plan.assignmentId,
+				code: "target-candidate-mismatch",
+				detail: problem,
+				routeClaimed: false,
+				authorizationWritten: false,
+			};
 	}
 
 	const approvedAtMs = now();

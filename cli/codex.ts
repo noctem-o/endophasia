@@ -36,6 +36,14 @@ import {
 	endoProtectionAtLeastV0,
 } from "../runtime/contracts/execution-protection.ts";
 import { attachEndoEventStoreWriterV0, type EndoEventStoreWriterV0 } from "../storage/store-format-write.ts";
+import {
+	ENDO_TERMINAL_DISPATCH_USAGE_V0,
+	endoCodexReadOnlyObserverV0,
+	endoTerminalBindingWordsV0,
+	endoTerminalDispatchReportV0,
+	parseEndoTerminalDispatchLineV0,
+	runEndoTerminalDispatchV0,
+} from "./assignment-dispatch-terminal.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
 import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
@@ -569,6 +577,7 @@ async function runCodexWorkbenchWithWriter(
 	let promptQueue: Promise<unknown> = Promise.resolve();
 	let replPromptAbort: AbortController | null = null;
 	let nativePromptAbort: AbortController | null = null;
+	let dispatchPromptAbort: AbortController | null = null;
 	let pendingUrgentPrompts = 0;
 	let shuttingDown = false;
 	let rlClosed = false;
@@ -614,6 +623,8 @@ async function runCodexWorkbenchWithWriter(
 			}
 			if (preemptNative) {
 				nativePromptAbort?.abort("preempted-by-stop");
+				// A STOP never waits behind a dispatch question: the question ends, declined, and nothing is sent.
+				dispatchPromptAbort?.abort("preempted-by-stop");
 			}
 			const run = async (): Promise<T> => {
 				try {
@@ -900,7 +911,9 @@ async function runCodexWorkbenchWithWriter(
 				: `workbench: mode STRICT: every prompt, steer and interruption is approved here.\n${protectionWords(control.protection, args.profile)}\n`,
 		);
 		showCode(args.mode === "everyday");
-		write("workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | quit\n");
+		write(
+			"workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
+		);
 
 		while (!shuttingDown && !rlClosed) {
 			const result = await enqueuePrompt(
@@ -970,7 +983,70 @@ async function runCodexWorkbenchWithWriter(
 				write(`${JSON.stringify(out)}\n`);
 				continue;
 			}
-			write("Unknown command. Use: pair | revoke | status | view | stop | prompt <text> | quit\n");
+			if (line === "binding") {
+				write(`${endoTerminalBindingWordsV0(adapter)}\n`);
+				continue;
+			}
+			const dispatchLine = parseEndoTerminalDispatchLineV0(line);
+			if (dispatchLine !== null) {
+				if (dispatchLine.kind === "usage") {
+					write(`${ENDO_TERMINAL_DISPATCH_USAGE_V0}\n`);
+					continue;
+				}
+				// ENDOPHASIA-DISPATCH-001: the governed assignment dispatcher with this terminal's own adapter; its phrase is asked
+				// here, through the same one-question-at-a-time queue as every other approval on this terminal.
+				const liveAdapter = adapter;
+				const outcome = await runEndoTerminalDispatchV0({
+					root: args.root,
+					adapter: liveAdapter,
+					assignmentId: dispatchLine.assignmentId,
+					attemptId: dispatchLine.attemptId,
+					via: "controlling-terminal",
+					signal: shutdownAbort.signal,
+					// Codex's effective sandbox, as Codex itself reported it when the thread started: what a read-only reviewer needs.
+					observeReadOnly: endoCodexReadOnlyObserverV0(() => liveAdapter.liveView()),
+					ask: (text, signal) =>
+						enqueuePrompt(async () => {
+							const localAbort = new AbortController();
+							dispatchPromptAbort = localAbort;
+							const combined = AbortSignal.any([signal, shutdownAbort.signal, localAbort.signal]);
+							try {
+								if (shuttingDown || rlClosed || combined.aborted) return null;
+								write(text);
+								const answer = await rl.question("dispatch-approval> ", { signal: combined });
+								// `revoke` and `unjoin` typed while this question is open are read by it, not by the command loop. They still
+								// mean what they say, as at every other question here; the dispatch is declined.
+								if (answer.trim() === "revoke") {
+									revokeControl();
+									return null;
+								}
+								if (answer.trim() === "unjoin" && joinActive) {
+									await joined?.close();
+									return null;
+								}
+								return answer;
+							} catch {
+								if (!shuttingDown && !rlClosed) {
+									rl.write(null, { ctrl: true, name: "u" });
+									write(
+										localAbort.signal.aborted
+											? "\nworkbench: that dispatch question was cancelled, unapproved, because a stop was requested. Nothing was sent.\n"
+											: "\nworkbench: that dispatch question ended without confirmation.\n",
+									);
+								}
+								return null;
+							} finally {
+								if (dispatchPromptAbort === localAbort) dispatchPromptAbort = null;
+							}
+						}, true),
+				});
+				const report = endoTerminalDispatchReportV0(outcome, dispatchLine);
+				write(`${report.words}\n${report.json}\n`);
+				continue;
+			}
+			write(
+				"Unknown command. Use: pair | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
+			);
 		}
 	} finally {
 		process.off("SIGINT", onSignal);

@@ -76,6 +76,37 @@ All non-negotiable architectural invariants from `docs/designs/coordinator-assig
 
 ---
 
+### E2-G: Operator terminal surface (ENDOPHASIA-DISPATCH-001, December 2026)
+
+Until this change `dispatchEndoAssignmentAttemptV0` had no caller outside tests. It is now reached by
+`dispatch <assignmentId> <attemptId>` on an `endo develop` Pi or Codex terminal (`cli/assignment-dispatch-terminal.ts`), with
+that terminal's own live adapter, and by nothing else: no Studio route, no browser approval, no session authority.
+
+- **Confirmation.** `plan.requiredPhrase` is `APPROVE ATTEMPT <6 random hex>`, made with each plan (`endoApprovalPhraseV0`),
+  replacing the digest-derived `APPROVE ATTEMPT <digest8>`. The phrase is compared only with the answer to that plan's own question,
+  within a 5-minute window, through the terminal's one-question-at-a-time queue; cancellation or the terminal closing declines it.
+  What is approved stays bound by `proposalDigest` and the in-lock revision checks.
+- **Outcomes** are the dispatcher's own (`accepted`, `refused`, `unknown`, `declined`, `aborted-before-transport`), printed as one
+  sentence and one JSON line. `unknown` is never retried. An attempt whose route is already claimed is refused before the
+  question is asked (a read-only pre-check; the in-lock claim remains authoritative).
+- **Reviewer checkout.** A read-only assignment with a `targetCandidate` is refused (`target-candidate-mismatch`) unless its
+  worktree is clean, in the candidate's repository, at the candidate's commit: checked while planning and again after approval.
+  This is a point-in-time observation; read-only intent is still not a filesystem boundary.
+- **Harness.** An assignment whose participant names a harness (`pi` or `codex`, not `any`) is refused to a session of any other
+  harness while planning (`harness-mismatch`), whether or not it is bound. The participant cannot change without a new assignment
+  revision, which the in-lock check pins.
+- **Read-only access.** A `read-only-intended` assignment on Codex is refused (`access-not-enforced`) unless Codex's own effective
+  sandbox, as reported at thread start, is `readOnly` (`endo develop --harness codex --sandbox read-only`); it is observed again after
+  approval. Pi has no read-only boundary: the question says `read-only INTENDED, NOT ENFORCED`, and only intent is recorded. A live
+  Pi reviewer therefore relies on the operator, and on the target-candidate check before and after approval.
+- **Terminal behaviour while a dispatch question is open.** `revoke` and `unjoin` typed into it still revoke and detach, and decline
+  it. A STOP asked from the page ends it unapproved. On Pi, the workbench stopping or its input closing ends it, declined, never
+  reported as a failure of unknown outcome. A route record that cannot be read is refused before asking (`unreadable`).
+- **ACP** terminals refuse `dispatch` with a typed `harness-unsupported` refusal before reading or recording anything.
+- **`binding`** prints the terminal's session identity as `endo assign bind` flags. It records nothing.
+- **Evidence.** `tests/develop-dispatch-e2e.test.ts` (real CLI processes, fake Codex builder that commits, fake Pi reviewer) and
+  `tests/develop-dispatch-terminal.test.ts` (expiry, cancellation, replay, `unknown` and no retry, output escaping).
+
 ## 3. Acceptance Test Matrix (AT01–AT24)
 
 | ID | Scenario | Status | Evidence / Suite |

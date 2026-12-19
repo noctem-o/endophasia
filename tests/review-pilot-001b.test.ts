@@ -138,6 +138,8 @@ interface AdapterOptionsV0 {
 	sandboxMode?: "read-only" | "workspace-write";
 	nativeEscalation?: "operator" | "refused";
 	onNativeApprovalRequest?: ConstructorParameters<typeof CodexDevelopAdapterV0>[0]["onNativeApprovalRequest"];
+	/** 001B-R2 (Astra's control): change the options object the adapter keeps, after it is built. */
+	afterConstruction?: (retained: ConstructorParameters<typeof CodexDevelopAdapterV0>[0]) => void;
 }
 
 async function openAdapter(o: AdapterOptionsV0): Promise<CodexDevelopAdapterV0> {
@@ -148,7 +150,7 @@ async function openAdapter(o: AdapterOptionsV0): Promise<CodexDevelopAdapterV0> 
 		checkCwd: o.cwd,
 		env: baseEnv(),
 	});
-	const adapter = new CodexDevelopAdapterV0({
+	const retained: ConstructorParameters<typeof CodexDevelopAdapterV0>[0] = {
 		root: o.root,
 		attachmentId: o.attachmentId,
 		projectScope: o.cwd,
@@ -164,7 +166,9 @@ async function openAdapter(o: AdapterOptionsV0): Promise<CodexDevelopAdapterV0> 
 		...(o.onNativeApprovalRequest === undefined ? {} : { onNativeApprovalRequest: o.onNativeApprovalRequest }),
 		fingerprint: check.fingerprint,
 		capabilityState: check.capabilityState,
-	});
+	};
+	const adapter = new CodexDevelopAdapterV0(retained);
+	o.afterConstruction?.(retained);
 	await adapter.open();
 	cleanups.push(async () => {
 		await adapter.close();
@@ -990,10 +994,15 @@ const nativeRequest = (o: {
 	requestId: string;
 	threadId?: string;
 	requestThreadId?: string | null;
+	/** 001B-R2 (A1): a record as the adapter wrote it before every request kept its own thread (no `requestThreadId` at all). */
+	historical?: true;
 }): SyntheticNativeV0["payload"] => ({
 	instanceId: o.instanceId,
 	threadId: o.threadId ?? "thread-owned",
-	...(o.requestThreadId === undefined ? {} : { requestThreadId: o.requestThreadId }),
+	// As the adapter now writes it: the thread the request itself named, apart from the session's own.
+	...(o.historical === true
+		? {}
+		: { requestThreadId: o.requestThreadId === undefined ? (o.threadId ?? "thread-owned") : o.requestThreadId }),
 	turnId: o.turnId,
 	itemId: "item-synthetic",
 	requestId: o.requestId,
@@ -1641,5 +1650,306 @@ describe("REVIEW-PILOT-001B-R B3: unverified bindings and the reviewer evidence"
 		expect(unreadable.harnessReported).toEqual(before.harnessReported);
 		expect(unreadable.nativeEscalation).toEqual(before.nativeEscalation);
 		expect(unreadable.gaps).toEqual(expect.arrayContaining([...before.gaps, "assignment-unreadable"]));
+	});
+});
+
+// ---- ENDOPHASIA-REVIEW-PILOT-001B-R2: Astra's acceptance findings A1-A5 and two distinguishing controls -------------------------------
+
+describe("REVIEW-PILOT-001B-R2 A1: a request's own thread is kept, never taken from the session", () => {
+	const cases: readonly [string, "owned" | "other" | "missing", "this-turn" | "session"][] = [
+		["native-approval-permissions,request-thread-omitted", "missing", "session"],
+		["native-approval-unknown,request-thread-omitted", "missing", "session"],
+		["native-approval-cmd,request-thread-omitted", "missing", "session"],
+		["native-approval-permissions,request-thread-foreign", "other", "session"],
+		["native-approval-unknown,request-thread-foreign", "other", "session"],
+		["native-approval-permissions", "owned", "this-turn"],
+		["native-approval-unknown", "owned", "this-turn"],
+		["native-approval-cmd", "owned", "this-turn"],
+	];
+	for (const [scenario, thread, attribution] of cases)
+		it(`${scenario}: ${thread} thread, ${attribution}, refused on the wire`, async () => {
+			const logFile = join(tempDir("endo-001b-r2-a1-"), "wire.json");
+			const { f } = await dispatchedAndClosed({ scenario, logFile });
+			const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+			expect(e.nativeEscalation.requests).toHaveLength(1);
+			expect(e.nativeEscalation.requests[0]).toMatchObject({
+				thread,
+				attribution,
+				resolution: "policy-refused",
+				reply: "sent",
+				...(thread === "missing" ? { requestThreadId: null } : {}),
+			});
+			// The construction-fixed refusal: whatever the thread, nothing was accepted on the wire.
+			const replies = wireReplies(logFile);
+			expect(replies).toHaveLength(1);
+			const r = replies[0]?.result as Record<string, unknown> | undefined;
+			expect(r?.decision === "accept" || r?.decision === "acceptForSession").toBe(false);
+			if (r?.permissions !== undefined) expect(r.permissions).toEqual({});
+		});
+
+	it("a historical record that never named its request's thread is unestablished, never owned", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const at = Date.now();
+		const old = nativeRequest({ instanceId, turnId, requestId: "r-historical", historical: true });
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: at, payload: old },
+			{ kind: "resolved", atMs: at, payload: nativeResolution(old, { resolution: "declined", reply: "sent" }) },
+		]);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.nativeEscalation.requests.find((r) => r.requestId === "r-historical")).toMatchObject({
+			thread: "unestablished",
+			requestThreadId: null,
+			attribution: "session",
+		});
+		expect(e.gaps).toContain("native-request-thread-unestablished");
+	});
+});
+
+describe("REVIEW-PILOT-001B-R2 A2: a turn comes only from an outcome consistent with its authorisation", () => {
+	it("each contradictory field, one at a time, leaves the record damaged and the request session-level", async () => {
+		const { f } = await dispatchedAndClosed({ scenario: "native-approval-cmd" });
+		const file = join(DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).directory, `${f.attemptId}.outcome.json`);
+		const original = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		const read = () => readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		const rewrite = (delta: Record<string, unknown>) => {
+			rmSync(file);
+			writeFileSync(file, JSON.stringify({ ...original, ...delta }));
+		};
+		// Control: the record as written.
+		rewrite({});
+		expect(read().transport).toMatchObject({ state: "recorded", status: "accepted" });
+		expect(read().nativeEscalation.requests[0]?.attribution).toBe("this-turn");
+		const variants: readonly [string, Record<string, unknown>, "misbound" | "inconsistent"][] = [
+			["instance", { instanceId: "inst-foreign" }, "misbound"],
+			["session key", { sessionKey: "codex-live:launch:foreign" }, "misbound"],
+			[
+				"harness, source and session",
+				{ harnessFamily: "pi", source: "pi-live", sessionKey: "pi-live:foreign" },
+				"misbound",
+			],
+			[
+				"refused, keeping the turn",
+				{ status: "refused", disposition: null, receiptId: null, refusalCode: "stale-attachment" },
+				"inconsistent",
+			],
+			["unknown, keeping the turn", { status: "unknown", disposition: null, receiptId: null }, "inconsistent"],
+			["accepted without a disposition", { disposition: null }, "inconsistent"],
+			[
+				"refused without a code",
+				{ status: "refused", turnId: null, disposition: null, receiptId: null },
+				"inconsistent",
+			],
+		];
+		for (const [what, delta, reason] of variants) {
+			rewrite(delta);
+			const e = read();
+			expect(e.transport, what).toEqual({ state: "damaged", reason });
+			expect(e.gaps, what).toContain("transport-record-damaged");
+			// Kept, as session-level evidence: never this turn's.
+			expect(
+				e.nativeEscalation.requests.map((r) => [r.resolution, r.attribution]),
+				what,
+			).toEqual([["policy-refused", "session"]]);
+		}
+	});
+});
+
+describe("REVIEW-PILOT-001B-R2 A3: late requests are counted by their attribution", () => {
+	it("late owned, foreign and threadless requests on the dispatched turn: one on this turn, two session-level, in both readings", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const at = await afterRunNow(f);
+		await new Promise((r) => setTimeout(r, 20));
+		appendNative(
+			f.root,
+			"codex.reviewer",
+			(["thread-owned", "thread-foreign", null] as const).map((requestThreadId, i) => ({
+				kind: "requested" as const,
+				atMs: at + 10 + i,
+				payload: nativeRequest({ instanceId, turnId, requestThreadId, requestId: `r-late-${i}` }),
+			})),
+		);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.nativeEscalation.requests.map((r) => [r.thread, r.attribution, r.timing])).toEqual([
+			["owned", "this-turn", "after-window"],
+			["other", "session", "after-window"],
+			["missing", "session", "after-window"],
+		]);
+		expect(e.nativeEscalation.beyondWindow).toEqual({ listed: 3, listedThisTurn: 1, listedSession: 2, notListed: 0 });
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toMatch(/1 on this turn AFTER the after-run observation/);
+		expect(words).toMatch(/2 session-level \(not this turn's\) AFTER the after-run observation/);
+		expect(words).not.toMatch(/[23] on this turn AFTER/);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R2 A4: a stream read whole is not a history read whole", () => {
+	const read = (root: string) =>
+		readEndoNativeEscalationRequestsV0({
+			root,
+			attachmentId: "codex.reviewer",
+			instanceId: "a",
+			turnId: "t",
+			fromMs: 2_000,
+			toMs: 4_000,
+		});
+
+	it("a request record without its id is counted, and the history is incomplete", () => {
+		const root = migratedStore();
+		const req = nativeRequest({ instanceId: "a", turnId: "t", requestId: "lost" });
+		delete req.requestId;
+		appendNative(root, "codex.reviewer", [{ kind: "requested", atMs: 3_000, payload: req }]);
+		const r = read(root);
+		expect(r.stream).toBe("read");
+		expect(r.requests).toEqual([]);
+		expect(r.interpretation).toMatchObject({ state: "incomplete", malformedRequests: 1, malformedResolutions: 0 });
+		expect(endoNativeEscalationGapsV0(evidenceOf(r))).toContain("native-evidence-semantically-incomplete");
+	});
+
+	it("a resolution record without its id is counted too", () => {
+		const root = migratedStore();
+		const res = nativeResolution(nativeRequest({ instanceId: "a", turnId: "t", requestId: "lost" }), {
+			resolution: "accepted",
+			reply: "sent",
+		});
+		delete res.requestId;
+		appendNative(root, "codex.reviewer", [{ kind: "resolved", atMs: 3_000, payload: res }]);
+		expect(read(root).interpretation).toMatchObject({ state: "incomplete", malformedResolutions: 1 });
+	});
+
+	it("an accepted decision with no request is kept, attributed to no turn, and is a gap; no request is invented", () => {
+		const root = migratedStore();
+		const req = nativeRequest({ instanceId: "a", turnId: "t", requestId: "orphan" });
+		appendNative(root, "codex.reviewer", [
+			{ kind: "resolved", atMs: 3_000, payload: nativeResolution(req, { resolution: "accepted", reply: "sent" }) },
+		]);
+		const r = read(root);
+		expect(r.requests).toEqual([]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ requestId: "orphan", instanceId: "a", resolution: "accepted", reply: "sent", attribution: "none" },
+		]);
+		expect(endoNativeEscalationGapsV0(evidenceOf(r))).toEqual(
+			expect.arrayContaining([
+				"native-evidence-semantically-incomplete",
+				"native-decision-without-request",
+				"native-escalation-accepted",
+			]),
+		);
+	});
+
+	it("controls: a decision whose request came before the window, and a lone server notice, are not orphans", () => {
+		const root = migratedStore();
+		const early = nativeRequest({ instanceId: "a", turnId: "t-earlier", requestId: "early" });
+		const noticed = nativeRequest({ instanceId: "a", turnId: "t", requestId: "noticed" });
+		appendNative(root, "codex.reviewer", [
+			{ kind: "requested", atMs: 1_000, payload: early },
+			{ kind: "resolved", atMs: 3_000, payload: nativeResolution(early, { resolution: "declined", reply: "sent" }) },
+			{
+				kind: "resolved",
+				atMs: 3_100,
+				payload: nativeResolution(noticed, { resolution: "cancelled", code: "server-resolved" }),
+			},
+		]);
+		const r = read(root);
+		expect(r.interpretation).toEqual({
+			state: "complete",
+			malformedRequests: 0,
+			malformedResolutions: 0,
+			unmatchedDecisions: [],
+		});
+		const gaps = endoNativeEscalationGapsV0(evidenceOf(r));
+		expect(gaps).not.toContain("native-evidence-semantically-incomplete");
+		expect(gaps).not.toContain("native-decision-without-request");
+	});
+
+	it("the operator's reading says the history is incomplete, not that nothing was asked", async () => {
+		const { f, instanceId } = await dispatchedAndClosed();
+		const req = nativeRequest({ instanceId, turnId: "t", requestId: "lost" });
+		delete req.requestId;
+		appendNative(f.root, "codex.reviewer", [{ kind: "requested", atMs: Date.now(), payload: req }]);
+		expect(evidenceWords(f.root, f.attemptId)).toMatch(/HISTORY INCOMPLETE \(1 malformed request record/);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R2 A5: an incomplete clean-looking checkout is inconclusive, not a mismatch", () => {
+	it("an index entry Git hides is inconclusive and sent; a definite change beside it still aborts", async () => {
+		for (const dirty of [false, true]) {
+			const f = await reviewerFixture();
+			const out = await dispatch(f, {
+				observe: during(() => {
+					git(f.repo, "update-index", "--assume-unchanged", "README.md");
+					if (dirty) writeFileSync(join(f.repo, "added"), "changed\n");
+				}),
+			});
+			if (!dirty) {
+				expect(out.status).toBe("accepted");
+				const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+				expect(e.controllerObserved.points.find((p) => p.point === "pre-transport")?.target).toBe(
+					"at-candidate-incomplete",
+				);
+				expect(e.gaps).toContain("pre-transport-candidate-inconclusive");
+				expect(e.gaps).not.toContain("pre-transport-not-at-candidate");
+			} else {
+				expect(out.status).toBe("aborted-before-transport");
+				const abort = abortOf(f);
+				expect(abort.state === "present" && abort.record.observedAssignmentState).toBe("target-changed");
+			}
+		}
+	});
+});
+
+describe("REVIEW-PILOT-001B-R2: Astra's distinguishing mutation controls", () => {
+	it("a short cancellable read inside its bound settles: the reserve does not cut it short", async () => {
+		const f = await reviewerFixture();
+		const r = await recordEndoAdapterObservationV0({
+			root: f.root,
+			observer: {
+				version: "t",
+				cancellable: true,
+				take: () => new Promise((resolve) => setTimeout(() => resolve(null as never), 150)),
+			},
+			binding: {
+				attemptId: f.attemptId,
+				authorizationId: "endo.evidence.adapter-auth.000000000000000000000002",
+				proposalDigest: "0".repeat(64),
+				assignmentId: f.assignmentId,
+				assignmentRevision: 1,
+				worktreePath: f.repo,
+				expectedCommonDir: null,
+				target: null,
+				declared: "read-only-intended",
+			},
+			point: "pre-transport",
+			trigger: "dispatch-committed",
+			harnessReported: "not-sampled",
+			timeoutMs: 800,
+		});
+		expect(r.observation.git).toBe("settled");
+	});
+
+	it("a refused session never consults an approval callback added to its options after construction", async () => {
+		const dir = tempDir("endo-001b-r2-retained-");
+		mkdirSync(join(dir, "store"));
+		const logFile = join(dir, "wire.json");
+		let consulted = 0;
+		const adapter = await openAdapter({
+			root: join(dir, "store"),
+			cwd: dir,
+			attachmentId: "codex.retained",
+			scenario: "native-approval-cmd",
+			logFile,
+			nativeEscalation: "refused",
+			afterConstruction: (retained) => {
+				Object.assign(retained, {
+					onNativeApprovalRequest: async () => {
+						consulted += 1;
+						return null;
+					},
+				});
+			},
+		});
+		await oneTurn(adapter);
+		await until(() => wireReplies(logFile).length > 0);
+		expect(consulted).toBe(0);
+		expect(wireReplies(logFile).map((r) => r.result)).toEqual([{ decision: "decline" }]);
 	});
 });

@@ -183,7 +183,7 @@ async function bindFromTerminal(term: Pty, a: ReturnType<typeof prepareReviewerA
 	if (!linked.ok) throw new Error(linked.code);
 }
 
-function launch(entry: "codex-session" | "develop", opts: { reviewer: boolean }) {
+function launch(entry: "codex-session" | "develop", opts: { reviewer: boolean; scenario?: string }) {
 	const root = temp("endo-001b-r-pty-store-");
 	const repo = temp("endo-001b-r-pty-repo-");
 	git(repo, "init", "-q");
@@ -209,7 +209,7 @@ function launch(entry: "codex-session" | "develop", opts: { reviewer: boolean })
 	].join(" ");
 	const term = new Pty(cmd, {
 		...process.env,
-		FAKE_CODEX_SCENARIO: "native-approval-trio",
+		FAKE_CODEX_SCENARIO: opts.scenario ?? "native-approval-trio",
 		FAKE_CODEX_LOG_FILE: logFile,
 		ENDO_DIGEST_KEY_FILE: join(temp("endo-001b-r-pty-key-"), "digest-key.json"),
 		GIT_AUTHOR_NAME: "t",
@@ -299,6 +299,35 @@ describe.skipIf(!hasScript || !haveGit)(
 				expect(await term.exit).toBe(0);
 			}, 90_000);
 		}
+
+		it("001B-R2 A1: requests that name no thread are refused on the wire and recorded as session-level, never this turn's", async () => {
+			const { root, repo, logFile, term } = launch("codex-session", {
+				reviewer: true,
+				scenario: "native-approval-trio,request-thread-omitted",
+			});
+			await term.waitFor(/workbench: commands: pair \| status/);
+			const a = prepareReviewerAssignment(root, repo);
+			await bindFromTerminal(term, a);
+			term.type(`dispatch ${a.assignmentId} ${a.attemptId}`);
+			const phrase = (await term.waitFor(/Type (.+?) to send exactly this brief/))[1] as string;
+			await term.waitFor(/dispatch-approval>/);
+			term.type(phrase);
+			await term.waitFor(/dispatch: accepted/);
+			const deadline = Date.now() + 15_000;
+			while (replies(logFile).length < 3 && Date.now() < deadline) await sleep(50);
+			const sent = replies(logFile);
+			expect(sent).toHaveLength(3);
+			for (const r of sent) expect(acceptsSomething(r.result)).toBe(false);
+			expect(term.output).not.toMatch(/native-approval>|NATIVE CODEX APPROVAL REQUEST/);
+			const e = readEndoAdapterDispatchEvidenceV0(root, a.attemptId);
+			expect(e.nativeEscalation.requests.map((r) => [r.thread, r.attribution, r.resolution])).toEqual([
+				["missing", "session", "policy-refused"],
+				["missing", "session", "policy-refused"],
+				["missing", "session", "policy-refused"],
+			]);
+			term.type("quit");
+			expect(await term.exit).toBe(0);
+		}, 90_000);
 
 		it("negative control: the same read-only assignment from an ordinary read-only session is refused before the operator is asked", async () => {
 			const { root, repo, term } = launch("codex-session", { reviewer: false });

@@ -52,6 +52,15 @@ const record = (entry) => {
 };
 
 const send = (obj) => {
+	// 001B-R2 (A1): server requests whose thread is omitted, or names another thread, whatever their method.
+	if (obj !== null && typeof obj === "object" && "id" in obj && typeof obj.method === "string" && obj.params) {
+		if (scenarios.has("request-thread-omitted")) {
+			const { threadId: _t, conversationId: _c, ...rest } = obj.params;
+			obj = { ...obj, params: rest };
+		} else if (scenarios.has("request-thread-foreign")) {
+			obj = { ...obj, params: { ...obj.params, threadId: "019a0000-0000-7000-8000-0000000000ff" } };
+		}
+	}
 	process.stdout.write(`${JSON.stringify(obj)}\n`);
 };
 

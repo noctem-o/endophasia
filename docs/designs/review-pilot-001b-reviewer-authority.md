@@ -523,8 +523,8 @@ Where it is kept:
     writers' contracts, independently of the reader's helpers, and checks every claim by its own witness:
     *   an exclusion's reason must hold for that claim;
     *   an uncertain claim must be the very record kept;
-    *   an established claim must be writer-valid and consistent, and never alongside a contradicting established claim on the
-        same row;
+    *   an established claim must be writer-valid and consistent, with a usable instance and request id, and never alongside a
+        contradicting established claim on the same row;
     *   a dispute needs a differing record;
     *   an unreadable claim must be invalid;
     *   the counts must agree.
@@ -533,6 +533,23 @@ Where it is kept:
     disagreement, every scope and reply variant, a decision's identity varying field by field from its request, and up to three
     claims per history. Exhaustive grids check exclusion against full identity (1,440), mutual decision identity (81) and
     acceptance metadata (30).
+
+*   **Equivalent mutants (R5).** Each of these survives the tests and is equivalent under the assumption stated. Each guard is kept
+    as defence in depth.
+    *   **R5-M11:** `establishes` ignores the decision's own coordinates. `establishes` is reached only for a join candidate, and
+        `consistent` already requires the decision's session and run coordinates to agree with its payload.
+    *   **R5-M15:** `establishes` ignores field presence. Records are JSON, so a present field is never `undefined`, and comparing
+        values already tells an absent field from `null`.
+    *   **R5-M16:** `establishes` allows an unusable request instance. Requests are indexed only under usable instance and request
+        ids, and decisions look up only under usable ones.
+    *   **R5-M20:** the mutual check ignores event coordinates. Every joined record has passed `consistent`, so its coordinates
+        are derived from its `threadId` and `turnId`. Those are shared identity fields, so a coordinate difference is already
+        a payload difference.
+    *   **R5-M41:** R4's later-unrelated-request exclusion is restored for late decisions. An established exchange copies the
+        request's instance and turn into the decision, which is then proven unrelated by `placementOf` before the path is
+        reached.
+    *   **Still equivalent from R4:** R4-M09 and R4-M10 (canonical-coordinate thread comparison).
+    *   **Still equivalent from R3:** R2-M05′.
 
 ## Independent audit requirements
 

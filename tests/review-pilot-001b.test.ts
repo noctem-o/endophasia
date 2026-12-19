@@ -3292,3 +3292,52 @@ describe("REVIEW-PILOT-001B-R5: the operator's reading, end to end (Astra's CLI 
 		expect(words).toMatch(/HISTORY INCOMPLETE \(.*one or more ACCEPTED/);
 	});
 });
+
+describe("REVIEW-PILOT-001B-R5: controls for the mutants that survived", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("an acceptance naming another approval kind than its request is not that request's decision (R5-M24)", () => {
+		const { r, gaps } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, approvalKind: "file-change" } },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "none-recorded", attribution: "this-turn" }]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ cause: "identity-conflict", resolution: "accepted" },
+		]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", row: null }]);
+		expect(r.interpretation.state).toBe("incomplete");
+		expect(gaps).toContain("native-escalation-accepted");
+	});
+
+	it("two acceptances naming different approval kinds about a request that names none are disputed (R5-M24)", () => {
+		const kindless = { ...q, approvalKind: null };
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: kindless },
+			{ kind: "resolved", atMs: 3_000, payload: accept },
+			{ kind: "resolved", atMs: 3_100, payload: { ...accept, approvalKind: "file-change" } },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "disputed" }]);
+		expect(r.interpretation.state).toBe("incomplete");
+	});
+
+	it("records that name the same unusable instance or request id do not join: the acceptance stays uncertain (R5-M05)", () => {
+		for (const [what, ids] of [
+			["padded instance", { instanceId: " a" }],
+			["padded request id", { requestId: " r" }],
+		] as const) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: { ...q, ...ids } },
+				{ kind: "resolved", atMs: 3_000, payload: { ...accept, ...ids } },
+			]);
+			expect(r.requests, what).toMatchObject([{ resolution: "none-recorded" }]);
+			expect(r.interpretation.unmatchedDecisions, what).toMatchObject([
+				{ cause: "identity-unusable", resolution: "accepted" },
+			]);
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([{ disposition: "uncertain", row: null }]);
+			expect(r.interpretation.state, what).toBe("incomplete");
+			expect(gaps, what).toContain("native-escalation-accepted");
+		}
+	});
+});

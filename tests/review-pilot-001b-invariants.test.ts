@@ -993,6 +993,11 @@ function checkWitnesses(
 			// The operator's acceptance: a record its writer wrote, consistent in itself, on a row that says so.
 			expect(row.resolution, label).toBe("operator-accepted");
 			expect(writerValid(d) && writtenConsistent(d), `R4-4 established from an invalid record: ${label}`).toBe(true);
+			// I8: a positive join needs usable identity, as a negative claim does.
+			expect(
+				usable(d.payload.instanceId) && usable(d.payload.requestId),
+				`I8 established through an unusable identifier: ${label}`,
+			).toBe(true);
 			for (const y of witnesses.filter((y) => y !== x && y.row === x.row && y.disposition === "established"))
 				expect(
 					mutuallyContradict(d, resolutions[y.ordinal] as WrittenV0),

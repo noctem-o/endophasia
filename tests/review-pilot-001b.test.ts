@@ -1307,7 +1307,7 @@ describe("REVIEW-PILOT-001B-R F03: a manual after-run observation does not end t
 				timing: "after-window",
 			}),
 		]);
-		expect(e.nativeEscalation.beyondWindow).toEqual({ listed: 1, notListed: 1 });
+		expect(e.nativeEscalation.beyondWindow).toEqual({ listed: 1, listedThisTurn: 1, listedSession: 0, notListed: 1 });
 		expect(evidenceWords(f.root, f.attemptId)).toMatch(
 			/1 on this turn AFTER the after-run observation; 1 later session-level request\(s\) not listed/,
 		);

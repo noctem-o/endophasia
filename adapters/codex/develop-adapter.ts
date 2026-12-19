@@ -1413,6 +1413,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
+				requestThreadId: pending.parsed.threadId,
 				turnId: pending.parsed.turnId,
 				itemId: pending.parsed.itemId,
 				requestId: authoritativeRequest.requestId,
@@ -1638,6 +1639,9 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
+				// 001B-R2 (A1): the thread the request itself named, null when it named none (a non-interactive request without a thread
+				// reaches this path); never the session's own thread in its place.
+				requestThreadId: parsed.threadId,
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -2051,6 +2055,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							{
 								instanceId: this.#instanceId,
 								threadId: this.#threadId,
+								requestThreadId: entry.parsed.threadId,
 								turnId: entry.parsed.turnId,
 								itemId: entry.parsed.itemId,
 								requestId: reqId,
@@ -2822,6 +2827,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					{
 						instanceId: this.#instanceId,
 						threadId: this.#threadId,
+						requestThreadId: entry.parsed.threadId,
 						turnId: entry.parsed.turnId,
 						itemId: entry.parsed.itemId,
 						requestId: reqId,

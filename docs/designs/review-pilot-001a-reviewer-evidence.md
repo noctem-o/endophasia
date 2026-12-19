@@ -66,10 +66,20 @@ send's `proposalId` and its `events.log` authorisation event id. An adapter disp
 mean inventing an event id. A separate directory also keeps every existing reader of `develop/observations/` and
 `develop/adapter-authorizations/` unchanged: none of them sees a record it does not know.
 
-**Why the observations never gate the dispatch.** A gate after commitment needs an abort record, and the abort record's vocabulary is
-about the assignment's state (`revoked`, `revision-changed`, ...), not the worktree's. Recording a worktree refusal there would
-misstate why. #228 already refuses a reviewer whose worktree is not clean at the candidate, at planning and again after approval; the
-pre-transport observation covers the remaining window and reports it. Gating on it is listed below as a possible follow-up.
+**Why the observations did not gate the dispatch (as built in #231), and what gates now.** A gate after commitment needs an abort
+record, and the abort record's vocabulary was about the assignment's state (`revoked`, `revision-changed`, ...), not the worktree's.
+Recording a worktree refusal there would have misstated why. #228 already refuses a reviewer whose worktree is not clean at the
+candidate, at planning and again after approval; in #231 the pre-transport observation covered the remaining window and only reported
+it.
+
+*Superseded by REVIEW-PILOT-001B-R (F04), a deliberate extension of the authority policy:* the abort vocabulary gained
+`worktree-changed`, `write-overlap`, `target-changed` and `access-changed`, and the pre-transport observation now gates the send on a
+**positive contradictory fact** only: the observed worktree or repository is not the authorised one, or (for a target-pinned
+assignment) the checkout is at another repository or commit, or at the candidate with changes. The in-memory sample is a trusted input
+to that decision; it is not a second independent Git read. Nothing absent or inconclusive aborts: a throwing observer, a missing
+result, a stored record, or a sample that could not see everything (`at-candidate-incomplete`, gap
+`pre-transport-candidate-inconclusive`, 001B-R2 A5) is reported and the send goes ahead. See
+[the 001B design](review-pilot-001b-reviewer-authority.md#f04-revalidation-after-the-git-read-and-a-grace-inside-the-budget).
 
 **Why `after-run` is the operator's.** The dispatcher returns when the harness accepts the prompt; the turn's end arrives later, through
 the harness's own events, on the terminal. v0 wires no automatic run-end point, and the protocol admits no run-end trigger, so no record

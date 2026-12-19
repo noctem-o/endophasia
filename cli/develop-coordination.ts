@@ -470,16 +470,27 @@ function assignEvidence(argv: readonly string[]): void {
 	for (const r of native.requests) nativeCounts.set(r.resolution, (nativeCounts.get(r.resolution) ?? 0) + 1);
 	// 001B-R (F06, F03, F01): a reply not handed to the connection, a request after the window, and why a stream is not whole, each said.
 	const notSent = native.requests.filter((r) => r.reply === "not-sent").length;
-	const afterWindow = native.requests.filter((r) => r.timing === "after-window").length;
+	// 001B-R2 (A3): late rows split by attribution, as the structured counts are.
+	const lateThisTurn = native.beyondWindow.listedThisTurn;
+	const lateSession = native.beyondWindow.listedSession;
+	const lateEnd = native.window?.end === "after-run-observation" ? "after-run observation" : "read";
+	const interp = native.interpretation;
 	const nativeLine =
 		native.stream === "not-read"
 			? "not read (no Codex authorisation)"
 			: `session ${native.session}; ${native.requests.length} request(s)${
 					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
 				}${notSent === 0 ? "" : `; ${notSent} REPLY NOT SENT (the decision was made, Codex was not told)`}${
-					afterWindow === 0
+					lateThisTurn === 0 ? "" : `; ${lateThisTurn} on this turn AFTER the ${lateEnd}`
+				}${lateSession === 0 ? "" : `; ${lateSession} session-level (not this turn's) AFTER the ${lateEnd}`}${
+					// 001B-R2 (A4): a verified stream whose history could not all be interpreted.
+					interp.state !== "incomplete"
 						? ""
-						: `; ${afterWindow} on this turn AFTER the ${native.window?.end === "after-run-observation" ? "after-run observation" : "read"}`
+						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) with no request${
+								interp.unmatchedDecisions.some((d) => d.resolution === "accepted")
+									? ", one or more ACCEPTED"
+									: ""
+							}): the list does not show what was or was not asked`
 				}${
 					native.beyondWindow.notListed === 0
 						? ""

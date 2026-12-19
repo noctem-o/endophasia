@@ -38,6 +38,7 @@ import { DevelopCoordinationStoreV0 } from "../../storage/develop-coordination.t
 import { DevelopCoordinationReviewsStoreV0 } from "../../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
 import {
+	ENDO_NATIVE_INTERPRETATION_NOT_READ_V0,
 	type EndoNativeEscalationEvidenceV0,
 	endoNativeEscalationGapsV0,
 	readEndoNativeEscalationRequestsV0,
@@ -422,7 +423,12 @@ export interface EndoAdapterDispatchEvidenceV0 {
 		| { state: "absent" }
 		/** `unreadable`: a file at a record's name is not usable; `conflicting`: both an abort and an outcome are recorded; `misbound`: one
 		 * names another authorisation. */
-		| { state: "damaged"; reason: "unreadable" | "conflicting" | "misbound" }
+		/**
+		 * `misbound`: the record names another authorisation, assignment, harness, source, session or instance than the authorisation.
+		 * 001B-R2 (A2) `inconsistent`: its status contradicts its own fields as the dispatcher writes them (an accepted outcome carries a
+		 * disposition and no refusal code; a refused one only a refusal code; an unknown one none of them).
+		 */
+		| { state: "damaged"; reason: "unreadable" | "conflicting" | "misbound" | "inconsistent" }
 		| { state: "aborted-before-transport" }
 		| { state: "recorded"; status: "accepted" | "refused" | "unknown"; consequenceObserved: false };
 	/** 1. What the operator declared, read from the coordination file now. */
@@ -489,7 +495,7 @@ const NOT_ESTABLISHED: readonly string[] = Object.freeze([
 	"That any record was written only by its named writer: these are files of the same local account.",
 	"Acceptance: only the task's status records the operator's decision, and nothing here changes it.",
 	"That Codex obeyed a refusal of a native request, or that a refused request led to no write: the refusal is Endophasia's answer, and what followed is seen, if at all, only in the Git observations.",
-	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's: the list runs from the authorisation to the after-run observation (or the read), plus later requests naming the authorised instance and the dispatched turn. An empty list is an empty record only when the stream was read whole; it is never an observation that Codex asked for nothing.",
+	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's: the list runs from the authorisation to the after-run observation (or the read), plus later requests naming the authorised instance and the dispatched turn. An empty list is an empty record only when the stream was read whole and its native history interpreted whole; it is never an observation that Codex asked for nothing.",
 	"That Codex's sandbox report was current: it is the policy Codex reported when the thread started, re-read at each point; Codex is not asked again.",
 ]);
 
@@ -783,6 +789,23 @@ export function readEndoAdapterDispatchEvidenceV0(
 
 	// The transport's end: an abort record or an outcome record, never both, each naming this authorisation. Anything else is damaged.
 	const authId = auth.state === "present" ? auth.record.authorizationId : null;
+	// 001B-R2 (A2): an outcome is this dispatch's only if it names the authorisation's harness, source, session and instance too, and it
+	// is consistent with itself as the one writer (`assignment-dispatch.ts`, unchanged since E2) writes it.
+	const outcomeMisbound =
+		auths.outcome.state === "present" &&
+		auth.state === "present" &&
+		(auths.outcome.record.harnessFamily !== auth.record.harnessFamily ||
+			auths.outcome.record.source !== auth.record.source ||
+			auths.outcome.record.sessionKey !== auth.record.sessionKey ||
+			auths.outcome.record.instanceId !== auth.record.instanceId);
+	const outcomeInconsistent = (() => {
+		if (auths.outcome.state !== "present") return false;
+		const o = auths.outcome.record;
+		if (o.status === "accepted") return o.disposition === null || o.refusalCode !== null;
+		if (o.status === "refused")
+			return o.turnId !== null || o.disposition !== null || o.receiptId !== null || o.refusalCode === null;
+		return o.turnId !== null || o.disposition !== null || o.receiptId !== null || o.refusalCode !== null;
+	})();
 	const transport: EndoAdapterDispatchEvidenceV0["transport"] =
 		auths.abort.state === "problem" || auths.outcome.state === "problem"
 			? { state: "damaged", reason: "unreadable" }
@@ -794,13 +817,16 @@ export function readEndoAdapterDispatchEvidenceV0(
 								auths.abort.record.assignmentId !== auth.record.assignmentId)) ||
 						(auths.outcome.state === "present" &&
 							authId !== null &&
-							auths.outcome.record.authorizationId !== authId)
+							auths.outcome.record.authorizationId !== authId) ||
+						outcomeMisbound
 					? { state: "damaged", reason: "misbound" }
-					: auths.abort.state === "present"
-						? { state: "aborted-before-transport" }
-						: auths.outcome.state === "present"
-							? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
-							: { state: "absent" };
+					: outcomeInconsistent
+						? { state: "damaged", reason: "inconsistent" }
+						: auths.abort.state === "present"
+							? { state: "aborted-before-transport" }
+							: auths.outcome.state === "present"
+								? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
+								: { state: "absent" };
 	if (transport.state === "recorded" && transport.status !== "accepted") gaps.push(`transport-${transport.status}`);
 	if (transport.state === "absent" && auth.state === "present") gaps.push("transport-outcome-absent");
 	if (transport.state === "damaged") gaps.push("transport-record-damaged");
@@ -939,7 +965,13 @@ export function readEndoAdapterDispatchEvidenceV0(
 		preView.target !== "not-a-git-candidate" &&
 		preView.target !== "at-candidate-clean"
 	)
-		gaps.push("pre-transport-not-at-candidate");
+		// 001B-R2 (A5): an observation at the candidate that could not see everything (index entries Git hides) is inconclusive, not a
+		// mismatch: it found nothing contrary and could not cover the whole tree. A positive difference stays `not-at-candidate`.
+		gaps.push(
+			preView.target === "at-candidate-incomplete"
+				? "pre-transport-candidate-inconclusive"
+				: "pre-transport-not-at-candidate",
+		);
 	if (afterRun?.trigger === "operator-command") gaps.push("after-run-timing-not-established");
 	const duringRun = between(pre, afterRun);
 	const duringTransport = between(pre, post);
@@ -1001,7 +1033,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 		streamReasons: [],
 		window: null,
 		requests: [],
-		beyondWindow: { listed: 0, notListed: 0 },
+		beyondWindow: { listed: 0, listedThisTurn: 0, listedSession: 0, notListed: 0 },
+		interpretation: ENDO_NATIVE_INTERPRETATION_NOT_READ_V0,
 		consequence: "not-observed-by-native-records",
 	};
 	if (auth.state === "present" && auth.record.harnessFamily === "codex") {
@@ -1014,8 +1047,11 @@ export function readEndoAdapterDispatchEvidenceV0(
 			instanceId: auth.record.instanceId,
 			// 001B-R (F02): the dispatched turn only from an outcome bound to this authorisation (transport `recorded`): a misbound or
 			// conflicting outcome names no turn of this attempt.
+			// 001B-R2 (A2): and only from an accepted one, consistent with the authorisation and with itself.
 			turnId:
-				transport.state === "recorded" && auths.outcome.state === "present" ? auths.outcome.record.turnId : null,
+				transport.state === "recorded" && transport.status === "accepted" && auths.outcome.state === "present"
+					? auths.outcome.record.turnId
+					: null,
 			fromMs: auth.record.recordedAtMs,
 			toMs,
 			now,
@@ -1029,6 +1065,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 		};
 		nativeEscalation.requests = read.requests;
 		nativeEscalation.beyondWindow = read.beyondWindow;
+		nativeEscalation.interpretation = read.interpretation;
 		gaps.push(
 			...endoNativeEscalationGapsV0(nativeEscalation).filter(
 				(g) => declaredReadOnly || g !== "native-escalation-open",

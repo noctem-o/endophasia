@@ -40,6 +40,11 @@
   `access-changed`), with the commitment's own rules; the Git stop grace now fits inside the authority budget and is not spent on a
   non-cancellable observer. A reviewer workbench is Strict (`--mode everyday|protected` refused, `control` refused). Unsent replies,
   unconfirmed Git stops, and requests on a dead connection or cancelled by a disconnect are recorded and printed.
+  **001B-R2 (Astra's acceptance audit):** every native request records the thread it named itself, so a threadless permissions or
+  unsupported request is never read as this turn's, and older records are `unestablished`; an outcome supplies a turn only when it
+  matches its authorisation's harness, source, session and instance and is self-consistent; late requests are counted and printed by
+  attribution; malformed native records and decisions with no request make the history `incomplete` (gaps, CLI HISTORY INCOMPLETE);
+  an incomplete clean-looking checkout is inconclusive (`pre-transport-candidate-inconclusive`), not a mismatch.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

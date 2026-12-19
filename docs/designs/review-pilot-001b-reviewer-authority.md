@@ -259,6 +259,43 @@ the same fake process, not on the terminal; ordinary native approvals are covere
 *   A writer beside a read-only reviewer is advisory (`shared-mutable-worktree`), as in the commitment; the target check catches a
     resulting commit or dirty tree before the send, not after.
 
+## 001B-R2: remediation of Astra's acceptance audit
+
+Astra found five of Neon's six findings closed and F02 partially closed, and reproduced five more (A1-A5). Each was first reproduced
+by a test committed before its fix; the remediation keeps the reviewer authority model as it is.
+
+*   **A1 (P1), the request's own thread.** The adapter now records, on every request and resolution, the thread the request itself
+    named (`requestThreadId`, `null` when it named none), apart from the session's own thread. A non-interactive request without a
+    thread (permissions, unsupported methods) reached the normal path, which recorded only the session's thread, and the reader then
+    used the session's thread in its place: such a request read as `owned`, `this-turn`. Now `owned` needs both threads known and
+    equal; a record without `requestThreadId` (written before this fix) is `unestablished`, never owned, with the gap
+    `native-request-thread-unestablished`. The refusal itself is unchanged: it never depended on the thread.
+*   **A2 (P1), contradictory transport records.** An outcome supplies the dispatched turn only when it names the authorisation's
+    harness, source, session key and instance (otherwise `damaged` / `misbound`), and is consistent with itself as the one writer
+    (unchanged since E2) writes it: accepted carries a disposition and no refusal code; refused carries a refusal code and no turn,
+    disposition or receipt; unknown carries none of them (otherwise `damaged` / `inconsistent`), and only an `accepted` one names a
+    turn. A damaged record is kept, with `transport-record-damaged`; its requests stay listed as session-level evidence. This is a
+    check in the evidence reading, not in the record validator, so no historical record becomes unreadable.
+*   **A3 (P2), late requests in the CLI.** `beyondWindow` counts the listed late rows by attribution (`listedThisTurn`,
+    `listedSession`) beside `notListed`; `endo assign evidence` prints "N on this turn AFTER ..." and "M session-level (not this
+    turn's) AFTER ..." separately, from those counts.
+*   **A4 (P2), semantic completeness.** `stream` says the bytes were verified; the new `interpretation` says whether the native history
+    they hold could all be interpreted: relevant request or resolution records without a request id or a readable time are counted,
+    and a decision whose request is nowhere in the stream read is kept as found (`unmatchedDecisions`, attribution `none`), never
+    turned into a request or given a turn. Requests are matched across the whole stream read first, so a decision on a request made
+    before the window is not an orphan, and Codex's own `server-resolved` notice is never a decision. Gaps:
+    `native-evidence-semantically-incomplete`, `native-decision-without-request`, and `native-escalation-accepted` for an orphan
+    accept. The CLI prints HISTORY INCOMPLETE with the counts. Relevance: in the window, or later and possibly this instance's turn,
+    or with no readable time.
+*   **A5 (P3), inconclusive checkout.** At the candidate but with index entries Git hides (`at-candidate-incomplete`) is now
+    `pre-transport-candidate-inconclusive`, not `pre-transport-not-at-candidate`; it still never aborts. #231's design now describes
+    the 001B-R gating policy.
+*   **Mutation controls.** Astra's two distinguishing tests are in the 001B suite: a short cancellable read inside its bound settles
+    (an excessive reserve would cut it), and a refused session never consults an approval callback added to its retained options after
+    construction (the intake guard's own disjunct). **Correction:** the rebuilt original mutant O7 suppresses canonical recording in
+    the wrong-thread branch; it establishes that wrong-thread evidence is recorded, not independent coverage of the pre-callback
+    refusal guard, which the second control now covers.
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

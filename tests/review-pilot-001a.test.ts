@@ -362,7 +362,11 @@ describe.skipIf(!haveGit)("REVIEW-PILOT-001A: controller-observed reviewer evide
 				writable = true;
 			},
 		});
-		expect(out.status).toBe("accepted");
+		// 001B-R (F04): the read-only report the approval relied on is checked again after the Git read, so the send no longer goes
+		// ahead; the record of what the harness reported is kept as before.
+		expect(out.status).toBe("aborted-before-transport");
+		const abort = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).abort;
+		expect(abort.state === "present" && abort.record.observedAssignmentState).toBe("access-changed");
 		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
 		expect(pointOf(e, "pre-transport")?.harnessReported).toBe("writable");
 		expect(e.harnessReported.readOnly).toBe("reported-writable");
@@ -378,8 +382,11 @@ describe.skipIf(!haveGit)("REVIEW-PILOT-001A: controller-observed reviewer evide
 				git(f.repo, "commit", "-q", "-m", "moved");
 			},
 		});
-		// Observations never gate: the dispatch went ahead and the evidence says the reviewer was not given the candidate.
-		expect(out.status).toBe("accepted");
+		// 001B-R (F04): the pre-transport observation now gates on a definite difference from the target: the send is aborted, and the
+		// evidence still says the reviewer would not have been given the candidate.
+		expect(out.status).toBe("aborted-before-transport");
+		const abort = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).abort;
+		expect(abort.state === "present" && abort.record.observedAssignmentState).toBe("target-changed");
 		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
 		expect(pointOf(e, "pre-transport")).toMatchObject({ target: "other-commit", workspace: "matches" });
 		expect(e.gaps).toContain("pre-transport-not-at-candidate");
@@ -1012,7 +1019,8 @@ describe.skipIf(!haveGit)("REVIEW-PILOT-001A audit remediation", () => {
 				writable = true;
 			},
 		});
-		expect(out.status).toBe("accepted");
+		// 001B-R (F04): aborted before the send (the read-only report changed); its pre-transport record is the evidence read here.
+		expect(out.status).toBe("aborted-before-transport");
 		const rec = new DevelopCoordinationReviewsStoreV0(f.root).recordReview({
 			projectId: f.projectId,
 			candidateTaskId: f.taskId,
@@ -1617,3 +1625,41 @@ describe("REVIEW-PILOT-001A-R3: a known workspace difference stays a gap on ever
 		expect(e.gaps).not.toContain("post-transport-workspace-differs");
 	});
 });
+
+describe.skipIf(!haveGit)(
+	"REVIEW-PILOT-001B-R F04: a conflicting writable assignment appearing during the Git read",
+	() => {
+		it("an unacknowledged second writer on the builder's worktree, written while the Git read runs, aborts before the send", async () => {
+			const f = await reviewerFixture({ builder: true });
+			const out = await dispatch(f, {
+				beforeTransportWrite: () => {
+					// The commitment's API refuses this overlap while the builder is active; written straight to the file, as an editor or
+					// another writer could, it is found by the same rule after the read.
+					const file = JSON.parse(readFileSync(f.coord.path, "utf8"));
+					const mine = file.assignments.find((a: { assignmentId: string }) => a.assignmentId === f.assignmentId);
+					file.assignments.push({
+						...mine,
+						assignmentId: `${mine.assignmentId.slice(0, -4)}ffff`,
+						participant: { ...mine.participant, participantId: "second-writer" },
+						session: null,
+						attemptIds: [],
+						dispatchedAttemptIds: [],
+						revision: 1,
+						workspace: { ...mine.workspace, sharedWorktreeAcknowledged: false },
+					});
+					writeFileSync(f.coord.path, JSON.stringify(file, null, 2));
+					// The injected file is valid: what aborts is the overlap, not an unreadable file.
+					expect(f.coord.read().ok).toBe(true);
+				},
+			});
+			expect(out.status).toBe("aborted-before-transport");
+			const abort = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).abort;
+			expect(abort.state === "present" && abort.record.observedAssignmentState).toBe("write-overlap");
+		});
+
+		it("control: the builder's own dispatch, with no second writer, is sent", async () => {
+			const f = await reviewerFixture({ builder: true });
+			expect((await dispatch(f)).status).toBe("accepted");
+		});
+	},
+);

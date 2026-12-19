@@ -611,6 +611,11 @@ function handleMessage(msg) {
 			runApprovalTurn(turnId);
 			return;
 		}
+		// 001B-R: a command, a file-change and a permissions request on one turn, each sent once the previous one is answered.
+		if (scenarios.has("native-approval-trio")) {
+			runApprovalTrio(turnId);
+			return;
+		}
 
 		// Standard deterministic turn lifecycle with summary-only reasoning, command/file items, and usage.
 		const userText = Array.isArray(params.input) && params.input[0]?.text ? params.input[0].text : "";
@@ -793,6 +798,48 @@ function handleMessage(msg) {
 	}
 
 	send({ id, error: { code: -32601, message: `unknown method: ${method}` } });
+}
+
+function runApprovalTrio(turnId) {
+	const base = `srv-req-${turnSeq}`;
+	const asks = [
+		{
+			id: `${base}-cmd`,
+			method: "item/commandExecution/requestApproval",
+			params: { kind: "command", threadId, turnId, itemId: `${base}-cmd`, command: "touch /tmp/escalated", cwd: "/tmp/fixture" },
+		},
+		{
+			id: `${base}-file`,
+			method: "item/fileChange/requestApproval",
+			params: { threadId, turnId, itemId: `${base}-file`, reason: "edit parser.js", grantRoot: "/tmp/outside-root" },
+		},
+		{
+			id: `${base}-perm`,
+			method: "item/permissions/requestApproval",
+			params: {
+				threadId,
+				turnId,
+				itemId: `${base}-perm`,
+				cwd: "/tmp/fixture",
+				reason: "request network access",
+				permissions: { network: { enabled: true } },
+			},
+		},
+	];
+	const next = (i) => {
+		if (i >= asks.length) {
+			activeTurnId = null;
+			send({
+				method: "turn/completed",
+				params: { threadId, turn: { id: turnId, items: [], itemsView: "complete", status: "completed", error: null } },
+			});
+			return;
+		}
+		pendingServerReqId = asks[i].id;
+		pendingServerResolve = () => next(i + 1);
+		send(asks[i]);
+	};
+	next(0);
 }
 
 function runApprovalTurn(turnId) {

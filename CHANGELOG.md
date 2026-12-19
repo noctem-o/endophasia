@@ -32,6 +32,14 @@
   session's escalation mode. `endo assign evidence` lists the native requests in the dispatch's window with their resolution,
   attribution and reply delivery, and says that a refusal does not show nothing was written.
   [Design](docs/designs/review-pilot-001b-reviewer-authority.md).
+  **001B-R (audit remediation, with #231 merged in):** the native evidence requires the reviewer's own stream in a migrated store
+  and says why a stream is incomplete, absent or unverified; a request is this turn's only when it names the recorded outcome's turn,
+  the authorised instance and the session's own thread, and a reused request ID shares no resolution; requests on the turn after a
+  manual after-run observation are still listed. After the pre-transport Git read the dispatcher also checks the worktree's identity,
+  write overlaps, the target candidate and the read-only report (`worktree-changed`, `write-overlap`, `target-changed`,
+  `access-changed`), with the commitment's own rules; the Git stop grace now fits inside the authority budget and is not spent on a
+  non-cancellable observer. A reviewer workbench is Strict (`--mode everyday|protected` refused, `control` refused). Unsent replies,
+  unconfirmed Git stops, and requests on a dead connection or cancelled by a disconnect are recorded and printed.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

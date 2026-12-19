@@ -453,6 +453,9 @@ function assignEvidence(argv: readonly string[]): void {
 					: null,
 				p.binding === "assignment-unverified" ? "assignment unreadable: only the authorisation was checked" : null,
 				p.workspace === "differs" ? "another worktree" : null,
+				// 001B-R (F06): a Git read given up on whose child was not confirmed stopped may have run beside the send.
+				p.git === "not-confirmed" ? "Git NOT CONFIRMED STOPPED: the read may have run alongside the send" : null,
+				p.git === "stopped-and-reaped" ? "Git stopped and reaped (the direct child only)" : null,
 			].filter((n) => n !== null);
 			return `${p.point}: ${p.record}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
 		})
@@ -465,12 +468,27 @@ function assignEvidence(argv: readonly string[]): void {
 	const native = evidence.nativeEscalation;
 	const nativeCounts = new Map<string, number>();
 	for (const r of native.requests) nativeCounts.set(r.resolution, (nativeCounts.get(r.resolution) ?? 0) + 1);
+	// 001B-R (F06, F03, F01): a reply not handed to the connection, a request after the window, and why a stream is not whole, each said.
+	const notSent = native.requests.filter((r) => r.reply === "not-sent").length;
+	const afterWindow = native.requests.filter((r) => r.timing === "after-window").length;
 	const nativeLine =
 		native.stream === "not-read"
 			? "not read (no Codex authorisation)"
 			: `session ${native.session}; ${native.requests.length} request(s)${
 					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
-				}${native.stream === "read" ? "" : `; stream ${native.stream.toUpperCase()}: the list may be missing requests`}; a refusal does not show nothing was written`;
+				}${notSent === 0 ? "" : `; ${notSent} REPLY NOT SENT (the decision was made, Codex was not told)`}${
+					afterWindow === 0
+						? ""
+						: `; ${afterWindow} on this turn AFTER the ${native.window?.end === "after-run-observation" ? "after-run observation" : "read"}`
+				}${
+					native.beyondWindow.notListed === 0
+						? ""
+						: `; ${native.beyondWindow.notListed} later session-level request(s) not listed`
+				}${
+					native.stream === "read"
+						? ""
+						: `; stream ${native.stream.toUpperCase()} (${native.streamReasons.join(", ")}): the list may be missing requests`
+				}; a refusal does not show nothing was written`;
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,

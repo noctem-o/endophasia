@@ -74,7 +74,7 @@ gains a `nativeEscalation` section, read from the authorised attachment's event 
 | `requests[]` | `codex.native-approval-requested` events of that attachment, between the authorisation and the after-run point (or now): method, kind, thread, turn, item, request id | that the list is complete (the event stream may be unreadable or truncated, and is then said to be) |
 | `requests[].resolution` | the matching `-resolved` event: `policy-refused`, `operator-accepted`, `operator-declined`, `cancelled` (with its code), or `none-recorded` | that the escalation did or did not happen |
 | `requests[].reply` | `sent` / `not-sent` / `not-recorded` | that Codex received it |
-| `requests[].attribution` | `this-turn` when the request names the outcome's turn id; `session` otherwise (a request before the turn id, with none, or of another operation in the same session) | that a `session` request was this attempt's |
+| `requests[].attribution` | `this-turn` when the request names the recorded outcome's turn id, was made by the authorised instance and names the session's own thread (001B-R); `session` otherwise | that a `session` request was this attempt's |
 | `consequence` | always `not-observed-by-native-records`: what a request led to is seen, if at all, only in the Git observations | — |
 
 Gaps: `native-escalation-open` when the session did not report `refused-for-session` at every sample of a read-only attempt;
@@ -159,6 +159,105 @@ Mutations, each run against this file and restored:
 | Reply-encoding guard alone removed | no: no path reaches it with an accept in a refused session |
 
 The last two are redundant layers behind the two that are detected; they are kept as defence in depth, not counted as tested.
+
+## 001B-R: remediation of Neon's audit of #232
+
+Neon found the architecture sound and the implementation not ready (F01-F06). Each finding was first reproduced by a test that fails on
+the merge commit and passes after the remediation; the before-results are in the PR.
+
+### F01: the reviewer's stream is required, and its completeness is said
+
+`endoNativeEscalationStreamOfV0` names the stream the evidence must come from: in a legacy-only store the legacy log; in a migrated or
+mixed store the attachment's own stream (the sealed legacy log is still read, never in its place). The evidence's `stream` is `read`,
+`incomplete`, `absent`, `unreadable` or `not-read`, with `streamReasons`: `discovery-incomplete`, `attachments-truncated`,
+`commitment-inventory-not-verified`, `<kind>-stream-<completeness>` when a stream is not whole, `unverified-records-included`, and
+`attachment-stream-absent` / `legacy-stream-absent`. A missing expected stream is `absent` only when discovery was complete and not
+truncated; otherwise `incomplete`. A record past the stream's `evidenceLength` is listed with `record: "unverified"`. New gap:
+`native-evidence-stream-absent`; `native-evidence-unreadable` covers `absent` too. An empty list from a stream that was not read whole
+is never "no requests".
+
+### F02: attribution is bound to instance, turn and thread
+
+The turn ID comes only from an outcome whose transport is `recorded` (a misbound or conflicting outcome gives none). A request is
+`this-turn` only when it names that turn, was made by the authorised instance, and names the session's own thread (`thread: owned`);
+`other` and `missing` threads stay distinct and are `session`. Resolutions are matched by instance and request ID together, so a
+request ID that a later instance reuses (its counter restarts with the process) shares no resolution. `server-resolved-only` needs a
+`server-resolved` notice; otherwise `none-recorded`.
+
+### F03: a manual after-run observation is not the end of the turn
+
+The window ends at the after-run observation (`window.end: "after-run-observation"`) or at the read (`"read-time"`). A later request
+bound to the dispatched instance and turn is still listed, `timing: "after-window"`, with the gap `native-escalation-after-window`; a
+later request not bound to it is counted in `beyondWindow.notListed` (gap `native-records-beyond-window-not-listed`). Timing is kept.
+
+### F04: revalidation after the Git read, and a grace inside the budget
+
+After the pre-transport Git read and before the send, the dispatcher now also checks, aborting before transport on a definite change:
+
+| Check | Rule | Abort state |
+| :-- | :-- | :-- |
+| Worktree identity | `endoDispatchWorktreeIdentityProblemV0`, the function the commitment now calls inside its lock: project path still the real, unsubstituted directory; sibling still registered with the planned identity, its live `.git` pointer still naming that registration | `worktree-changed` |
+| The observed checkout | the observation's worktree and common directory against the authorisation | `worktree-changed` |
+| Write overlap | `endoDispatchWriteOverlapProblemV0`, likewise shared with the lock: an unacknowledged overlap on a read-write assignment's worktree | `write-overlap` |
+| Target candidate | for a target-pinned (non read-write) assignment: `other-repository`, `other-commit` or `at-candidate-with-changes` | `target-changed` |
+| Read-only policy | the harness's read-only report, read again | `access-changed` |
+
+Only a definite difference aborts: an unavailable or incomplete observation is still a gap, never a match. This changes three of
+#231's tests (C2, C4 and its F06) from "observed and sent" to "observed and aborted"; their records are asserted as before.
+
+The stop grace is now inside the budget. A non-cancellable observer is not waited for at all: on the timeout it is `not-confirmed`. A
+cancellable one keeps `min(2 s, budget/4)` of the budget back, is asked to stop at `budget - reserve`, and is `stopped-and-reaped` only
+if its take settled before the budget ended. Descendants of the direct Git child are still not claimed.
+
+### F05: a reviewer workbench is Strict and gives no page authority
+
+Everyday lets a paired page prompt, steer and stop without asking on the terminal; a governed review cannot allow that, so it is
+refused rather than weakened: `--reviewer` with `--mode everyday` or `--mode protected` exits before anything starts; the default is
+Strict; `control` is refused; the banners say every native request is refused and none is asked. A page's prompt in a reviewer session
+is a governed approval on the terminal, and declined, sends nothing (PTY test). Ordinary sessions are unchanged. The
+`native-escalation-open` hint names the real commands.
+
+### F06: what was not sent, not stopped or not recorded is said
+
+`reply: "not-sent"` is its own gap (`native-escalation-reply-not-sent`) and its own words in `endo assign evidence`, apart from the
+policy refusal. Each observation point carries its `git` settlement; a usable point with `not-confirmed` adds `<point>-git-not-confirmed`
+and the CLI says the read may have run alongside the send. A request that reaches a refused session whose connection is no longer
+current is now recorded (requested, then resolved `declined` / `connection-not-current`), and a disconnect that cancels pending
+approvals records each as `cancelled` / `stale-attachment` with its reply state. A request that reaches the adapter while it holds no
+open store (before `open`, after `close`) cannot be recorded; it is still refused, and the evidence's `notEstablished` list says that
+an empty list is never an observation that Codex asked for nothing.
+
+### #231 compatibility (B1-B4)
+
+*   **B1:** the grace above. **B2:** `endoExpectedCommonDirV0` has no remaining caller; the after-run path uses #231's
+    `endoAdapterRecordReferenceV0`.
+*   **B3:** a record that is `repository-unverified` or `assignment-unverified` is usable evidence about the *session*: its harness
+    report (with its basis), its escalation mode, and the native requests are read exactly as for `matches`, and nothing is promoted.
+    The repository claim stays unverified with its gap (`repository-identity-unavailable`, `assignment-unreadable`), F09's
+    workspace-difference gaps are kept on every usable point, and turn attribution comes from the outcome, not the observation's
+    binding. A test compares the evidence before and after the repository becomes unverifiable.
+*   **B4:** `endo assign evidence` prints #231's binding annotations and #232's native, harness-basis and Git annotations on the same
+    lines; both suites' CLI assertions pass.
+
+### Phase 4: the real entrypoints (PTY)
+
+`tests/review-pilot-001b-pty.test.ts` runs `endo codex session --workbench --reviewer --sandbox read-only` and `endo develop --harness
+codex --reviewer --sandbox read-only` on a real terminal against the fake App Server, which sends a command, a file-change and a
+permissions request on the dispatched turn. It checks that the mode is announced before the session is ready, all three are refused on
+the wire (`decline`, `decline`, empty permissions), no `native-approval>` prompt appears, the governed read-only dispatch goes through,
+`control` is refused and a page's prompt needs the terminal; and that the same assignment from an ordinary read-only session is refused
+(`native-escalation-open`) before `dispatch-approval>`. Instance rotation and disconnection are covered at the adapter level against
+the same fake process, not on the terminal; ordinary native approvals are covered by the existing workbench PTY tests.
+
+### Residuals (unchanged by 001B-R)
+
+*   A real Codex's compliance with `decline` is not verified (no live inference).
+*   No operating-system write boundary; `osEnforced` stays `not-established`.
+*   The sandbox report is Codex's thread-start policy, re-read; it is not a continuous reading.
+*   Between the last revalidation and the send there is still a window; it is now short, not closed.
+*   Git processes started by the direct Git child are not reaped or claimed.
+*   A writer beside a read-only reviewer is advisory (`shared-mutable-worktree`), as in the commitment; the target check catches a
+    resulting commit or dirty tree before the send, not after.
 
 ## Independent audit requirements
 

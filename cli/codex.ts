@@ -209,8 +209,20 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	) {
 		throw new TypeError("--protection is none, workspace or restricted");
 	}
+	// 001B-R (F05): a reviewer session is Strict. Everyday (and Protected, which is Everyday) would let a paired page prompt, steer or stop
+	// the governed reviewer turn without asking here, which a governed review cannot allow: it is refused, never weakened.
+	if (reviewer && (modeFlag === "everyday" || modeFlag === "protected"))
+		throw new TypeError(
+			`--reviewer is strict: a reviewer session grants no page session authority, so --mode ${modeFlag} is refused`,
+		);
 	const interactionMode =
-		modeFlag === undefined ? (workbench ? "everyday" : "strict") : modeFlag === "protected" ? "everyday" : modeFlag;
+		modeFlag === undefined
+			? workbench && !reviewer
+				? "everyday"
+				: "strict"
+			: modeFlag === "protected"
+				? "everyday"
+				: modeFlag;
 	const protectionProfile = modeFlag === "protected" ? "restricted" : (profileFlag ?? "none");
 	if (confirmFlag !== undefined && confirmFlag !== "phrase" && confirmFlag !== "short") {
 		throw new TypeError("--confirm is phrase or short");
@@ -536,6 +548,9 @@ async function withCodexWriter(
  * Used by both `endo codex session --workbench` and `endo develop --harness codex`.
  */
 export async function runCodexWorkbenchSession(args: CodexWorkbenchLaunchArgsV0): Promise<void> {
+	// 001B-R (F05): whoever calls this, a reviewer workbench is Strict.
+	if (args.reviewer === true && args.mode !== "strict")
+		throw new TypeError("--reviewer is strict: a reviewer session grants no page session authority");
 	const { endoStudioUiDirectoryV0 } = await import("./studio.ts");
 	const uiDirectory = args.joinDirectory === undefined ? endoStudioUiDirectoryV0() : null;
 	if (args.joinDirectory === undefined && uiDirectory === null) {
@@ -732,7 +747,9 @@ async function runCodexWorkbenchWithWriter(
 				: { onNativeApprovalRequest: handleNativeApproval }),
 		});
 		if (args.reviewer === true)
-			write("Reviewer session: every native Codex escalation is refused for the life of this session.\n");
+			write(
+				"Reviewer session: every native Codex escalation is refused for the life of this session, and no page can be given session authority.\n",
+			);
 
 		let aliasOf = (id: string): string => id;
 		const protection: EndoExecutionProtectionV0 = hostExecutionProtectionV0();
@@ -909,9 +926,13 @@ async function runCodexWorkbenchWithWriter(
 		);
 		if (launched !== null) {
 			write(
-				"workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
-					"It lets a page READ and ask; you, here, approve every send unless this terminal has granted that page session authority, " +
-					"and always approve every native Codex request.\n",
+				args.reviewer === true
+					? "workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
+							"It lets a page READ and ask; you, here, approve every send. Every native Codex request is refused by this reviewer " +
+							"session; none is asked here.\n"
+					: "workbench: the address below is private to this launch; anyone who can read it can read what this store records. " +
+							"It lets a page READ and ask; you, here, approve every send unless this terminal has granted that page session authority, " +
+							"and always approve every native Codex request.\n",
 			);
 			write(`workbench: ${launched.server.baseUrl}/\n`);
 		} else {
@@ -928,9 +949,11 @@ async function runCodexWorkbenchWithWriter(
 				? `workbench: mode EVERYDAY. Type \`control\` for a code that also grants session authority; until then every request is approved here.\n${protectionWords(control.protection, args.profile)}\n`
 				: `workbench: mode STRICT: every prompt, steer and interruption is approved here.\n${protectionWords(control.protection, args.profile)}\n`,
 		);
-		showCode(args.mode === "everyday");
+		showCode(args.mode === "everyday" && args.reviewer !== true);
 		write(
-			"workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
+			args.reviewer === true
+				? "workbench: commands: pair | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n"
+				: "workbench: commands: pair | control | revoke | status | view | stop | prompt <text> | binding | dispatch <assignmentId> <attemptId> | quit\n",
 		);
 
 		while (!shuttingDown && !rlClosed) {
@@ -962,6 +985,14 @@ async function runCodexWorkbenchWithWriter(
 				continue;
 			}
 			if (line === "control") {
+				// 001B-R (F05): a reviewer session never hands a page session authority. A code carries authority only when this terminal
+				// arms it (`control`, or Everyday's first code, which a reviewer session cannot have); the page itself can never arm one.
+				if (args.reviewer === true) {
+					write(
+						"workbench: refused: a reviewer session grants no page session authority; every prompt, steer and stop is approved here.\n",
+					);
+					continue;
+				}
 				showCode(true);
 				continue;
 			}

@@ -54,7 +54,11 @@ export interface EndoDispatchObserverV0 {
 	readonly cancellable?: boolean;
 }
 
-/** How long a cut-short observation waits for its Git processes to be killed and reaped before recording `not-confirmed`. */
+/**
+ * The most a cut-short observation of a cancellable observer waits for its Git child to be killed and reaped before recording
+ * `not-confirmed`. 001B-R (F04): it is kept back from the observation's own bound (at most a quarter of it), never added to it, and a
+ * non-cancellable observer is not waited for at all.
+ */
 export const ENDO_OBSERVATION_STOP_GRACE_MS_V0 = 2_000;
 
 /** A harness's read-only observer (`() => true | false | null`), sampled once, as the record's vocabulary. A throw is "not-reported". */
@@ -153,13 +157,21 @@ export async function recordEndoAdapterObservationV0(args: {
 		} catch {
 			take = Promise.resolve(null);
 		}
+		// 001B-R (F04): a cancellable observer's stop and reap are counted inside the bound, so the bound is the whole wait: part of it is
+		// kept back for them. A non-cancellable observer is never asked to stop, so nothing is kept back and nothing is waited for after it.
+		const cancellable = args.observer.cancellable === true;
+		const deadline = args.timeoutMs === undefined ? null : Date.now() + args.timeoutMs;
+		const reserve =
+			args.timeoutMs === undefined || !cancellable
+				? 0
+				: Math.min(ENDO_OBSERVATION_STOP_GRACE_MS_V0, Math.floor(args.timeoutMs / 4));
 		const first =
 			args.timeoutMs === undefined
 				? await take
 				: await Promise.race([
 						take,
 						new Promise<typeof TIMED_OUT>((resolve) => {
-							timer = setTimeout(() => resolve(TIMED_OUT), args.timeoutMs);
+							timer = setTimeout(() => resolve(TIMED_OUT), (args.timeoutMs as number) - reserve);
 						}),
 					]);
 		if (timer !== undefined) clearTimeout(timer);
@@ -169,15 +181,19 @@ export async function recordEndoAdapterObservationV0(args: {
 		} else {
 			taken = unavailable("timed-out");
 			stop.abort();
-			let grace: ReturnType<typeof setTimeout> | undefined;
-			const ended = await Promise.race([
-				take.then(() => true),
-				new Promise<false>((resolve) => {
-					grace = setTimeout(() => resolve(false), ENDO_OBSERVATION_STOP_GRACE_MS_V0);
-				}),
-			]);
-			if (grace !== undefined) clearTimeout(grace);
-			git = ended && args.observer.cancellable === true ? "stopped-and-reaped" : "not-confirmed";
+			if (!cancellable) git = "not-confirmed";
+			else {
+				let grace: ReturnType<typeof setTimeout> | undefined;
+				const ended = await Promise.race([
+					take.then(() => true),
+					new Promise<false>((resolve) => {
+						grace = setTimeout(() => resolve(false), Math.max(0, (deadline as number) - Date.now()));
+					}),
+				]);
+				if (grace !== undefined) clearTimeout(grace);
+				// The direct Git child only: a runner kills and reaps the process it started, never the processes that one started.
+				git = ended ? "stopped-and-reaped" : "not-confirmed";
+			}
 		}
 	}
 	const observation: EndoDevelopAdapterObservationV0 = {
@@ -376,6 +392,12 @@ export interface EndoAdapterPointViewV0 {
 	workspace: EndoWorkspaceIdentityV0;
 	target: EndoTargetRelationV0;
 	harnessReported: EndoAdapterHarnessAccessReportV0 | null;
+	/**
+	 * 001B-R (F06): what became of the point's Git processes (`settled`, `stopped-and-reaped`, `not-confirmed`, `not-run`), or
+	 * `not-recorded` for a record older than REVIEW-PILOT-001B. `not-confirmed`: a Git read the controller stopped waiting for may still
+	 * have been running when the harness was written to. `stopped-and-reaped` is the direct Git child only, never its descendants.
+	 */
+	git: EndoAdapterGitSettlementV0 | "not-recorded" | null;
 }
 
 export interface EndoAdapterDispatchEvidenceV0 {
@@ -467,7 +489,7 @@ const NOT_ESTABLISHED: readonly string[] = Object.freeze([
 	"That any record was written only by its named writer: these are files of the same local account.",
 	"Acceptance: only the task's status records the operator's decision, and nothing here changes it.",
 	"That Codex obeyed a refusal of a native request, or that a refused request led to no write: the refusal is Endophasia's answer, and what followed is seen, if at all, only in the Git observations.",
-	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's.",
+	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's: the list runs from the authorisation to the after-run observation (or the read), plus later requests naming the authorised instance and the dispatched turn. An empty list is an empty record only when the stream was read whole; it is never an observation that Codex asked for nothing.",
 	"That Codex's sandbox report was current: it is the policy Codex reported when the thread started, re-read at each point; Codex is not asked again.",
 ]);
 
@@ -651,6 +673,14 @@ function workspaceOf(
 	return "matches";
 }
 
+/** Where an observation's tree stands to its target (`reference`'s, else the record's own): shared by the evidence and the dispatcher. */
+export function endoAdapterObservationTargetRelationV0(
+	record: EndoDevelopAdapterObservationV0,
+	reference: EndoAdapterRecordReferenceV0 | null,
+): EndoTargetRelationV0 {
+	return targetOf(record, reference);
+}
+
 function targetOf(
 	record: EndoDevelopAdapterObservationV0,
 	reference: EndoAdapterRecordReferenceV0 | null,
@@ -830,6 +860,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 				workspace: "unknown",
 				target: "unknown",
 				harnessReported: null,
+				git: null,
 			};
 		const r = read.record;
 		const checked = auth.state === "present" ? endoCheckAdapterObservationBindingV0(r, auth.record, reference) : null;
@@ -865,6 +896,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 			workspace: workspaceOf(r, reference),
 			target: targetOf(r, reference),
 			harnessReported: r.access.harnessReported,
+			git: r.git ?? "not-recorded",
 		};
 	});
 	// R2: with no independent repository, the records bound to the authorisation must at least agree with one another (a null claim, made
@@ -892,6 +924,9 @@ export function readEndoAdapterDispatchEvidenceV0(
 	// damaged or set-apart one never does (RP001A-R2-F09).
 	for (const p of points)
 		if (usable[p.point] !== undefined && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
+	// 001B-R (F06): a usable point whose Git read was given up on without confirming that Git stopped.
+	for (const p of points)
+		if (usable[p.point] !== undefined && p.git === "not-confirmed") gaps.push(`${p.point}-git-not-confirmed`);
 	const pre = usable["pre-transport"] ?? null;
 	const post = usable["post-transport"] ?? null;
 	const afterRun = usable["after-run"] ?? null;
@@ -963,24 +998,37 @@ export function readEndoAdapterDispatchEvidenceV0(
 						? "operator-decided"
 						: "not-reported",
 		stream: "not-read",
+		streamReasons: [],
 		window: null,
 		requests: [],
+		beyondWindow: { listed: 0, notListed: 0 },
 		consequence: "not-observed-by-native-records",
 	};
 	if (auth.state === "present" && auth.record.harnessFamily === "codex") {
+		// The window ends at the after-run observation, which is when the operator chose to look, not when the turn ended (001B-R F03):
+		// a later request naming the authorised instance and the dispatched turn is still read.
 		const toMs = afterRun?.startedAtMs ?? readAtMs;
 		const read = readEndoNativeEscalationRequestsV0({
 			root,
 			attachmentId: auth.record.attachmentId,
 			instanceId: auth.record.instanceId,
-			turnId: auths.outcome.state === "present" ? auths.outcome.record.turnId : null,
+			// 001B-R (F02): the dispatched turn only from an outcome bound to this authorisation (transport `recorded`): a misbound or
+			// conflicting outcome names no turn of this attempt.
+			turnId:
+				transport.state === "recorded" && auths.outcome.state === "present" ? auths.outcome.record.turnId : null,
 			fromMs: auth.record.recordedAtMs,
 			toMs,
 			now,
 		});
 		nativeEscalation.stream = read.stream;
-		nativeEscalation.window = { fromMs: auth.record.recordedAtMs, toMs };
+		nativeEscalation.streamReasons = read.reasons;
+		nativeEscalation.window = {
+			fromMs: auth.record.recordedAtMs,
+			toMs,
+			end: afterRun === null ? "read-time" : "after-run-observation",
+		};
 		nativeEscalation.requests = read.requests;
+		nativeEscalation.beyondWindow = read.beyondWindow;
 		gaps.push(
 			...endoNativeEscalationGapsV0(nativeEscalation).filter(
 				(g) => declaredReadOnly || g !== "native-escalation-open",

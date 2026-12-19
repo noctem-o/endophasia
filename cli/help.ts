@@ -36,7 +36,7 @@ export const ENDO_DEVELOP_USAGE_V0 =
 export const ENDO_CODEX_SESSION_USAGE_V0 =
 	"usage: endo codex session [<root> | --root dir] --cwd <dir> [--attachment id] [--executable path] [--model id] [--effort level] [--sandbox mode] [--ephemeral]\n" +
 	"       --workbench [--project id] [--mode everyday|strict|protected] [--protection none|workspace|restricted] [--confirm phrase|short] [--join directory] (defaults --cwd to the current directory)\n" +
-	"       --reviewer (with --sandbox read-only: a session that refuses every native Codex escalation for its whole life; read-only assignments are dispatched only from one)";
+	"       --reviewer (with --sandbox read-only: a session that refuses every native Codex escalation for its whole life; read-only assignments are dispatched only from one. With --workbench it is Strict: no page is given session authority, and --mode everyday or protected is refused)";
 
 export const ENDO_ACP_SESSION_USAGE_V0 =
 	"usage: endo acp session [<root> | --root dir] --agent-command <cmd> [--agent-arg <arg>]... [--env-pass <VAR>]... --cwd <dir> [--attachment id] [-- <agent-args...>]\n" +

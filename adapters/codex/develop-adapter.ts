@@ -1548,11 +1548,15 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	#onServerRequest(req: CodexServerRequestV0): void {
 		if (this.#closed || req.instanceId !== this.#instanceId || !this.#connected) {
-			this.#client?.rejectServerRequest(
-				req.id,
-				-32000,
-				"Stale, closed, or disconnected connection instance (fail-closed).",
-			);
+			const sent =
+				this.#client?.rejectServerRequest(
+					req.id,
+					-32000,
+					"Stale, closed, or disconnected connection instance (fail-closed).",
+				) ?? false;
+			// 001B-R (F06): a refusing session keeps a record of this request too, under the instance it arrived on. Only while its store is
+			// open: a request after close is refused on the wire and cannot be recorded.
+			if (this.#escalationRefused) this.#recordConnectionNotCurrent(req, sent);
 			return;
 		}
 		const sessionKey = endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? `codex-live:launch:${this.#launchId}`;
@@ -1674,6 +1678,49 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				if (abort.signal.aborted || !this.#pendingApprovals.has(parsed.requestId)) return;
 				this.handleNativeApproval(parsed.normalized, decision, { unanswered: decision === null });
 			});
+	}
+
+	/** 001B-R (F06): the canonical pair for a request refused because its connection was not the current, connected one. */
+	#recordConnectionNotCurrent(req: CodexServerRequestV0, sent: boolean): void {
+		if (this.#store === null) return;
+		try {
+			this.#nativeApprovalSeq += 1;
+			const parsed = parseCodexServerRequestV0({
+				request: req,
+				source: "codex-live",
+				sessionKey: endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? `codex-live:launch:${this.#launchId}`,
+				sequence: this.#nativeApprovalSeq,
+			});
+			const shared = {
+				instanceId: req.instanceId,
+				threadId: this.#threadId,
+				requestThreadId: parsed.threadId,
+				turnId: parsed.turnId,
+				itemId: parsed.itemId,
+				requestId: parsed.requestId,
+				nativeMethod: parsed.nativeMethod,
+				approvalKind: parsed.approvalKind,
+			};
+			this.#recordCanonical(
+				"codex.native-approval-requested",
+				{ ...shared, proposesBroadening: parsed.proposesBroadening },
+				"runtime-fact",
+				parsed.turnId,
+			);
+			this.#recordCanonical(
+				"codex.native-approval-resolved",
+				{
+					...shared,
+					resolution: "declined",
+					code: "connection-not-current",
+					reply: sent ? "sent" : "not-sent",
+				},
+				"authority-decision",
+				parsed.turnId,
+			);
+		} catch {
+			// Recording is evidence, never a condition of the refusal already made on the wire.
+		}
 	}
 
 	/** The open request under a JSON-RPC ID. Codex gives an ID to one open request at a time. */
@@ -2753,6 +2800,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#pendingApprovals.delete(reqId);
 			this.#consumedNativeApprovals.add(reqId);
 			entry.abort.abort();
+			let sent = false;
 			if (this.#connected) {
 				const outcome: EndoDevelopNativeApprovalOutcomeV0 = {
 					resolution: "cancelled",
@@ -2762,8 +2810,32 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					grantsEndophasiaAuthority: false,
 				};
 				const reply = encodeCodexNativeApprovalReplyV0(entry.parsed, outcome);
-				if (reply.kind === "result") this.#client?.respondServerRequest(entry.parsed.rpcId, reply.result);
-				else this.#client?.rejectServerRequest(entry.parsed.rpcId, reply.code, reply.message);
+				sent =
+					reply.kind === "result"
+						? (this.#client?.respondServerRequest(entry.parsed.rpcId, reply.result) ?? false)
+						: (this.#client?.rejectServerRequest(entry.parsed.rpcId, reply.code, reply.message) ?? false);
+			}
+			// 001B-R (F06): the request was recorded as asked, so its end is recorded too (a disconnected session sends no reply).
+			try {
+				this.#recordCanonical(
+					"codex.native-approval-resolved",
+					{
+						instanceId: this.#instanceId,
+						threadId: this.#threadId,
+						turnId: entry.parsed.turnId,
+						itemId: entry.parsed.itemId,
+						requestId: reqId,
+						nativeMethod: entry.parsed.nativeMethod,
+						approvalKind: entry.parsed.approvalKind,
+						resolution: "cancelled",
+						code: "stale-attachment",
+						reply: sent ? "sent" : "not-sent",
+					},
+					"authority-decision",
+					entry.parsed.turnId,
+				);
+			} catch {
+				// Recording is evidence, never a condition of the cancellation.
 			}
 			this.#recordRecentApproval({
 				requestId: reqId,

@@ -2003,6 +2003,10 @@ describe("REVIEW-PILOT-001B-R3 R2-1: a thread is owned only when the request, th
 		});
 		expect(e.gaps).toContain("native-request-thread-contradicted");
 		expect(e.nativeEscalation.interpretation).toMatchObject({ state: "incomplete", contradictedRequests: 1 });
+		// The operator's reading says so too (R3-M28 survived without this).
+		expect(evidenceWords(f.root, f.attemptId)).toMatch(
+			/HISTORY INCOMPLETE \(.*1 request\(s\) whose thread contradicts the authorisation/,
+		);
 	});
 
 	it("no field is chosen because it matches: each disagreement with the authorised session is a contradiction", async () => {
@@ -2430,6 +2434,8 @@ describe("REVIEW-PILOT-001B-R3 R2-4: a late decision that may be this attempt's 
 			{ requestId: "late", relevance: "uncertain-late", attribution: "none" },
 		]);
 		expect(e.gaps).toEqual(expect.arrayContaining(["native-escalation-accepted", "native-decision-without-request"]));
-		expect(evidenceWords(f.root, f.attemptId)).toMatch(/HISTORY INCOMPLETE/);
+		expect(evidenceWords(f.root, f.attemptId)).toMatch(
+			/HISTORY INCOMPLETE \(.*one or more LATE and possibly this attempt's, one or more ACCEPTED\)/,
+		);
 	});
 });

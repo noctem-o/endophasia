@@ -31,6 +31,10 @@ import {
 	type EndoDevelopAdapterAuthorizationV0,
 	type EndoDevelopAdapterOutcomeV0,
 } from "../../protocol/develop-adapter-authorization.ts";
+import type {
+	EndoAdapterHarnessReportBasisV0,
+	EndoDevelopAdapterObservationV0,
+} from "../../protocol/develop-adapter-observation.ts";
 import {
 	ENDO_ATTEMPT_ID_PATTERN_V0,
 	endoDevelopTaskWordsChangedV0,
@@ -49,12 +53,14 @@ import { DevelopAttemptsStoreV0, endoAttemptProblemsOfV0 } from "../../storage/d
 import {
 	DevelopCoordinationStoreV0,
 	type EndoDevelopCoordinationStoreOptionsV0,
+	endoRevalidateCommittedDispatchV0,
 } from "../../storage/develop-coordination.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
 import { endoApprovalPhraseV0 } from "./approval-phrase.ts";
 import { DevelopCoordinationGitV0 } from "./coordination.ts";
 import {
 	type EndoDispatchObserverV0,
+	endoAdapterObservationTargetRelationV0,
 	endoAdapterRecordReferenceV0,
 	endoHarnessAccessReportV0,
 	recordEndoAdapterObservationV0,
@@ -99,6 +105,46 @@ export interface EndoAssignmentDispatchPlanV0 {
  */
 export type EndoAssignmentReadOnlyObserverV0 = () => boolean | null;
 
+/**
+ * Whether a session can ever accept a native escalation (REVIEW-PILOT-001B), as the session reports it: `refused-for-session` a session
+ * that refuses every native escalation for its whole life (`endo codex --reviewer`); `operator-decided` one whose operator may accept a
+ * command or file request once; `null` nothing reported.
+ */
+export type EndoAssignmentNativeEscalationObserverV0 = () => "refused-for-session" | "operator-decided" | null;
+
+/** The session's escalation mode in the observation record's vocabulary, sampled once. A throw or no observer is `not-reported`. */
+export function endoNativeEscalationReportV0(
+	observe: EndoAssignmentNativeEscalationObserverV0 | undefined,
+): "refused-for-session" | "operator-decided" | "not-reported" {
+	try {
+		return observe?.() ?? "not-reported";
+	} catch {
+		return "not-reported";
+	}
+}
+
+/**
+ * A read-only assignment on a harness with native escalation (Codex) is sent only into a session that refuses it for its whole life.
+ * Null when that holds or does not apply; otherwise why not.
+ */
+export function endoNativeEscalationProblemV0(
+	accessIntent: string,
+	family: string,
+	observe: EndoAssignmentNativeEscalationObserverV0 | undefined,
+): string | null {
+	if (accessIntent !== "read-only-intended" || family !== "codex") return null;
+	let seen: ReturnType<EndoAssignmentNativeEscalationObserverV0>;
+	try {
+		seen = observe?.() ?? null;
+	} catch {
+		seen = null;
+	}
+	if (seen === "refused-for-session") return null;
+	return seen === "operator-decided"
+		? "the assignment is read-only, and this Codex session lets the operator accept a native command or file escalation; dispatch read-only work from a reviewer session (endo codex session --workbench --reviewer --sandbox read-only, or endo develop --harness codex --reviewer --sandbox read-only)"
+		: "the assignment is read-only, and this Codex session does not report that it refuses native escalation";
+}
+
 export type EndoAssignmentDispatchPlanResultV0 =
 	| { ok: true; plan: EndoAssignmentDispatchPlanV0 }
 	| {
@@ -121,7 +167,8 @@ export type EndoAssignmentDispatchPlanResultV0 =
 				| "admission-refused"
 				| "target-candidate-mismatch"
 				| "harness-mismatch"
-				| "access-not-enforced";
+				| "access-not-enforced"
+				| "native-escalation-open";
 			admissionCode?: string;
 			detail: string;
 	  };
@@ -206,6 +253,13 @@ export interface EndoAssignmentDispatchOptionsV0 {
 	readonly approve: (plan: EndoAssignmentDispatchPlanV0) => Promise<EndoAssignmentDispatchApprovalV0>;
 	/** This session's own read-only observation, required for a read-only-intended assignment on a harness that can run read-only. */
 	readonly observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
+	/**
+	 * This session's native escalation mode (REVIEW-PILOT-001B), required to be `refused-for-session` for a read-only-intended assignment
+	 * on Codex: checked when planning, after approval, and immediately before the send.
+	 */
+	readonly observeNativeEscalation?: EndoAssignmentNativeEscalationObserverV0;
+	/** Where `observeReadOnly`'s answer comes from, written beside it in each observation record (R02). Default `none`. */
+	readonly harnessReportBasis?: EndoAdapterHarnessReportBasisV0;
 	readonly admissionOptions?: Omit<EndoDevelopAdmissionOptionsV0, "nowMs">;
 	readonly coordinationOptions?: EndoDevelopCoordinationStoreOptionsV0;
 	readonly git?: DevelopCoordinationGitV0;
@@ -303,6 +357,7 @@ export async function planEndoAssignmentDispatchV0(args: {
 	git?: DevelopCoordinationGitV0;
 	now?: () => number;
 	observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
+	observeNativeEscalation?: EndoAssignmentNativeEscalationObserverV0;
 }): Promise<EndoAssignmentDispatchPlanResultV0> {
 	const refuse = (
 		code: Extract<EndoAssignmentDispatchPlanResultV0, { ok: false }>["code"],
@@ -431,6 +486,13 @@ export async function planEndoAssignmentDispatchV0(args: {
 		args.observeReadOnly,
 	);
 	if (accessEnforcement.ok === false) return refuse("access-not-enforced", accessEnforcement.detail);
+	// REVIEW-PILOT-001B: and only into a session that can never accept a native escalation.
+	const escalation = endoNativeEscalationProblemV0(
+		assignment.workspace.accessIntent,
+		d.harness.family,
+		args.observeNativeEscalation,
+	);
+	if (escalation !== null) return refuse("native-escalation-open", escalation);
 
 	// Verify live adapter matches the assignment's declared session binding when present (AT11).
 	if (assignment.session !== null) {
@@ -604,6 +666,9 @@ export async function dispatchEndoAssignmentAttemptV0(
 		...(options.admissionOptions === undefined ? {} : { admissionOptions: options.admissionOptions }),
 		...(options.git === undefined ? {} : { git: options.git }),
 		...(options.observeReadOnly === undefined ? {} : { observeReadOnly: options.observeReadOnly }),
+		...(options.observeNativeEscalation === undefined
+			? {}
+			: { observeNativeEscalation: options.observeNativeEscalation }),
 		now,
 	});
 	if (!planned.ok) {
@@ -659,6 +724,25 @@ export async function dispatchEndoAssignmentAttemptV0(
 				assignmentId: plan.assignmentId,
 				code: "access-not-enforced",
 				detail: again.ok ? "the read-only sandbox is no longer observed" : again.detail,
+				routeClaimed: false,
+				authorizationWritten: false,
+			};
+	}
+	// REVIEW-PILOT-001B: and the session must still refuse native escalation.
+	{
+		const problem = endoNativeEscalationProblemV0(
+			plan.accessEnforcement === "read-write" ? "read-write-intended" : "read-only-intended",
+			plan.harnessFamily,
+			options.observeNativeEscalation,
+		);
+		if (problem !== null)
+			return {
+				status: "refused",
+				stage: "commit",
+				attemptId: plan.attemptId,
+				assignmentId: plan.assignmentId,
+				code: "native-escalation-open",
+				detail: problem,
 				routeClaimed: false,
 				authorizationWritten: false,
 			};
@@ -826,7 +910,11 @@ export async function dispatchEndoAssignmentAttemptV0(
 		point: "pre-transport" | "post-transport",
 		trigger: "dispatch-committed" | "transport-returned" | "transport-threw",
 		timeoutMs?: number,
-	): Promise<{ written: EndoDispatchObservationsReportV0["preTransport"]; id: string | null }> => {
+	): Promise<{
+		written: EndoDispatchObservationsReportV0["preTransport"];
+		id: string | null;
+		observation?: EndoDevelopAdapterObservationV0;
+	}> => {
 		if (options.observe === undefined || observationBinding === null) return { written: "not-configured", id: null };
 		const recorded = await recordEndoAdapterObservationV0({
 			root: options.root,
@@ -835,14 +923,22 @@ export async function dispatchEndoAssignmentAttemptV0(
 			point,
 			trigger,
 			harnessReported: endoHarnessAccessReportV0(options.observeReadOnly),
+			// No observer: no report, basis `none`. An observer whose caller did not say where its answer comes from: left unrecorded.
+			...(options.observeReadOnly === undefined
+				? { harnessReportBasis: "none" as const }
+				: options.harnessReportBasis === undefined
+					? {}
+					: { harnessReportBasis: options.harnessReportBasis }),
+			nativeEscalation: endoNativeEscalationReportV0(options.observeNativeEscalation),
 			...(timeoutMs === undefined ? {} : { timeoutMs }),
 		});
 		return {
 			written: recorded.written,
 			id: recorded.written === "created" ? recorded.observation.id : null,
+			observation: recorded.observation,
 		};
 	};
-	let preTransport: { written: EndoDispatchObservationsReportV0["preTransport"]; id: string | null } =
+	let preTransport: Awaited<ReturnType<typeof observeAt>> =
 		options.observe === undefined ? { written: "not-configured", id: null } : { written: "not-reached", id: null };
 	if (observationBinding !== null) {
 		preTransport = await observeAt(
@@ -852,7 +948,59 @@ export async function dispatchEndoAssignmentAttemptV0(
 		);
 		postCommitRead = coordStore.read();
 		observedAbortState = abortStateOf(postCommitRead);
+		// REVIEW-PILOT-001B (R03): the Git read took time, so the rest of what the commitment checked inside its lock is checked again:
+		// the task (present, not done, at the approved revision) and its prerequisites, with the same shared check and candidate
+		// identities. Without an observer the window is #228's and nothing more is checked.
+		if (observedAbortState === null && postCommitRead.ok) {
+			const stale = endoRevalidateCommittedDispatchV0({
+				root: options.root,
+				file: postCommitRead.file,
+				projectId: plan.projectId,
+				taskId: plan.taskId,
+				taskRevision: plan.taskRevision,
+				verifiedCandidates: plan.verifiedCandidates,
+				now,
+				// 001B-R (F04): and the worktree's identity and write overlaps, with the commitment's own rules.
+				assignmentId: plan.assignmentId,
+				worktreePath: plan.worktreePath,
+				verifiedWorktree: plan.verifiedWorktree,
+			});
+			if (stale !== null) observedAbortState = stale.state;
+		}
+		// 001B-R (F04): the checkout the Git read just observed, against the authorised worktree, its verified repository and the pinned
+		// target. Only a definite difference aborts: an unavailable or incomplete observation is reported as a gap, never taken as a match.
+		const seen = preTransport.observation;
+		if (observedAbortState === null && seen !== undefined && seen.result.state === "observed") {
+			const r = seen.result;
+			if (
+				r.repository.worktree !== seen.directory ||
+				(seen.expectedCommonDir !== null && r.repository.commonDir !== seen.expectedCommonDir)
+			)
+				observedAbortState = "worktree-changed";
+			else if (
+				plan.accessEnforcement !== "read-write" &&
+				["other-repository", "other-commit", "at-candidate-with-changes"].includes(
+					endoAdapterObservationTargetRelationV0(seen, null),
+				)
+			)
+				observedAbortState = "target-changed";
+		}
 	}
+	// 001B-R (F04): the read-only sandbox the approval relied on must still be reported.
+	if (observedAbortState === null && plan.accessEnforcement === "read-only-observed") {
+		const again = readOnlyAccessV0("read-only-intended", plan.harnessFamily, options.observeReadOnly);
+		if (!again.ok || again.value !== "read-only-observed") observedAbortState = "access-changed";
+	}
+	// REVIEW-PILOT-001B: immediately before the send, a read-only Codex attempt's session must still refuse native escalation.
+	if (
+		observedAbortState === null &&
+		endoNativeEscalationProblemV0(
+			plan.accessEnforcement === "read-write" ? "read-write-intended" : "read-only-intended",
+			plan.harnessFamily,
+			options.observeNativeEscalation,
+		) !== null
+	)
+		observedAbortState = "native-escalation-open";
 
 	if (observedAbortState !== null) {
 		const abortRecord: EndoDevelopAdapterAbortV0 = {

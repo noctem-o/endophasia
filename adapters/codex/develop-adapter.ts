@@ -102,6 +102,8 @@ import {
 import {
 	CODEX_INTERACTIVE_APPROVAL_KINDS_V0,
 	CODEX_KNOWN_APPROVAL_KINDS_V0,
+	codexExactIdentityV0,
+	codexRequestIdentityFieldsV0,
 	encodeCodexNativeApprovalReplyV0,
 	type ParsedCodexServerRequestV0,
 	parseCodexServerRequestV0,
@@ -176,7 +178,15 @@ export interface CodexLiveViewV0 {
 	readonly pendingApprovals: readonly EndoDevelopNativeApprovalRequestV0[];
 	readonly recentApprovals: readonly CodexRecentNativeApprovalV0[];
 	readonly observedNotifications: readonly string[];
+	/**
+	 * `refused-for-session`: this session refuses every native escalation for its whole life (REVIEW-PILOT-001B); `operator-decided`:
+	 * command and file requests may be accepted once by the operator.
+	 */
+	readonly nativeEscalation: CodexNativeEscalationModeV0;
 }
+
+/** Whether a Codex session can ever accept a native escalation. Fixed when the adapter is constructed. */
+export type CodexNativeEscalationModeV0 = "refused-for-session" | "operator-decided";
 
 export type CodexNativeApprovalHandlerV0 = (
 	request: EndoDevelopNativeApprovalRequestV0,
@@ -220,6 +230,12 @@ export interface CodexDevelopAdapterOptionsV0 {
 	readonly staleEvidenceReason?: () => string | null;
 	/** Optional interactive operator native-approval handler; if omitted, all native approvals decline fail-closed. */
 	readonly onNativeApprovalRequest?: CodexNativeApprovalHandlerV0;
+	/**
+	 * `refused` (REVIEW-PILOT-001B): a session that never escalates. Every native request is refused for the adapter's whole life, through
+	 * disconnects and instance rotation, before anything is queued; a caller-supplied accept is refused; no accept is ever encoded. An
+	 * approval handler cannot be given with it. Default `operator`: command and file requests go to `onNativeApprovalRequest`.
+	 */
+	readonly nativeEscalation?: "operator" | "refused";
 	/** Per-request timeout ms. Default: 30_000. */
 	readonly requestTimeoutMs?: number;
 	/** Clock override for deterministic tests. */
@@ -427,12 +443,23 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 	#modelContextWindow: number | null = null;
 	#usageReportedAtMs: number | null = null;
 	readonly #turnWaiters = new Map<string, Set<(status: EndoAdapterTurnStateV0) => void>>();
+	/** REVIEW-PILOT-001B: fixed at construction, never cleared. */
+	readonly #escalationRefused: boolean;
 
 	constructor(options: CodexDevelopAdapterOptionsV0) {
 		if (options.reasoningEffort !== undefined && !VALID_REASONING_EFFORTS.has(options.reasoningEffort)) {
 			throw new TypeError(`Invalid Codex reasoningEffort: ${String(options.reasoningEffort)}`);
 		}
 		this.#sandboxMode = validateCodexSandboxModeV0(options.sandboxMode ?? "workspace-write");
+		if (
+			options.nativeEscalation !== undefined &&
+			options.nativeEscalation !== "operator" &&
+			options.nativeEscalation !== "refused"
+		)
+			throw new TypeError(`Invalid nativeEscalation: ${String(options.nativeEscalation)}`);
+		this.#escalationRefused = options.nativeEscalation === "refused";
+		if (this.#escalationRefused && options.onNativeApprovalRequest !== undefined)
+			throw new TypeError("a session that refuses native escalation takes no native approval handler");
 		this.#allowedMcpServers = new Set(options.allowMcpServers ?? []);
 		this.#o = options;
 		this.#launchId = options.launchId ?? randomBytes(8).toString("hex");
@@ -487,6 +514,11 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		return this.#effectivePolicy;
 	}
 
+	/** Whether this session can ever accept a native escalation (REVIEW-PILOT-001B). Fixed for the adapter's life. */
+	get nativeEscalation(): CodexNativeEscalationModeV0 {
+		return this.#escalationRefused ? "refused-for-session" : "operator-decided";
+	}
+
 	stderrDiagnostics(): { text: string; truncated: boolean } {
 		return this.#client?.stderrDiagnostics() ?? { text: "", truncated: false };
 	}
@@ -507,6 +539,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			pendingApprovals: [...this.#pendingApprovals.values()].map((entry) => entry.parsed.normalized),
 			recentApprovals: [...this.#recentApprovals],
 			observedNotifications: [...this.#observedNotificationMethods].sort(),
+			nativeEscalation: this.nativeEscalation,
 		};
 	}
 
@@ -684,9 +717,15 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 
 			const threadObj = threadStartRaw.thread as Record<string, unknown>;
-			const threadId = sanitizeOptional(threadObj.id, 256);
+			// 001B-R4 (R3-F01): the session's thread is an identity, kept exactly; one sanitising would change opens no session.
+			const startedThread = codexExactIdentityV0(threadObj.id);
+			const threadId = startedThread.value;
 			if (threadId === null) {
-				throw new Error("Codex thread/start returned an empty or invalid thread.id.");
+				throw new Error(
+					startedThread.lossy
+						? "Codex thread/start returned an inexact thread.id."
+						: "Codex thread/start returned an empty or invalid thread.id.",
+				);
 			}
 			const sessionTreeId = sanitizeOptional(threadObj.sessionId, 256);
 
@@ -1072,12 +1111,17 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							);
 						}
 						const turn = res.turn as Record<string, unknown>;
-						const turnId = sanitizeOptional(turn.id, 256);
+						// 001B-R4 (R3-F01): the dispatched turn is an identity, kept exactly. A turn that started under an id sanitising
+						// would change cannot be named, so the outcome is unknown, never a turn other than the one Codex started.
+						const startedTurn = codexExactIdentityV0(turn.id);
+						const turnId = startedTurn.value;
 						if (turnId === null) {
 							return this.#unknownOutcome(
 								"prompt",
 								dispatchedInstance,
-								"Codex turn/start returned an invalid turn.id.",
+								startedTurn.lossy
+									? "Codex turn/start returned an inexact turn.id."
+									: "Codex turn/start returned an invalid turn.id.",
 								dispatchedPromptEpoch,
 							);
 						}
@@ -1268,6 +1312,13 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				grantsEndophasiaAuthority: false,
 			};
 		}
+		// REVIEW-PILOT-001B: a session that refuses escalation refuses here, whatever decision was supplied and whoever supplied it.
+		if (this.#escalationRefused) {
+			const open = this.#pendingApprovals.get(request.requestId);
+			return open === undefined
+				? this.#reviewerRefusal(request.requestId)
+				: this.#settleNativeApproval(open, this.#reviewerRefusal(open.parsed.normalized.requestId));
+		}
 		const pending = this.#pendingApprovals.get(request.requestId);
 		if (pending === undefined) {
 			const isUnknown =
@@ -1338,27 +1389,44 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 		);
 	}
 
+	#reviewerRefusal(requestId: string): EndoDevelopNativeApprovalOutcomeV0 {
+		return {
+			resolution: "declined",
+			requestId,
+			code: "reviewer-session-refused",
+			reason:
+				"This Codex session refuses every native escalation for its whole life (governed read-only reviewer session).",
+			grantsEndophasiaAuthority: false,
+		};
+	}
+
 	/** Unified single-use cleanup, protocol reply, canonical record, and observation emission. */
 	#settleNativeApproval(
 		pending: PendingApprovalEntry,
-		outcome: EndoDevelopNativeApprovalOutcomeV0,
+		given: EndoDevelopNativeApprovalOutcomeV0,
 		abortReason?: string,
 	): EndoDevelopNativeApprovalOutcomeV0 {
 		const authoritativeRequest = pending.parsed.normalized;
+		// REVIEW-PILOT-001B: the last place a reply is made. A session that refuses escalation never encodes an accept, whatever path
+		// reached here.
+		const outcome: EndoDevelopNativeApprovalOutcomeV0 =
+			this.#escalationRefused && given.resolution === "accepted"
+				? this.#reviewerRefusal(authoritativeRequest.requestId)
+				: given;
 		this.#consumedNativeApprovals.add(authoritativeRequest.requestId);
 		this.#pendingApprovals.delete(authoritativeRequest.requestId);
 		pending.abort.abort(abortReason);
 		const reply = encodeCodexNativeApprovalReplyV0(pending.parsed, outcome);
-		if (reply.kind === "result") {
-			this.#client?.respondServerRequest(pending.parsed.rpcId, reply.result);
-		} else {
-			this.#client?.rejectServerRequest(pending.parsed.rpcId, reply.code, reply.message);
-		}
+		const sent =
+			reply.kind === "result"
+				? (this.#client?.respondServerRequest(pending.parsed.rpcId, reply.result) ?? false)
+				: (this.#client?.rejectServerRequest(pending.parsed.rpcId, reply.code, reply.message) ?? false);
 		this.#recordCanonical(
 			"codex.native-approval-resolved",
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
+				...codexRequestIdentityFieldsV0(pending.parsed),
 				turnId: pending.parsed.turnId,
 				itemId: pending.parsed.itemId,
 				requestId: authoritativeRequest.requestId,
@@ -1366,6 +1434,8 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				approvalKind: pending.parsed.approvalKind,
 				resolution: outcome.resolution,
 				...(outcome.resolution === "accepted" ? { scope: outcome.scope } : { code: outcome.code }),
+				// Whether the reply was handed to the connection (never whether Codex received or obeyed it).
+				reply: sent ? "sent" : "not-sent",
 			},
 			"authority-decision",
 			pending.parsed.turnId,
@@ -1492,11 +1562,15 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 
 	#onServerRequest(req: CodexServerRequestV0): void {
 		if (this.#closed || req.instanceId !== this.#instanceId || !this.#connected) {
-			this.#client?.rejectServerRequest(
-				req.id,
-				-32000,
-				"Stale, closed, or disconnected connection instance (fail-closed).",
-			);
+			const sent =
+				this.#client?.rejectServerRequest(
+					req.id,
+					-32000,
+					"Stale, closed, or disconnected connection instance (fail-closed).",
+				) ?? false;
+			// 001B-R (F06): a refusing session keeps a record of this request too, under the instance it arrived on. Only while its store is
+			// open: a request after close is refused on the wire and cannot be recorded.
+			if (this.#escalationRefused) this.#recordConnectionNotCurrent(req, sent);
 			return;
 		}
 		const sessionKey = endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? `codex-live:launch:${this.#launchId}`;
@@ -1515,16 +1589,50 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			(parsed.threadId !== null && parsed.threadId !== this.#threadId) ||
 			(parsed.interactiveAcceptSupported && parsed.threadId !== this.#threadId);
 		if (wrongOrMissingThread) {
-			const outcome: EndoDevelopNativeApprovalOutcomeV0 = {
-				resolution: "cancelled",
-				requestId: parsed.requestId,
-				code: "binding-mismatch",
-				reason: `Server request thread (${parsed.threadId ?? "missing"}) does not match owned thread (${this.#threadId ?? "none"}).`,
-				grantsEndophasiaAuthority: false,
-			};
+			const outcome: EndoDevelopNativeApprovalOutcomeV0 = this.#escalationRefused
+				? this.#reviewerRefusal(parsed.requestId)
+				: {
+						resolution: "cancelled",
+						requestId: parsed.requestId,
+						code: "binding-mismatch",
+						reason: `Server request thread (${parsed.threadIdLossy ? "not exact" : (parsed.threadId ?? "missing")}) does not match owned thread (${this.#threadId ?? "none"}).`,
+						grantsEndophasiaAuthority: false,
+					};
 			const reply = encodeCodexNativeApprovalReplyV0(parsed, outcome);
-			if (reply.kind === "result") this.#client?.respondServerRequest(parsed.rpcId, reply.result);
-			else this.#client?.rejectServerRequest(parsed.rpcId, reply.code, reply.message);
+			const sent =
+				reply.kind === "result"
+					? (this.#client?.respondServerRequest(parsed.rpcId, reply.result) ?? false)
+					: (this.#client?.rejectServerRequest(parsed.rpcId, reply.code, reply.message) ?? false);
+			// REVIEW-PILOT-001B: a refused session keeps a record of every request, including one it could not attribute to its thread.
+			if (this.#escalationRefused) {
+				const shared = {
+					instanceId: this.#instanceId,
+					threadId: this.#threadId,
+					...codexRequestIdentityFieldsV0(parsed),
+					turnId: parsed.turnId,
+					itemId: parsed.itemId,
+					requestId: parsed.requestId,
+					nativeMethod: parsed.nativeMethod,
+					approvalKind: parsed.approvalKind,
+				};
+				this.#recordCanonical(
+					"codex.native-approval-requested",
+					{ ...shared, proposesBroadening: parsed.proposesBroadening },
+					"runtime-fact",
+					parsed.turnId,
+				);
+				this.#recordCanonical(
+					"codex.native-approval-resolved",
+					{
+						...shared,
+						resolution: "declined",
+						code: "reviewer-session-refused",
+						reply: sent ? "sent" : "not-sent",
+					},
+					"authority-decision",
+					parsed.turnId,
+				);
+			}
 			this.#emitObservation(
 				{
 					kind: "evidence-gap",
@@ -1544,6 +1652,9 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
+				// 001B-R2 (A1): the thread the request itself named, null when it named none (a non-interactive request without a thread
+				// reaches this path); never the session's own thread in its place.
+				...codexRequestIdentityFieldsV0(parsed),
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -1566,8 +1677,12 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{ turnId: parsed.turnId, itemId: parsed.itemId },
 		);
 
-		// Non-interactive / unsupported / unknown methods, or unattended mode -> fail closed immediately.
-		if (!parsed.interactiveAcceptSupported || this.#o.onNativeApprovalRequest === undefined) {
+		// A session that refuses escalation, non-interactive / unsupported / unknown methods, or unattended mode -> fail closed immediately.
+		if (
+			this.#escalationRefused ||
+			!parsed.interactiveAcceptSupported ||
+			this.#o.onNativeApprovalRequest === undefined
+		) {
 			this.handleNativeApproval(parsed.normalized, null);
 			return;
 		}
@@ -1580,6 +1695,49 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				if (abort.signal.aborted || !this.#pendingApprovals.has(parsed.requestId)) return;
 				this.handleNativeApproval(parsed.normalized, decision, { unanswered: decision === null });
 			});
+	}
+
+	/** 001B-R (F06): the canonical pair for a request refused because its connection was not the current, connected one. */
+	#recordConnectionNotCurrent(req: CodexServerRequestV0, sent: boolean): void {
+		if (this.#store === null) return;
+		try {
+			this.#nativeApprovalSeq += 1;
+			const parsed = parseCodexServerRequestV0({
+				request: req,
+				source: "codex-live",
+				sessionKey: endoAdapterSessionKeyV0(this.#sessionIdentity()) ?? `codex-live:launch:${this.#launchId}`,
+				sequence: this.#nativeApprovalSeq,
+			});
+			const shared = {
+				instanceId: req.instanceId,
+				threadId: this.#threadId,
+				...codexRequestIdentityFieldsV0(parsed),
+				turnId: parsed.turnId,
+				itemId: parsed.itemId,
+				requestId: parsed.requestId,
+				nativeMethod: parsed.nativeMethod,
+				approvalKind: parsed.approvalKind,
+			};
+			this.#recordCanonical(
+				"codex.native-approval-requested",
+				{ ...shared, proposesBroadening: parsed.proposesBroadening },
+				"runtime-fact",
+				parsed.turnId,
+			);
+			this.#recordCanonical(
+				"codex.native-approval-resolved",
+				{
+					...shared,
+					resolution: "declined",
+					code: "connection-not-current",
+					reply: sent ? "sent" : "not-sent",
+				},
+				"authority-decision",
+				parsed.turnId,
+			);
+		} catch {
+			// Recording is evidence, never a condition of the refusal already made on the wire.
+		}
 	}
 
 	/** The open request under a JSON-RPC ID. Codex gives an ID to one open request at a time. */
@@ -1910,6 +2068,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							{
 								instanceId: this.#instanceId,
 								threadId: this.#threadId,
+								...codexRequestIdentityFieldsV0(entry.parsed),
 								turnId: entry.parsed.turnId,
 								itemId: entry.parsed.itemId,
 								requestId: reqId,
@@ -2659,6 +2818,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			this.#pendingApprovals.delete(reqId);
 			this.#consumedNativeApprovals.add(reqId);
 			entry.abort.abort();
+			let sent = false;
 			if (this.#connected) {
 				const outcome: EndoDevelopNativeApprovalOutcomeV0 = {
 					resolution: "cancelled",
@@ -2668,8 +2828,33 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					grantsEndophasiaAuthority: false,
 				};
 				const reply = encodeCodexNativeApprovalReplyV0(entry.parsed, outcome);
-				if (reply.kind === "result") this.#client?.respondServerRequest(entry.parsed.rpcId, reply.result);
-				else this.#client?.rejectServerRequest(entry.parsed.rpcId, reply.code, reply.message);
+				sent =
+					reply.kind === "result"
+						? (this.#client?.respondServerRequest(entry.parsed.rpcId, reply.result) ?? false)
+						: (this.#client?.rejectServerRequest(entry.parsed.rpcId, reply.code, reply.message) ?? false);
+			}
+			// 001B-R (F06): the request was recorded as asked, so its end is recorded too (a disconnected session sends no reply).
+			try {
+				this.#recordCanonical(
+					"codex.native-approval-resolved",
+					{
+						instanceId: this.#instanceId,
+						threadId: this.#threadId,
+						...codexRequestIdentityFieldsV0(entry.parsed),
+						turnId: entry.parsed.turnId,
+						itemId: entry.parsed.itemId,
+						requestId: reqId,
+						nativeMethod: entry.parsed.nativeMethod,
+						approvalKind: entry.parsed.approvalKind,
+						resolution: "cancelled",
+						code: "stale-attachment",
+						reply: sent ? "sent" : "not-sent",
+					},
+					"authority-decision",
+					entry.parsed.turnId,
+				);
+			} catch {
+				// Recording is evidence, never a condition of the cancellation.
 			}
 			this.#recordRecentApproval({
 				requestId: reqId,

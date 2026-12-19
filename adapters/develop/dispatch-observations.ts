@@ -11,12 +11,18 @@
 // names for that assignment. A missing, damaged or unavailable observation is reported as such and never read as "unchanged".
 
 import { randomBytes } from "node:crypto";
-import type { EndoDevelopAdapterAuthorizationV0 } from "../../protocol/develop-adapter-authorization.ts";
+import type {
+	EndoDevelopAdapterAuthorizationV0,
+	EndoDevelopAdapterOutcomeV0,
+} from "../../protocol/develop-adapter-authorization.ts";
 import {
 	ENDO_ADAPTER_OBSERVATION_POINTS_V0,
 	ENDO_ADAPTER_OBSERVATION_SHAPES_V0,
 	ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0,
+	type EndoAdapterGitSettlementV0,
 	type EndoAdapterHarnessAccessReportV0,
+	type EndoAdapterHarnessReportBasisV0,
+	type EndoAdapterNativeEscalationReportV0,
 	type EndoAdapterObservationPointV0,
 	type EndoAdapterObservationTargetV0,
 	type EndoAdapterObservationTriggerV0,
@@ -34,12 +40,30 @@ import {
 import { DevelopCoordinationStoreV0 } from "../../storage/develop-coordination.ts";
 import { DevelopCoordinationReviewsStoreV0 } from "../../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
+import {
+	ENDO_NATIVE_INTERPRETATION_NOT_READ_V0,
+	type EndoNativeEscalationEvidenceV0,
+	endoNativeEscalationGapsV0,
+	readEndoNativeEscalationRequestsV0,
+} from "./native-escalation-evidence.ts";
 
 /** What a recorder needs to observe: a bounded, never-throwing take (runtime/contracts/develop-observations.ts) and Endophasia's version. */
 export interface EndoDispatchObserverV0 {
-	take(directory: string): Promise<DevelopTakenObservationV0>;
+	/**
+	 * Observe `directory`. When `cancellable` is true (REVIEW-PILOT-001B), aborting `signal` stops the read, and the promise resolves only
+	 * once every Git process the read started directly has exited.
+	 */
+	take(directory: string, options?: { signal?: AbortSignal }): Promise<DevelopTakenObservationV0>;
 	readonly version: string;
+	readonly cancellable?: boolean;
 }
+
+/**
+ * The most a cut-short observation of a cancellable observer waits for its Git child to be killed and reaped before recording
+ * `not-confirmed`. 001B-R (F04): it is kept back from the observation's own bound (at most a quarter of it), never added to it, and a
+ * non-cancellable observer is not waited for at all.
+ */
+export const ENDO_OBSERVATION_STOP_GRACE_MS_V0 = 2_000;
 
 /** A harness's read-only observer (`() => true | false | null`), sampled once, as the record's vocabulary. A throw is "not-reported". */
 export function endoHarnessAccessReportV0(
@@ -104,6 +128,9 @@ export async function recordEndoAdapterObservationV0(args: {
 	readonly point: EndoAdapterObservationPointV0;
 	readonly trigger: EndoAdapterObservationTriggerV0;
 	readonly harnessReported: EndoAdapterHarnessAccessReportV0;
+	/** REVIEW-PILOT-001B: where `harnessReported` came from, and the session's escalation mode, as sampled now. */
+	readonly harnessReportBasis?: EndoAdapterHarnessReportBasisV0;
+	readonly nativeEscalation?: EndoAdapterNativeEscalationReportV0;
 	readonly store?: DevelopAdapterObservationsStoreV0;
 	/**
 	 * The longest this call waits for the observer, on top of the observer's own bound: past it the observation is recorded as
@@ -118,24 +145,59 @@ export async function recordEndoAdapterObservationV0(args: {
 		return { startedAtMs: at, endedAtMs: at, result: { state: "unavailable", reason } };
 	};
 	let taken: DevelopTakenObservationV0;
-	if (args.timeoutMs !== undefined && args.timeoutMs <= 0) taken = unavailable("timed-out");
-	else {
+	// REVIEW-PILOT-001B: what became of the Git processes. Stopping waiting is not stopping Git: only a cancellable observer that has
+	// resolved after its abort is recorded as stopped and reaped.
+	let git: EndoAdapterGitSettlementV0;
+	if (args.timeoutMs !== undefined && args.timeoutMs <= 0) {
+		taken = unavailable("timed-out");
+		git = "not-run";
+	} else {
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		const stop = new AbortController();
+		const TIMED_OUT = Symbol("timed-out");
+		let take: Promise<DevelopTakenObservationV0 | null>;
 		try {
-			const take = args.observer.take(args.binding.worktreePath);
-			taken =
-				args.timeoutMs === undefined
-					? await take
-					: await Promise.race([
-							take,
-							new Promise<DevelopTakenObservationV0>((resolve) => {
-								timer = setTimeout(() => resolve(unavailable("timed-out")), args.timeoutMs);
-							}),
-						]);
+			take = args.observer.take(args.binding.worktreePath, { signal: stop.signal }).catch(() => null);
 		} catch {
-			taken = unavailable("git-failed");
-		} finally {
-			if (timer !== undefined) clearTimeout(timer);
+			take = Promise.resolve(null);
+		}
+		// 001B-R (F04): a cancellable observer's stop and reap are counted inside the bound, so the bound is the whole wait: part of it is
+		// kept back for them. A non-cancellable observer is never asked to stop, so nothing is kept back and nothing is waited for after it.
+		const cancellable = args.observer.cancellable === true;
+		const deadline = args.timeoutMs === undefined ? null : Date.now() + args.timeoutMs;
+		const reserve =
+			args.timeoutMs === undefined || !cancellable
+				? 0
+				: Math.min(ENDO_OBSERVATION_STOP_GRACE_MS_V0, Math.floor(args.timeoutMs / 4));
+		const first =
+			args.timeoutMs === undefined
+				? await take
+				: await Promise.race([
+						take,
+						new Promise<typeof TIMED_OUT>((resolve) => {
+							timer = setTimeout(() => resolve(TIMED_OUT), (args.timeoutMs as number) - reserve);
+						}),
+					]);
+		if (timer !== undefined) clearTimeout(timer);
+		if (first !== TIMED_OUT) {
+			taken = first ?? unavailable("git-failed");
+			git = "settled";
+		} else {
+			taken = unavailable("timed-out");
+			stop.abort();
+			if (!cancellable) git = "not-confirmed";
+			else {
+				let grace: ReturnType<typeof setTimeout> | undefined;
+				const ended = await Promise.race([
+					take.then(() => true),
+					new Promise<false>((resolve) => {
+						grace = setTimeout(() => resolve(false), Math.max(0, (deadline as number) - Date.now()));
+					}),
+				]);
+				if (grace !== undefined) clearTimeout(grace);
+				// The direct Git child only: a runner kills and reaps the process it started, never the processes that one started.
+				git = ended ? "stopped-and-reaped" : "not-confirmed";
+			}
 		}
 	}
 	const observation: EndoDevelopAdapterObservationV0 = {
@@ -152,11 +214,18 @@ export async function recordEndoAdapterObservationV0(args: {
 		directory: args.binding.worktreePath,
 		expectedCommonDir: args.binding.expectedCommonDir,
 		target: args.binding.target,
-		access: { declared: args.binding.declared, harnessReported: args.harnessReported, osEnforced: "not-established" },
+		access: {
+			declared: args.binding.declared,
+			harnessReported: args.harnessReported,
+			osEnforced: "not-established",
+			...(args.harnessReportBasis === undefined ? {} : { harnessReportBasis: args.harnessReportBasis }),
+			...(args.nativeEscalation === undefined ? {} : { nativeEscalation: args.nativeEscalation }),
+		},
 		observer: { tool: "endo", version: args.observer.version },
 		startedAtMs: taken.startedAtMs,
 		endedAtMs: taken.endedAtMs,
 		result: taken.result,
+		git,
 	};
 	let written: EndoAdapterObservationWriteV0;
 	try {
@@ -230,6 +299,9 @@ export async function recordEndoAfterRunObservationV0(args: {
 		point: "after-run",
 		trigger: args.trigger,
 		harnessReported: args.harnessReported,
+		// REVIEW-PILOT-001B: a process apart from the session holds no harness: neither report is sampled.
+		harnessReportBasis: "none",
+		nativeEscalation: "not-sampled",
 		binding: {
 			attemptId: a.attemptId,
 			authorizationId: a.authorizationId,
@@ -324,6 +396,12 @@ export interface EndoAdapterPointViewV0 {
 	workspace: EndoWorkspaceIdentityV0;
 	target: EndoTargetRelationV0;
 	harnessReported: EndoAdapterHarnessAccessReportV0 | null;
+	/**
+	 * 001B-R (F06): what became of the point's Git processes (`settled`, `stopped-and-reaped`, `not-confirmed`, `not-run`), or
+	 * `not-recorded` for a record older than REVIEW-PILOT-001B. `not-confirmed`: a Git read the controller stopped waiting for may still
+	 * have been running when the harness was written to. `stopped-and-reaped` is the direct Git child only, never its descendants.
+	 */
+	git: EndoAdapterGitSettlementV0 | "not-recorded" | null;
 }
 
 export interface EndoAdapterDispatchEvidenceV0 {
@@ -348,7 +426,12 @@ export interface EndoAdapterDispatchEvidenceV0 {
 		| { state: "absent" }
 		/** `unreadable`: a file at a record's name is not usable; `conflicting`: both an abort and an outcome are recorded; `misbound`: one
 		 * names another authorisation. */
-		| { state: "damaged"; reason: "unreadable" | "conflicting" | "misbound" }
+		/**
+		 * `misbound`: the record names another authorisation, assignment, harness, source, session or instance than the authorisation.
+		 * 001B-R2 (A2) `inconsistent`: its status contradicts its own fields as the dispatcher writes them (an accepted outcome carries a
+		 * disposition and no refusal code; a refused one only a refusal code; an unknown one none of them).
+		 */
+		| { state: "damaged"; reason: "unreadable" | "conflicting" | "misbound" | "inconsistent" }
 		| { state: "aborted-before-transport" }
 		| { state: "recorded"; status: "accepted" | "refused" | "unknown"; consequenceObserved: false };
 	/** 1. What the operator declared, read from the coordination file now. */
@@ -376,7 +459,16 @@ export interface EndoAdapterDispatchEvidenceV0 {
 	 * 4. What the harness's own runtime reported of its sandbox, per point where it was sampled. For Codex this is the effective policy
 	 * Codex reported when the thread started, re-read at each point: Codex is not asked again, and a later settings change is not seen.
 	 */
-	harnessReported: { readOnly: "reported-at-every-sample" | "not-reported" | "reported-writable" | "not-sampled" };
+	harnessReported: {
+		readOnly: "reported-at-every-sample" | "not-reported" | "reported-writable" | "not-sampled";
+		/** R02: where each sampled report came from; `codex-thread-start` is the thread/start policy re-read, never a fresh reading. */
+		basis: ("codex-thread-start" | "none" | "not-recorded")[];
+	};
+	/**
+	 * 4b. Native escalation (REVIEW-PILOT-001B): the session's reported mode, the requests its event stream recorded in the dispatch's
+	 * window, and how each was resolved. A refused request does not show that nothing was written.
+	 */
+	nativeEscalation: EndoNativeEscalationEvidenceV0;
 	/** 5. What agents said: advisory reviews naming this attempt. Never a receipt, never acceptance. */
 	agentReported: {
 		/** `not-read`: no project to read reviews from (no usable authorisation or assignment). Never "no reviews". */
@@ -405,6 +497,9 @@ const NOT_ESTABLISHED: readonly string[] = Object.freeze([
 	"That the reviewer read the candidate, or that any finding, verdict or claimed check in a review is true.",
 	"That any record was written only by its named writer: these are files of the same local account.",
 	"Acceptance: only the task's status records the operator's decision, and nothing here changes it.",
+	"That Codex obeyed a refusal of a native request, or that a refused request led to no write: the refusal is Endophasia's answer, and what followed is seen, if at all, only in the Git observations.",
+	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's: the list runs from the authorisation to the after-run observation (or the read), plus later requests naming the authorised instance and the dispatched turn. An empty list is an empty record only when the stream was read whole and its native history interpreted whole; it is never an observation that Codex asked for nothing.",
+	"That Codex's sandbox report was current: it is the policy Codex reported when the thread started, re-read at each point; Codex is not asked again.",
 ]);
 
 function stateView(result: EndoObservationResultV0): EndoAdapterPointViewV0["state"] {
@@ -587,6 +682,14 @@ function workspaceOf(
 	return "matches";
 }
 
+/** Where an observation's tree stands to its target (`reference`'s, else the record's own): shared by the evidence and the dispatcher. */
+export function endoAdapterObservationTargetRelationV0(
+	record: EndoDevelopAdapterObservationV0,
+	reference: EndoAdapterRecordReferenceV0 | null,
+): EndoTargetRelationV0 {
+	return targetOf(record, reference);
+}
+
 function targetOf(
 	record: EndoDevelopAdapterObservationV0,
 	reference: EndoAdapterRecordReferenceV0 | null,
@@ -659,6 +762,37 @@ function between(a: EndoDevelopAdapterObservationV0 | null, b: EndoDevelopAdapte
  * The evidence of one adapter dispatch, read now. Read-only: it runs no Git and writes nothing. Records are read one after another, not
  * under a lock; `readAtMs` is when the reading began.
  */
+/**
+ * 001B-R2 (A2) / 001B-R3 (R2-2): whether an outcome record is one its writer can write, and whether it starts a turn. The writer is
+ * `dispatchEndoAssignmentAttemptV0` (unchanged since E2, `2263b63067`): an accepted outcome carries the adapter's disposition, turn and
+ * receipt, no refusal code and no reason; a refused one only a refusal code (and perhaps a reason); an unknown one none of them.
+ *
+ * Codex adds its own adapter's acceptances, the only ones it has written since it was introduced (`b28292b6f3`): `turn-started`
+ * with a turn (a prompt), `steered` (a steer) and `interrupt-accepted` (a stop), all without a receipt. 001B-R4 (R3-F04): a steer and
+ * an interrupt name a turn too, the one they act on: the steer's from `turn/steer`'s required reply, the interrupt's from its target,
+ * so either without a turn is one the writer cannot write. Only `turn-started` starts the turn this dispatch is about: a steer or an
+ * interrupt names a turn that was already running. This is the explicit compatibility policy: every Codex outcome written since then
+ * fits it, so none is rejected for its age. Pi is held to the generic rules only.
+ */
+export function endoAdapterOutcomeContractV0(o: EndoDevelopAdapterOutcomeV0): {
+	consistent: boolean;
+	startsTurn: boolean;
+} {
+	const generic =
+		o.status === "accepted"
+			? o.disposition !== null && o.refusalCode === null && o.reason === null
+			: o.status === "refused"
+				? o.turnId === null && o.disposition === null && o.receiptId === null && o.refusalCode !== null
+				: o.turnId === null && o.disposition === null && o.receiptId === null && o.refusalCode === null;
+	if (!generic) return { consistent: false, startsTurn: false };
+	if (o.harnessFamily !== "codex" || o.status !== "accepted") return { consistent: true, startsTurn: false };
+	const codex =
+		o.receiptId === null &&
+		o.turnId !== null &&
+		(o.disposition === "turn-started" || o.disposition === "steered" || o.disposition === "interrupt-accepted");
+	return { consistent: codex, startsTurn: codex && o.disposition === "turn-started" };
+}
+
 export function readEndoAdapterDispatchEvidenceV0(
 	root: string,
 	attemptId: string,
@@ -689,6 +823,17 @@ export function readEndoAdapterDispatchEvidenceV0(
 
 	// The transport's end: an abort record or an outcome record, never both, each naming this authorisation. Anything else is damaged.
 	const authId = auth.state === "present" ? auth.record.authorizationId : null;
+	// 001B-R2 (A2): an outcome is this dispatch's only if it names the authorisation's harness, source, session and instance too, and it
+	// is consistent with itself as the one writer (`assignment-dispatch.ts`, unchanged since E2) writes it.
+	const outcomeMisbound =
+		auths.outcome.state === "present" &&
+		auth.state === "present" &&
+		(auths.outcome.record.harnessFamily !== auth.record.harnessFamily ||
+			auths.outcome.record.source !== auth.record.source ||
+			auths.outcome.record.sessionKey !== auth.record.sessionKey ||
+			auths.outcome.record.instanceId !== auth.record.instanceId);
+	const contract = auths.outcome.state === "present" ? endoAdapterOutcomeContractV0(auths.outcome.record) : null;
+	const outcomeInconsistent = contract !== null && !contract.consistent;
 	const transport: EndoAdapterDispatchEvidenceV0["transport"] =
 		auths.abort.state === "problem" || auths.outcome.state === "problem"
 			? { state: "damaged", reason: "unreadable" }
@@ -700,16 +845,31 @@ export function readEndoAdapterDispatchEvidenceV0(
 								auths.abort.record.assignmentId !== auth.record.assignmentId)) ||
 						(auths.outcome.state === "present" &&
 							authId !== null &&
-							auths.outcome.record.authorizationId !== authId)
+							auths.outcome.record.authorizationId !== authId) ||
+						outcomeMisbound
 					? { state: "damaged", reason: "misbound" }
-					: auths.abort.state === "present"
-						? { state: "aborted-before-transport" }
-						: auths.outcome.state === "present"
-							? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
-							: { state: "absent" };
+					: outcomeInconsistent
+						? { state: "damaged", reason: "inconsistent" }
+						: auths.abort.state === "present"
+							? { state: "aborted-before-transport" }
+							: auths.outcome.state === "present"
+								? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
+								: { state: "absent" };
 	if (transport.state === "recorded" && transport.status !== "accepted") gaps.push(`transport-${transport.status}`);
 	if (transport.state === "absent" && auth.state === "present") gaps.push("transport-outcome-absent");
 	if (transport.state === "damaged") gaps.push("transport-record-damaged");
+	// 001B-R3 (R2-2): an acceptance the writer can write, but not a prompt start (a Codex interrupt or steer): it names no new turn.
+	// 001B-R4 (R3-F04): a Codex acceptance that started no turn (a steer or an interrupt). Pi's acceptances never name a turn, so
+	// this says nothing about them.
+	if (
+		transport.state === "recorded" &&
+		transport.status === "accepted" &&
+		contract !== null &&
+		!contract.startsTurn &&
+		auths.outcome.state === "present" &&
+		auths.outcome.record.harnessFamily === "codex"
+	)
+		gaps.push("transport-accepted-without-prompt-start");
 
 	// Declarations now, from the operator's coordination file; the assignment's fixed fields there are the reference for the records.
 	let operatorDeclared: EndoAdapterDispatchEvidenceV0["operatorDeclared"] = null;
@@ -766,6 +926,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 				workspace: "unknown",
 				target: "unknown",
 				harnessReported: null,
+				git: null,
 			};
 		const r = read.record;
 		const checked = auth.state === "present" ? endoCheckAdapterObservationBindingV0(r, auth.record, reference) : null;
@@ -801,6 +962,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 			workspace: workspaceOf(r, reference),
 			target: targetOf(r, reference),
 			harnessReported: r.access.harnessReported,
+			git: r.git ?? "not-recorded",
 		};
 	});
 	// R2: with no independent repository, the records bound to the authorisation must at least agree with one another (a null claim, made
@@ -828,6 +990,9 @@ export function readEndoAdapterDispatchEvidenceV0(
 	// damaged or set-apart one never does (RP001A-R2-F09).
 	for (const p of points)
 		if (usable[p.point] !== undefined && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
+	// 001B-R (F06): a usable point whose Git read was given up on without confirming that Git stopped.
+	for (const p of points)
+		if (usable[p.point] !== undefined && p.git === "not-confirmed") gaps.push(`${p.point}-git-not-confirmed`);
 	const pre = usable["pre-transport"] ?? null;
 	const post = usable["post-transport"] ?? null;
 	const afterRun = usable["after-run"] ?? null;
@@ -840,7 +1005,13 @@ export function readEndoAdapterDispatchEvidenceV0(
 		preView.target !== "not-a-git-candidate" &&
 		preView.target !== "at-candidate-clean"
 	)
-		gaps.push("pre-transport-not-at-candidate");
+		// 001B-R2 (A5): an observation at the candidate that could not see everything (index entries Git hides) is inconclusive, not a
+		// mismatch: it found nothing contrary and could not cover the whole tree. A positive difference stays `not-at-candidate`.
+		gaps.push(
+			preView.target === "at-candidate-incomplete"
+				? "pre-transport-candidate-inconclusive"
+				: "pre-transport-not-at-candidate",
+		);
 	if (afterRun?.trigger === "operator-command") gaps.push("after-run-timing-not-established");
 	const duringRun = between(pre, afterRun);
 	const duringTransport = between(pre, post);
@@ -876,6 +1047,75 @@ export function readEndoAdapterDispatchEvidenceV0(
 		gaps.push("read-only-not-os-enforced");
 		if (harness === "reported-writable") gaps.push("harness-reported-writable");
 		else if (harness !== "reported-at-every-sample") gaps.push("harness-read-only-not-reported");
+	}
+	const basis = [
+		...new Set(
+			Object.values(usable)
+				.filter((r) => r.access.harnessReported !== "not-sampled")
+				.map((r) => r.access.harnessReportBasis ?? "not-recorded"),
+		),
+	].sort();
+
+	// 4b. Native escalation (REVIEW-PILOT-001B). Only a Codex authorisation has native requests to read.
+	const modes = Object.values(usable)
+		.map((r) => r.access.nativeEscalation)
+		.filter((m) => m !== "not-sampled");
+	const nativeEscalation: EndoNativeEscalationEvidenceV0 = {
+		session:
+			modes.length === 0
+				? "not-sampled"
+				: modes.every((m) => m === "refused-for-session")
+					? "refused-for-session-at-every-sample"
+					: modes.includes("operator-decided")
+						? "operator-decided"
+						: "not-reported",
+		stream: "not-read",
+		streamReasons: [],
+		window: null,
+		requests: [],
+		beyondWindow: { listed: 0, listedThisTurn: 0, listedSession: 0, notListed: 0 },
+		interpretation: ENDO_NATIVE_INTERPRETATION_NOT_READ_V0,
+		consequence: "not-observed-by-native-records",
+	};
+	if (auth.state === "present" && auth.record.harnessFamily === "codex") {
+		// The window ends at the after-run observation, which is when the operator chose to look, not when the turn ended (001B-R F03):
+		// a later request naming the authorised instance and the dispatched turn is still read.
+		const toMs = afterRun?.startedAtMs ?? readAtMs;
+		const read = readEndoNativeEscalationRequestsV0({
+			// 001B-R3 (R2-1): the authorised session, from the authorisation, is the reference for every request's thread.
+			session: { source: auth.record.source, sessionKey: auth.record.sessionKey },
+			root,
+			attachmentId: auth.record.attachmentId,
+			instanceId: auth.record.instanceId,
+			// 001B-R (F02): the dispatched turn only from an outcome bound to this authorisation (transport `recorded`): a misbound or
+			// conflicting outcome names no turn of this attempt.
+			// 001B-R2 (A2): and only from an accepted one, consistent with the authorisation and with itself.
+			turnId:
+				transport.state === "recorded" &&
+				transport.status === "accepted" &&
+				auths.outcome.state === "present" &&
+				contract?.startsTurn === true
+					? auths.outcome.record.turnId
+					: null,
+			fromMs: auth.record.recordedAtMs,
+			toMs,
+			now,
+		});
+		nativeEscalation.stream = read.stream;
+		nativeEscalation.streamReasons = read.reasons;
+		nativeEscalation.window = {
+			fromMs: auth.record.recordedAtMs,
+			toMs,
+			end: afterRun === null ? "read-time" : "after-run-observation",
+		};
+		nativeEscalation.requests = read.requests;
+		nativeEscalation.beyondWindow = read.beyondWindow;
+		nativeEscalation.interpretation = read.interpretation;
+		gaps.push(
+			...endoNativeEscalationGapsV0(nativeEscalation).filter(
+				(g) => declaredReadOnly || g !== "native-escalation-open",
+			),
+		);
 	}
 
 	// 5. Agent reports, advisory. The project and task are the authorisation's (write-once), else the assignment's.
@@ -921,7 +1161,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 			readOnly: "not-established",
 			basis: "No operating-system write boundary around this session was observed; none is recorded.",
 		},
-		harnessReported: { readOnly: harness },
+		harnessReported: { readOnly: harness, basis },
+		nativeEscalation,
 		agentReported,
 		operatorAcceptance,
 		candidateNow,

@@ -1,0 +1,457 @@
+# REVIEW-PILOT-001B: attempt-bound reviewer authority and native escalation control
+
+*   **Status:** Draft branch stacked on #231 (`develop/review-pilot-001a` @ `9f4c59ef88`), itself stacked on #228. Not merged.
+    Engineering validation only: no independent audit, no live provider run, no real reviewer dispatch.
+*   **Date:** 2026-12-19
+*   **Scope:** refuse Codex native escalation for a governed read-only reviewer; record native requests and their resolutions; revalidate
+    authority after the pre-transport Git read (R03); cancel that read when it is cut short; name the provenance of Codex's sandbox report
+    (R02). No new privilege, mount or sandbox. Pi is unchanged.
+
+## What was found
+
+| Fact | Where |
+| :-- | :-- |
+| Codex can ask Endophasia for eight kinds of native decision. Only two can ever be accepted: `item/commandExecution/requestApproval` and `item/fileChange/requestApproval`, once each (`{decision: "accept"}`). Permissions (`{permissions: {}, scope: "turn"}`), user input, MCP elicitation, the legacy `applyPatchApproval` / `execCommandApproval`, `item/tool/call` and unknown methods are already refused unconditionally. | `adapters/codex/native-approvals.ts` |
+| An accept is honoured only when the adapter has an active turn whose id equals the request's non-null `turnId`, on the adapter's own thread. A request before `turn/start` returns, with a null `turnId`, or on another thread is cancelled. | `CodexDevelopAdapterV0.handleNativeApproval`, `#onServerRequest` |
+| Without an approval handler every request is settled at once, unanswered. The Codex terminal always wires one (`cli/codex.ts`), so every governed Codex dispatch so far could be escalated by an operator accept. | `#onServerRequest` (`onNativeApprovalRequest === undefined`) |
+| One adapter object outlives a connection: a disconnect or instance rotation cancels pending requests and keeps the object. A property fixed at construction holds across every lifecycle transition the adapter has. | `markDisconnected`, `#onDisconnect`, `rotateInstance` |
+| Every request and resolution is already written to the attachment's event stream (`codex.native-approval-requested`, `-resolved`, with instance, thread, turn, item, request id, method and code). Whether the reply reached Codex (`respondServerRequest` returns `false` when the request is gone or the connection is down) is not recorded. | `#recordCanonical`, `app-server-client.ts` |
+| After commitment #228 re-checks only the assignment's state and revision. Inside the lock it also checked the task (present, not done, same revision) and the task's prerequisites. A task closed, edited or a prerequisite changed during the pre-transport Git read (≤ 30 s since REVIEW-PILOT-001A) is not caught. The pinned target candidate is not in this set: candidates are never rewritten and #228 never required the target to be current. | `commitAssignmentDispatch`, `dispatchEndoAssignmentAttemptV0` |
+| A Git read is one child process at a time, killed (SIGKILL) at its own 10 s bound and resolved on `close`, so that child is reaped. Nothing lets a caller stop it sooner, and the observation's timeout only stopped waiting: the remaining Git steps ran on beside the send. `git status` may start Git processes of its own (submodules); a kill of the parent does not reach them. | `adapters/git/readonly-git.ts` `runGitV0`, `runtime/contracts/develop-observations.ts` |
+| The "harness report" for Codex is the `thread/start` effective policy, cached and re-read; `thread/settings/updated` is discarded. | `#effectivePolicy`, `endoCodexReadOnlyObserverV0` |
+
+## Decision 1: a dedicated non-escalatable reviewer session
+
+### The two designs
+
+**A. A restriction armed per attempt on a general-purpose session.** The dispatcher arms the adapter before `turn/start`; while armed
+every interactive request is refused; it is released when the reviewer's turn reaches an established end.
+
+**B. A reviewer session that can never escalate.** The Codex adapter is constructed with `nativeEscalation: "refused"`. It has no
+approval handler, refuses every native request it receives for its whole life, and reports that mode. The dispatcher refuses to send a
+read-only reviewer attempt to any Codex session that does not report it.
+
+| Requirement | A (per attempt) | B (per session) |
+| :-- | :-- | :-- |
+| Effective before the first request | Only if armed before `turn/start` is written, and every request between arming and the turn id is refused anyway | From construction: before the connection exists |
+| Bound to attempt, session, thread, turn | Needs the turn id, which arrives after the first request can | The session contains the thread, every turn and every attempt sent to it; the attempt's authorisation names the session (session key, instance) |
+| Interruption, disconnect, ambiguous ends | Must decide when an interrupted, disconnected or unknown turn has "ended"; every ambiguity must stay armed, which in practice means "until the session ends" | Nothing to decide: the mode is fixed until the adapter is closed |
+| Uncertain attribution | Must refuse everything while armed, i.e. attribution is never relied on | Attribution is never needed |
+| Operator queue and concurrent operations | An accept already queued, or an ordinary operation's request, must be caught at release and at settle | No handler, so no queue; the settle path refuses an accept even if one were offered |
+| Release | Only on an established turn end; a bug here leaks the restriction or lifts it early | Never released; the session ends |
+| Ordinary behaviour elsewhere | Same session: ordinary requests before arming and after release behave normally | Other sessions are untouched; this session never accepts, by design |
+| State to get right | Arm, turn binding, release on four kinds of end, disconnect, rotation, queued prompts | One immutable flag, checked in two places |
+
+**Chosen: B.** A's guarantees reduce to B's whenever anything is uncertain (arm early, refuse everything, release only at session end),
+and A then adds state whose only purpose is to lift the restriction sooner, which is where it could fail. B costs the operator one thing:
+a reviewer runs in its own Codex session (`endo codex --reviewer`, which requires `--sandbox read-only`), and that session can never
+accept a native escalation, for any operation. That is the point of it.
+
+### What B guarantees, and what it does not
+
+*   **Endophasia's side, enforced in code:** a `nativeEscalation: "refused"` adapter answers every native request with a refusal
+    (`decline` for command and file requests, the existing fail-closed replies for the rest) and code `reviewer-session-refused`. It is
+    refused in `#onServerRequest` before anything is queued, again in `handleNativeApproval` (a caller-supplied accept is refused), and
+    again in `#settleNativeApproval` (no accept is ever encoded). The constructor refuses an approval handler in this mode.
+*   **The dispatcher's side, enforced in code:** a read-only Codex assignment is refused (`native-escalation-open`) unless the session
+    reports `refused-for-session` when the dispatch is planned, after the operator approves, and immediately before the send. This
+    tightens #228: a read-only Codex reviewer can no longer be dispatched from an ordinary `endo codex` session. The authority change is
+    fail-closed only.
+*   **Not guaranteed:** that Codex honours a decline. A declined command or file change is not run *if Codex behaves as documented*; that
+    is Codex's statement, not an observation. A refused request does not prove that nothing was written: Codex's own sandbox and the
+    Git observations are what remain, and neither is an operating-system boundary observed by Endophasia.
+
+## Decision 2: native approval evidence
+
+The adapter keeps writing the two events it writes now, with two additions to `codex.native-approval-resolved`: the code
+`reviewer-session-refused` for a session-policy refusal (distinct from `operator-declined`, `operator-cancelled`, `no-operator-decision`
+and the binding codes), and `reply: "sent" | "not-sent"`, whether the encoded reply was handed to the connection. `endo assign evidence`
+gains a `nativeEscalation` section, read from the authorised attachment's event stream:
+
+| Field | Source | Never means |
+| :-- | :-- | :-- |
+| `session` | the mode sampled into each observation record (`refused-for-session`, `operator-decided`, `not-reported`) | that Codex obeyed it |
+| `requests[]` | `codex.native-approval-requested` events of that attachment, between the authorisation and the after-run point (or now): method, kind, thread, turn, item, request id | that the list is complete (the event stream may be unreadable or truncated, and is then said to be) |
+| `requests[].resolution` | the matching `-resolved` event: `policy-refused`, `operator-accepted`, `operator-declined`, `cancelled` (with its code), or `none-recorded` | that the escalation did or did not happen |
+| `requests[].reply` | `sent` / `not-sent` / `not-recorded` | that Codex received it |
+| `requests[].attribution` | `this-turn` when the request names the recorded outcome's turn id, was made by the authorised instance and names the session's own thread (001B-R); `session` otherwise | that a `session` request was this attempt's |
+| `consequence` | always `not-observed-by-native-records`: what a request led to is seen, if at all, only in the Git observations | — |
+
+Gaps: `native-escalation-open` when the session did not report `refused-for-session` at every sample of a read-only attempt;
+`native-escalation-accepted` when any request was accepted; `native-escalation-requested` when any was made (it was refused, and that
+still does not show nothing was written); `native-evidence-unreadable` when the stream could not be read whole.
+
+## Decision 3: authority revalidated after the pre-transport read (R03)
+
+Confirmed: a task closed or edited, or a prerequisite that stopped being satisfied, during the pre-transport Git read could reach the
+harness. After that read the dispatcher now re-runs, read-only, the same task and prerequisite checks the commitment ran inside its lock
+(one shared function, not a copy), against the same verified candidate identities. A failure aborts before transport with
+`observedAssignmentState: "task-changed"` or `"prerequisites-changed"` (new abort values). Without an observer nothing changes: the
+window is #228's.
+
+## Decision 4: cancelling a cut-short Git read
+
+The Git runner takes an abort signal: on abort it SIGKILLs the running child and resolves only on `close`, so that child has exited and
+been reaped. The revision observer stops between steps once aborted. A timed-out observation aborts its reads and waits (≤ 2 s) for them
+to settle, and records which happened: `git: "settled"` (the read finished), `"stopped-and-reaped"` (aborted; every Git child it started
+had exited), or `"not-confirmed"` (still running when the wait ended). Not claimed: Git processes started by a Git child (submodule
+status) are not tracked; they are not in Endophasia's process tree once their parent is killed.
+
+## Decision 5: the sandbox report's provenance (R02)
+
+Each observation record now says where its harness report came from: `access.harnessReportBasis` is `codex-thread-start` (Codex's
+`thread/start` effective policy, cached by the adapter and re-read; Codex is not asked again) or `none`. The reading prints it beside the
+value, and the `notEstablished` list says a later policy change is not seen. No record claims OS enforcement (`osEnforced` is still only
+`not-established`).
+
+## How it is built
+
+| Piece | Where |
+| :-- | :-- |
+| Session mode, fixed at construction; refusal at intake, at the decision and at the reply; reply delivery recorded | `adapters/codex/develop-adapter.ts` (`nativeEscalation`, `#escalationRefused`, `#reviewerRefusal`) |
+| Outcome code `reviewer-session-refused` | `protocol/develop-adapter.ts` |
+| Dispatcher gate (plan, after approval, before the send); R03 revalidation; abort states | `adapters/develop/assignment-dispatch.ts`, `storage/develop-coordination.ts` (`endoDispatchDependencyProblemV0`, shared with the in-lock check; `endoRevalidateCommittedDispatchV0`), `protocol/develop-adapter-authorization.ts` |
+| Git cancellation | `adapters/git/readonly-git.ts` (`signal`), `adapters/git/revision-observer.ts` (`signal`, `idle()`), `cli/assignment-dispatch-terminal.ts` (cancellable terminal observer), `adapters/develop/dispatch-observations.ts` (`git` settlement, 2 s grace) |
+| Record fields `access.harnessReportBasis`, `access.nativeEscalation`, `git` (optional: older records stay valid; checked against the recorder) | `protocol/develop-adapter-observation.ts` |
+| Native escalation evidence | `adapters/develop/native-escalation-evidence.ts`, read by `readEndoAdapterDispatchEvidenceV0`; printed by `endo assign evidence` |
+| `--reviewer` (requires `--sandbox read-only`; wires no approval handler) | `cli/codex.ts`, `cli/help.ts` |
+
+The event stream is read whole (a read of one attachment cannot verify its commitment receipt), from the attachment's stream in an E4
+store or the legacy log in a legacy store, keeping only events this attachment's adapter produced. The list is `read` only when every
+stream it came from is complete.
+
+## Tests and negative controls
+
+`tests/review-pilot-001b.test.ts` (34 tests; real Git, stores, event store and the Codex adapter against the fake App Server):
+
+| Control | Tests |
+| :-- | :-- |
+| Every native method (command, file change, permissions, user input, MCP elicitation, legacy patch and exec, tool call, unknown) | refused, recorded as requested and policy-refused, reply sent, never an accept on the wire |
+| A request before any turn, with or without a turn id | refused |
+| A request naming another thread, or none | refused and recorded (requested and resolved) |
+| A duplicated request id; an accept offered by a caller | each refused; no accept |
+| Disconnect, instance rotation, close | the mode is unchanged and an accept is still refused |
+| An ordinary session at the same time, same store | still asks its operator, and accepts; the reviewer declines |
+| Ordinary session, no observer, `null`, a throwing observer | refused at plan, the operator is never asked |
+| Mode changing during approval, or during the pre-transport read | refused before commitment; aborted before the send |
+| Read-write Codex work, Pi | untouched |
+| Task closed or edited, prerequisite reopened, during the pre-transport read; a control with no change | `task-changed`, `prerequisites-changed`; the control is sent |
+| A refused request followed by a write | listed as requested and policy-refused, and the write is still seen as a change |
+| A request not naming the dispatched turn | listed as `session`, not this attempt's |
+| An unreadable event stream | `native-evidence-unreadable`, never an empty list |
+| Records' sampled fields; older records; forged recorder/field mismatches; unknown settlement values | as specified; older records valid; forgeries refused |
+| A runner aborted mid-run (fake Git that `exec`s `sleep`); aborted before start | the child is killed and reaped (`kill(pid, 0)` fails); nothing starts |
+| Cancellable, ignoring, and non-cancellable observers cut short; no time left | `stopped-and-reaped`, `not-confirmed`, `not-confirmed`, `not-run` |
+
+Mutations, each run against this file and restored:
+
+| Mutant | Detected |
+| :-- | :-- |
+| Decision-point refusal removed (`handleNativeApproval`) | yes (11 tests) |
+| Whole adapter restriction removed (intake, decision, reply) | yes (11) |
+| Constructor accepts a handler in a refused session | yes (1) |
+| Session mode always reported as refused | yes (3) |
+| Dispatcher gate removed | yes (3) |
+| R03 revalidation removed | yes (3) |
+| Git settlement always claimed reaped | yes (2) |
+| Runner abort does not kill | yes (1) |
+| Intake refusal alone removed | no: a refused session has no handler, so the request still settles at once through the decision-point refusal |
+| Reply-encoding guard alone removed | no: no path reaches it with an accept in a refused session |
+
+The last two are redundant layers behind the two that are detected; they are kept as defence in depth, not counted as tested.
+
+## 001B-R: remediation of Neon's audit of #232
+
+Neon found the architecture sound and the implementation not ready (F01-F06). Each finding was first reproduced by a test that fails on
+the merge commit and passes after the remediation; the before-results are in the PR.
+
+### F01: the reviewer's stream is required, and its completeness is said
+
+`endoNativeEscalationStreamOfV0` names the stream the evidence must come from: in a legacy-only store the legacy log; in a migrated or
+mixed store the attachment's own stream (the sealed legacy log is still read, never in its place). The evidence's `stream` is `read`,
+`incomplete`, `absent`, `unreadable` or `not-read`, with `streamReasons`: `discovery-incomplete`, `attachments-truncated`,
+`commitment-inventory-not-verified`, `<kind>-stream-<completeness>` when a stream is not whole, `unverified-records-included`, and
+`attachment-stream-absent` / `legacy-stream-absent`. A missing expected stream is `absent` only when discovery was complete and not
+truncated; otherwise `incomplete`. A record past the stream's `evidenceLength` is listed with `record: "unverified"`. New gap:
+`native-evidence-stream-absent`; `native-evidence-unreadable` covers `absent` too. An empty list from a stream that was not read whole
+is never "no requests".
+
+### F02: attribution is bound to instance, turn and thread
+
+The turn ID comes only from an outcome whose transport is `recorded` (a misbound or conflicting outcome gives none). A request is
+`this-turn` only when it names that turn, was made by the authorised instance, and names the session's own thread (`thread: owned`);
+`other` and `missing` threads stay distinct and are `session`. Resolutions are matched by instance and request ID together, so a
+request ID that a later instance reuses (its counter restarts with the process) shares no resolution. `server-resolved-only` needs a
+`server-resolved` notice; otherwise `none-recorded`.
+
+### F03: a manual after-run observation is not the end of the turn
+
+The window ends at the after-run observation (`window.end: "after-run-observation"`) or at the read (`"read-time"`). A later request
+bound to the dispatched instance and turn is still listed, `timing: "after-window"`, with the gap `native-escalation-after-window`; a
+later request not bound to it is counted in `beyondWindow.notListed` (gap `native-records-beyond-window-not-listed`). Timing is kept.
+
+### F04: revalidation after the Git read, and a grace inside the budget
+
+After the pre-transport Git read and before the send, the dispatcher now also checks, aborting before transport on a definite change:
+
+| Check | Rule | Abort state |
+| :-- | :-- | :-- |
+| Worktree identity | `endoDispatchWorktreeIdentityProblemV0`, the function the commitment now calls inside its lock: project path still the real, unsubstituted directory; sibling still registered with the planned identity, its live `.git` pointer still naming that registration | `worktree-changed` |
+| The observed checkout | the observation's worktree and common directory against the authorisation | `worktree-changed` |
+| Write overlap | `endoDispatchWriteOverlapProblemV0`, likewise shared with the lock: an unacknowledged overlap on a read-write assignment's worktree | `write-overlap` |
+| Target candidate | for a target-pinned (non read-write) assignment: `other-repository`, `other-commit` or `at-candidate-with-changes` | `target-changed` |
+| Read-only policy | the harness's read-only report, read again | `access-changed` |
+
+Only a definite difference aborts: an unavailable or incomplete observation is still a gap, never a match. This changes three of
+#231's tests (C2, C4 and its F06) from "observed and sent" to "observed and aborted"; their records are asserted as before.
+
+The stop grace is now inside the budget. A non-cancellable observer is not waited for at all: on the timeout it is `not-confirmed`. A
+cancellable one keeps `min(2 s, budget/4)` of the budget back, is asked to stop at `budget - reserve`, and is `stopped-and-reaped` only
+if its take settled before the budget ended. Descendants of the direct Git child are still not claimed.
+
+### F05: a reviewer workbench is Strict and gives no page authority
+
+Everyday lets a paired page prompt, steer and stop without asking on the terminal; a governed review cannot allow that, so it is
+refused rather than weakened: `--reviewer` with `--mode everyday` or `--mode protected` exits before anything starts; the default is
+Strict; `control` is refused; the banners say every native request is refused and none is asked. A page's prompt in a reviewer session
+is a governed approval on the terminal, and declined, sends nothing (PTY test). Ordinary sessions are unchanged. The
+`native-escalation-open` hint names the real commands.
+
+### F06: what was not sent, not stopped or not recorded is said
+
+`reply: "not-sent"` is its own gap (`native-escalation-reply-not-sent`) and its own words in `endo assign evidence`, apart from the
+policy refusal. Each observation point carries its `git` settlement; a usable point with `not-confirmed` adds `<point>-git-not-confirmed`
+and the CLI says the read may have run alongside the send. A request that reaches a refused session whose connection is no longer
+current is now recorded (requested, then resolved `declined` / `connection-not-current`), and a disconnect that cancels pending
+approvals records each as `cancelled` / `stale-attachment` with its reply state. A request that reaches the adapter while it holds no
+open store (before `open`, after `close`) cannot be recorded; it is still refused, and the evidence's `notEstablished` list says that
+an empty list is never an observation that Codex asked for nothing.
+
+### #231 compatibility (B1-B4)
+
+*   **B1:** the grace above. **B2:** `endoExpectedCommonDirV0` has no remaining caller; the after-run path uses #231's
+    `endoAdapterRecordReferenceV0`.
+*   **B3:** a record that is `repository-unverified` or `assignment-unverified` is usable evidence about the *session*: its harness
+    report (with its basis), its escalation mode, and the native requests are read exactly as for `matches`, and nothing is promoted.
+    The repository claim stays unverified with its gap (`repository-identity-unavailable`, `assignment-unreadable`), F09's
+    workspace-difference gaps are kept on every usable point, and turn attribution comes from the outcome, not the observation's
+    binding. A test compares the evidence before and after the repository becomes unverifiable.
+*   **B4:** `endo assign evidence` prints #231's binding annotations and #232's native, harness-basis and Git annotations on the same
+    lines; both suites' CLI assertions pass.
+
+### Phase 4: the real entrypoints (PTY)
+
+`tests/review-pilot-001b-pty.test.ts` runs `endo codex session --workbench --reviewer --sandbox read-only` and `endo develop --harness
+codex --reviewer --sandbox read-only` on a real terminal against the fake App Server, which sends a command, a file-change and a
+permissions request on the dispatched turn. It checks that the mode is announced before the session is ready, all three are refused on
+the wire (`decline`, `decline`, empty permissions), no `native-approval>` prompt appears, the governed read-only dispatch goes through,
+`control` is refused and a page's prompt needs the terminal; and that the same assignment from an ordinary read-only session is refused
+(`native-escalation-open`) before `dispatch-approval>`. Instance rotation and disconnection are covered at the adapter level against
+the same fake process, not on the terminal; ordinary native approvals are covered by the existing workbench PTY tests.
+
+### Residuals (unchanged by 001B-R)
+
+*   A real Codex's compliance with `decline` is not verified (no live inference).
+*   No operating-system write boundary; `osEnforced` stays `not-established`.
+*   The sandbox report is Codex's thread-start policy, re-read; it is not a continuous reading.
+*   Between the last revalidation and the send there is still a window; it is now short, not closed.
+*   Git processes started by the direct Git child are not reaped or claimed.
+*   A writer beside a read-only reviewer is advisory (`shared-mutable-worktree`), as in the commitment; the target check catches a
+    resulting commit or dirty tree before the send, not after.
+
+## 001B-R2: remediation of Astra's acceptance audit
+
+Astra found five of Neon's six findings closed and F02 partially closed, and reproduced five more (A1-A5). Each was first reproduced
+by a test committed before its fix; the remediation keeps the reviewer authority model as it is.
+
+*   **A1 (P1), the request's own thread.** The adapter now records, on every request and resolution, the thread the request itself
+    named (`requestThreadId`, `null` when it named none), apart from the session's own thread. A non-interactive request without a
+    thread (permissions, unsupported methods) reached the normal path, which recorded only the session's thread, and the reader then
+    used the session's thread in its place: such a request read as `owned`, `this-turn`. Now `owned` needs both threads known and
+    equal; a record without `requestThreadId` is `unestablished`, never owned, with the gap `native-request-thread-unestablished`.
+    *(Qualified in 001B-R3:)* the wrong-thread and stale-connection records already carried the field before this fix; only records
+    lacking it (the normal path's, and the server-notice and disconnect resolutions, before R2) are unestablished. "Both threads equal"
+    was not enough either: R3 compares them with the authorised session. The refusal itself is unchanged: it never depended on the
+    thread.
+*   **A2 (P1), contradictory transport records.** An outcome supplies the dispatched turn only when it names the authorisation's
+    harness, source, session key and instance (otherwise `damaged` / `misbound`), and is consistent with itself as the one writer
+    (unchanged since E2) writes it: accepted carries a disposition and no refusal code; refused carries a refusal code and no turn,
+    disposition or receipt; unknown carries none of them (otherwise `damaged` / `inconsistent`), and only an `accepted` one names a
+    turn. A damaged record is kept, with `transport-record-damaged`. *(Qualified in 001B-R3:)* its requests stay listed as
+    session-level evidence inside the window; with no trustworthy turn, later requests cannot be bound to the turn, so they are counted
+    as not listed, and (R2-4) later decisions that may be this attempt's are kept as unattributed. This is a check in the evidence
+    reading, not in the record validator, so no historical record becomes unreadable. R3 completes the accepted-outcome contract.
+*   **A3 (P2), late requests in the CLI.** `beyondWindow` counts the listed late rows by attribution (`listedThisTurn`,
+    `listedSession`) beside `notListed`; `endo assign evidence` prints "N on this turn AFTER ..." and "M session-level (not this
+    turn's) AFTER ..." separately, from those counts.
+*   **A4 (P2), semantic completeness.** `stream` says the bytes were verified; the new `interpretation` says whether the native history
+    they hold could all be interpreted: relevant request or resolution records without a request id or a readable time are counted,
+    and a decision whose request is nowhere in the stream read is kept as found (`unmatchedDecisions`, attribution `none`), never
+    turned into a request or given a turn. Requests are matched across the whole stream read first, so a decision on a request made
+    before the window is not an orphan, and Codex's own `server-resolved` notice is never a decision. Gaps:
+    `native-evidence-semantically-incomplete`, `native-decision-without-request`, and `native-escalation-accepted` for an orphan
+    accept. The CLI prints HISTORY INCOMPLETE with the counts. Relevance: in the window, or later and possibly this instance's turn,
+    or with no readable time.
+*   **A5 (P3), inconclusive checkout.** At the candidate but with index entries Git hides (`at-candidate-incomplete`) is now
+    `pre-transport-candidate-inconclusive`, not `pre-transport-not-at-candidate`; it still never aborts. #231's design now describes
+    the 001B-R gating policy.
+*   **Mutation controls.** Astra's two distinguishing tests are in the 001B suite: a short cancellable read inside its bound settles
+    (an excessive reserve would cut it), and a refused session never consults an approval callback added to its retained options after
+    construction (the intake guard's own disjunct). **Correction:** the rebuilt original mutant O7 suppresses canonical recording in
+    the wrong-thread branch; it establishes that wrong-thread evidence is recorded, not independent coverage of the pre-callback
+    refusal guard, which the second control now covers.
+
+## 001B-R3: remediation of Astra's R2 acceptance audit
+
+Astra closed A3 and A5 and found A1, A2 and A4 partial, with four findings (R2-1..R2-4), each reproduced by a test committed before its
+fix. The reviewer authority model is unchanged; every change is in how records are read, plus the exact thread identity the adapter
+keeps.
+
+*   **R2-1 (P1), thread identity is checked against the authorisation.** A request is `owned` only when the thread it named, the session
+    thread its record carries, and the event's own session coordinate all name the authorised persistent session, which comes from the
+    authorisation's session key (`<source>:persistent:endo.session.codex.<thread>`), not from the record. No field is chosen because it
+    agrees: a request that claims the authorised thread while the record or the event names another session, or a record of the
+    authorised instance carrying another session, is `contradicted` (gap `native-request-thread-contradicted`, and the history is
+    `incomplete`). With no persistent session in the authorisation, every request is `unbound` (gap `native-request-thread-unbound`).
+    Identity is kept apart from display sanitising: the parser keeps a thread identifier exactly, and one that sanitising would change
+    (padding, control or bidi characters, over 256 characters) is no identity: the request's thread is `null` and the records carry
+    `requestThreadIdLossy: true`, read as `unestablished`. Such a request is refused as before; an interactive one now takes the
+    wrong-thread path.
+*   **R2-2 (P1), the accepted-outcome contract is the writer's.** `endoAdapterOutcomeContractV0` states it. Generic, from the one writer
+    (unchanged since `2263b63067`): accepted carries a disposition, no refusal code and no reason; refused a refusal code and no turn,
+    disposition or receipt; unknown none of them. Codex, from its adapter (unchanged since `b28292b6f3`): an accepted outcome is
+    `turn-started` with a turn, `steered`, or `interrupt-accepted`, never with a receipt. Anything else is `damaged` / `inconsistent`.
+    Only `turn-started` starts the turn the native evidence is attributed to; a writer-compatible steer or interrupt stays `recorded` /
+    `accepted`, names no turn, and adds `transport-accepted-without-prompt-start`. Compatibility policy: every outcome these writers
+    have produced fits, so no legitimate historical record is rejected; Pi is held to the generic rules only (its receipts and its own
+    acknowledgements are untouched). *Qualified in 001B-R4 (R3-F04): a Codex steer or interrupt without a turn still read as accepted,
+    and a legitimate Pi prompt got the Codex non-start gap.*
+*   **R2-3 (P2), joins and missing decisions.** Cross-window lookup is kept, but a decision joins a request only when they share a
+    known instance and request id, every coordinate both know agrees (turn, session thread, method, request thread and its lossy
+    marker; a field an older record lacks is not a disagreement), and exactly one request qualifies. Otherwise a decision is kept, with
+    no turn, and a `cause`: `no-request`, `identity-unusable` (no instance), `identity-conflict` or `ambiguous`. Gaps
+    `native-decision-without-request` or `native-decision-contradicts-request`, plus `native-escalation-accepted` for an acceptance, so
+    a contradictory join can no longer hide one. *Qualified in 001B-R4 (R3-F02): it still could. The first decision about a request won,
+    and a decision whose event named another session still joined.* A decision without a resolution the adapter writes is `decision-unreadable` (never
+    `cancelled`), counted as malformed, and the request's resolution is not recorded. Server notices still never count as decisions.
+*   **R2-4 (P2), late relevance.** A later record is proven unrelated only by a known other instance, or by this instance with a known
+    turn other than a known dispatched turn. A missing coordinate on either side, including a dispatched turn that is not known,
+    proves nothing: the decision is kept as `uncertain-late`, with no turn (gap `native-decision-relevance-uncertain`). Matching ones
+    are `matching-late`. This is intentionally broader than turn-level attribution: it can warn about a session-level decision that
+    was not this attempt's, and says so. *Qualified in 001B-R4 (R3-F03): only for decisions joined to no request. A decision joined to
+    a later request that was not listed was dropped with it, and a contradicted turn could prove a record unrelated.*
+*   **Wording.** The CLI says "session-level (not attributable to this turn)", not "not this turn's", since an unestablished or unbound
+    thread is unknown, not foreign.
+
+## 001B-R4: evidence invariants, and Astra's R3 acceptance audit
+
+Astra found the R2 findings partial again (R3-F01..F04). The four share a cause: each round fixed one path by which an acceptance claim
+or a positive attribution could be manufactured or lost, while another path stayed open. This round first states the invariants the
+evidence reader keeps, and then tests them together as well as case by case. They are local to the native escalation evidence
+(`adapters/develop/native-escalation-evidence.ts`), the outcome contract (`adapters/develop/dispatch-observations.ts`) and the Codex
+adapter's identity parsing. They are not a new architecture, and they grant nothing: evidence is read only to report.
+
+*   **I1, positive attribution.** A request is attributed to this turn only when its identity is established independently (the
+    authorisation, and a recorded transport outcome that started the turn) and every known identity coordinate agrees with it: the
+    instance, the raw thread the request named, the raw session thread on the record, the event's session coordinate, the raw turn,
+    and the event's run coordinate.
+*   **I2, no manufactured agreement.** Display sanitising and canonical coordinates never make two opaque identifiers equal. Raw
+    identifiers are compared exactly; a value sanitising would change is no identity; a canonical coordinate that more than one raw
+    identifier maps to does not name one.
+*   **I3, acceptance claims are accounted for.** Every decision record that may concern this dispatch stays accounted for through
+    interpretation, joining, filtering and presentation: on a listed request, kept on its own, or excluded for a stated reason (recorded
+    before the window, or proven to concern another instance or another known turn). Every resolution record falls into exactly one
+    of these, and the counts are reported.
+*   **I4, disputes stay disputed.** Decision records about one request that disagree leave the request disputed, whatever their order.
+    No supersession rule is defined, so none resolves a dispute.
+*   **I5, missing or contradictory evidence establishes nothing.** It may only lower a claim (to session level, uncertain, disputed or
+    unreadable), never raise one.
+*   **I6, completeness.** The history is `complete` only when no relevant contradiction, dispute, malformed record or record that could
+    not be placed remains.
+*   **I7, no authority.** The reader opens the store read-only and its results gate nothing they did not gate before.
+
+Where each invariant is kept:
+
+| Invariant | Location |
+| --- | --- |
+| I1 | `threadOf`, `turnOf`, the `attribution` rule (`native-escalation-evidence.ts`); `endoAdapterOutcomeContractV0` for the turn's source |
+| I2 | `codexExactIdentityV0` (`native-approvals.ts`), used by the request parser, `thread/start` and `turn/start` (`develop-adapter.ts`); `authorisedThread` and exact raw comparison in `threadOf` |
+| I3 | the decision loop and `decisionAccount`; `placementOf`; gaps `native-escalation-accepted`, `native-decision-of-unlisted-request`; the CLI's ACCEPTED |
+| I4 | the row's decision set: `signature`, `disputed`, `disputedRequests`; gap `native-decision-disputed` |
+| I5 | `knownTurnOf` (a contradicted turn proves nothing); `consistent` (a decision whose coordinates disagree joins nothing) |
+| I6 | `interpretation.state`: malformed, contradicted, disputed and standalone records all leave it `incomplete` |
+| I7 | `readEndoEventStoreV0` (read-only); the reader's results feed only `readEndoAdapterDispatchEvidenceV0` and the CLI |
+
+*   **R3-F01 (P1), positive attribution.** Raw threads are compared exactly. A hash-form authorised coordinate
+    (`endo.session.codex.sha256-<48 hex>`), which a literal thread of that name also has, names no thread exactly: every request under
+    it is `unbound`, never owned. Each record's event coordinates must be the ones its writer derives from its payload: the session
+    coordinate from the session thread, the run coordinate from the turn (both since `b28292b6f3`). Otherwise its `thread` or new `turn`
+    is `contradicted`, the request is session-level, and the history is `incomplete` (gap `native-request-turn-contradicted`). Turn
+    identifiers are kept exactly, as thread identifiers already were. A request's padded turn is null with `turnIdLossy: true`
+    (`turn: "inexact"`, gap `native-request-turn-inexact`). A `turn/start` reply with an inexact turn id is an `unknown` outcome. A
+    `thread/start` reply with an inexact thread id opens no session.
+*   **R3-F02 (P1), decision sets.** Each listed request is read with every record joined to it. A record's shape is checked against its
+    writers. Codex's notice is a `runtime-fact` cancellation with `server-resolved` and no reply. An adapter decision is an
+    `authority-decision`: an acceptance without a code, or a decline or cancellation with one. Anything else is malformed: counted,
+    kept, and never a notice. Notices aside, records that are not all one decision make the request `disputed`, in any order. The row
+    then has no code, `disputedRequests` counts it, and gap `native-decision-disputed` is raised. `acceptanceClaimed` reports any record
+    that says accepted, and raises `native-escalation-accepted` whatever the row's resolution. A decision joins only when its own event
+    coordinates agree with its payload and with the request's.
+*   **R3-F03 (P1), late decisions after joining.** A decision joined to a later request that is not listed is no longer dropped with
+    it. It is kept (`cause: "request-not-listed"`, gap `native-decision-of-unlisted-request`) unless the decision or that request is
+    proven unrelated. A contradicted turn never proves anything unrelated. Each record is counted exactly once in `decisionAccount`.
+    The 001B-R2 A4 exclusion is kept: a decision answering a request recorded before the window is not this dispatch's, and is counted
+    under `beforeWindow`.
+*   **R3-F04 (P2), outcomes.** A Codex `steered` or `interrupt-accepted` outcome must name its turn, as its writer always does
+    (`turn/steer`'s required reply, and the interrupt's target). `transport-accepted-without-prompt-start` is raised for Codex outcomes
+    only, so a Pi prompt (`started`, no turn) gets no Codex gap.
+*   **Historical compatibility.** Every check is a writer's contract from before native records existed (`b28292b6f3`, `7d01719597`)
+    or a field's absence that older records always had. Older records lack `turnIdLossy` and read as exact. Records without `reply`
+    are still decisions. A `requestThreadId`-less record is still `unestablished`. Two cases do read differently. A session whose
+    real thread id is outside the coordinate alphabet now reads as `unbound`, since its coordinate is hash-form; real Codex thread ids
+    are UUIDs. A session started with an inexact thread or turn id is now refused or unknown instead of trimmed.
+*   **Verification.** Astra's reproductions are behavioural tests, committed failing before the fix. A bounded, deterministic property
+    test (`tests/review-pilot-001b-invariants.test.ts`) adds the following. Three fixed seeds generate 700 scenarios each over
+    bindings, dispatched turns, duplicate and cross-instance requests, decisions of ten kinds (including malformed, notice-coded and
+    wrong-source ones), coordinates that agree, contradict or are absent, and window-boundary times. Each scenario is checked for I1, I3, I4 (by
+    reversing the decisions' order), I6 and I7 (every tenth store is digested before and after the read). Four exhaustive grids follow.
+    Every ordered pair of decision kinds is tried under each binding (300). Every combination of one request's identity coordinates
+    is tried (7,776), each this turn's exactly when all agree. Every lone acceptance's coordinates and time are tried (1,944), each
+    kept exactly when not proven unrelated. All 672 combinations of an outcome's fields are tried against the writers' table. It is
+    evidence over those cases, not a proof. Not explored: unreadable event times, more than two requests or three decisions per
+    scenario, other native methods, and legacy-only stores whose attachment stream is missing.
+*   **Mutation.** 35 targeted mutants of the R4 mechanisms were run in a disposable checkout. 28 were detected at first; five survivors
+    led to controls (a window decision answering a later proven-unrelated request; a decision from the notice's source; an accept with
+    a code; request and decision event coordinates compared; the lossy marker compared). The last two compare claim or record
+    threads by canonical coordinate instead of by raw identifier. They are **equivalent**: the comparison is reached only with an
+    authorised coordinate in the exact alphabet, which the coordinate function maps one-to-one, and a hash-form authorisation is
+    unbound before it. The raw comparison is kept because it states I2 directly.
+
+
+## Independent audit requirements
+
+1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,
+    including its cost (a reviewer needs its own Codex session).
+2.  Check every path by which a native request reaches the adapter (`#onServerRequest`, the stale/closed/disconnected rejections,
+    the wrong-thread branch, `handleNativeApproval`, `#settleNativeApproval`) and confirm that none can encode an accept in a
+    refused session.
+3.  Check that `--reviewer` wires no handler and passes the adapter's own mode to the dispatcher (`cli/codex.ts`): this wiring is not
+    exercised by the tests.
+4.  Confirm the authority change is fail-closed only: what read-only Codex work it now refuses, and that read-write and Pi work are
+    unchanged.
+5.  Check that the R03 revalidation is the same check the commitment makes in its lock (one shared function), and whether any other
+    in-lock check can change during the pre-transport read.
+6.  Check the Git settlement claims: `stopped-and-reaped` only after a cancellable take has resolved, and the terminal observer's take
+    resolves only after `idle()`.
+7.  Check the native evidence window, attribution and stream completeness, and that no wording claims a refusal prevented a write.
+8.  Re-run the suite and the mutations on this revision.
+9.  A separately authorised live run is needed to see whether a real Codex honours `decline`; nothing here shows it.
+
+## Not done
+
+| Item | Why |
+| :-- | :-- |
+| An OS boundary on a reviewer's writes | Unchanged from 001A; needs its own authority decision |
+| Pi reviewers | No native approvals and no boundary; unchanged, still intent only |
+| A fresh Codex policy reading (`thread/settings/updated`) | Disclosed, not implemented |
+| Live confirmation that Codex honours `decline` | Needs authorised live inference |

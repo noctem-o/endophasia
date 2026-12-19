@@ -1527,50 +1527,17 @@ export class DevelopCoordinationStoreV0 {
 			}
 
 			// Revalidate worktree registration AND live filesystem pointer integrity inside the critical section,
-			// closing post-approval symlink/pointer tampering races (Codex P1 #1).
-			if (assignment.workspace.worktreePath !== input.worktreePath)
-				return refuse("worktree-not-registered", "dispatch worktree does not match assignment workspace");
-			if (assignment.workspace.registration === "project-path") {
-				if (input.worktreePath !== project.path)
-					return refuse("worktree-not-registered", "worktree does not match project primary path");
-				let primaryRealNow: string | null = null;
-				try {
-					const st = lstatSync(project.path, { throwIfNoEntry: false });
-					if (st?.isDirectory()) primaryRealNow = realpathSync(project.path);
-				} catch {
-					primaryRealNow = null;
-				}
-				if (primaryRealNow !== project.path)
-					return refuse(
-						"worktree-not-registered",
-						"project primary worktree path is missing, symlinked, or substituted",
-					);
-			} else if (assignment.workspace.registration === "registered-sibling") {
-				const reg = (draft.registeredWorktrees ?? []).find(
-					(w) => w.projectId === input.projectId && w.worktreePath === input.worktreePath,
-				);
-				if (reg === undefined) return refuse("worktree-not-registered", "sibling worktree is no longer registered");
-				if (
-					input.verifiedWorktree === undefined ||
-					input.verifiedWorktree.commonDir !== reg.commonDir ||
-					input.verifiedWorktree.gitDir === null ||
-					input.verifiedWorktree.gitDir !== reg.gitDir
-				)
-					return refuse(
-						"worktree-not-registered",
-						"registered sibling worktree identity could not be re-established",
-					);
-				const primaryCommonNow = primaryGitCommonDirSyncV0(project.path) ?? reg.commonDir;
-				const pointerNow = revalidateRegisteredSiblingPointerSyncV0(reg, primaryCommonNow);
-				if (!pointerNow.ok) {
-					return refuse("worktree-not-registered", pointerNow.detail);
-				}
-			} else {
-				return refuse(
-					"worktree-not-registered",
-					"unregistered sibling worktrees are not eligible for governed dispatch",
-				);
-			}
+			// closing post-approval symlink/pointer tampering races (Codex P1 #1). The same rule is applied again after the pre-transport Git
+			// read (001B-R F04, `endoRevalidateCommittedDispatchV0`).
+			const worktreeProblem = endoDispatchWorktreeIdentityProblemV0({
+				file: draft,
+				projectPath: project.path,
+				projectId: input.projectId,
+				assignment,
+				worktreePath: input.worktreePath,
+				verifiedWorktree: input.verifiedWorktree,
+			});
+			if (worktreeProblem !== null) return refuse("worktree-not-registered", worktreeProblem);
 
 			// Revalidate attempt records, routes, protected presence, and adapter authorizations.
 			const attemptsRead = new DevelopAttemptsStoreV0(this.#root).read();
@@ -1609,82 +1576,29 @@ export class DevelopCoordinationStoreV0 {
 			if (briefSha !== input.expectedBriefSha256)
 				return refuse("task-words-changed", "attempt brief digest differs from approved digest");
 
-			// Revalidate effective hazards and worktree write overlaps inside the lock.
+			// Revalidate effective hazards and worktree write overlaps inside the lock (shared with the post-observation revalidation).
 			const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(this.#root);
-			const evidence = (attemptId: string, assignmentId?: string): EndoAttemptExecutionEvidenceV0 =>
-				endoAttemptExecutionEvidenceFromReadV0(
-					attemptId,
-					attemptsRead,
-					endoRouteEvidenceForAttemptV0(this.#dir, routes, attemptId),
-					adapterAuths.read(attemptId),
-					assignmentId,
-				);
-			const effectiveAssignments = draft.assignments.map((a) => endoEffectiveAssignmentV0(a, evidence));
-			if (assignment.workspace.accessIntent === "read-write-intended") {
-				const conflicts = endoWorktreeConflictsV0(effectiveAssignments);
-				const blocking = conflicts.find(
-					(c) =>
-						c.worktreePath === input.worktreePath &&
-						c.kind === "unacknowledged-worktree-write-overlap" &&
-						c.assignmentIds.includes(assignment.assignmentId),
-				);
-				if (blocking !== undefined)
-					return refuse(
-						"worktree-write-overlap",
-						`unacknowledged worktree write overlap on ${input.worktreePath}`,
-					);
-			}
+			const overlap = endoDispatchWriteOverlapProblemV0({
+				root: this.#root,
+				file: draft,
+				assignment,
+				worktreePath: input.worktreePath,
+				attempts: attemptsRead,
+			});
+			if (overlap !== null) return refuse("worktree-write-overlap", overlap);
 
-			// Revalidate relevant dependency state for this task inside the lock.
-			const taskDeps = draft.dependencies.filter(
-				(d) => d.projectId === input.projectId && d.dependentTaskId === input.taskId,
-			);
-			if (taskDeps.length > 0) {
-				const byId = new Map<string, EndoCoordinationTaskFactV0>();
-				for (const t of tasksRead.file.tasks) {
-					if (t.projectId === input.projectId)
-						byId.set(t.id, { projectId: t.projectId, status: t.status, revision: t.revision });
-				}
-				const receiptsStore = new DevelopReceiptsStoreV0(this.#root);
-				const receiptMap = new Map<string, EndoReceiptSourceV0>();
-				const prereqTasks = new Set(taskDeps.map((d) => d.prerequisiteTaskId));
-				for (const e of attemptsRead.entries) {
-					if (e.attempt.projectId === input.projectId && prereqTasks.has(e.attempt.taskId)) {
-						const r = receiptsStore.read(e.attempt.id);
-						receiptMap.set(
-							e.attempt.id,
-							r.ok ? { ok: true, receipts: r.receipts, problems: r.problems.length } : { ok: false },
-						);
-					}
-				}
-				const proj = endoCoordinationProjectionV0({
-					readAtMs: this.#now(),
-					requested: [input.projectId],
-					registeredProjects: tasksRead.file.projects.map((p) => p.id),
-					coordination: { state: "ready", file: draft },
-					tasks: { ok: true, byId },
-					attempts: { ok: true, entries: attemptsRead.entries, problems: attemptsRead.problems },
-					receipts: (id) => receiptMap.get(id) ?? { ok: false },
-					route: (id) => endoRouteEvidenceForAttemptV0(this.#dir, routes, id),
-					adapterAuthorizations: (id) => adapterAuths.read(id),
-					identity: input.verifiedCandidates ?? new Map(),
-					workspaces: new Map(),
-					gaps: [],
-				});
-				const evaluated = (proj.projects[0]?.dependencies ?? []).filter((d) => d.dependentTaskId === input.taskId);
-				const unsatisfied = evaluated.find((d) => d.satisfaction === "unsatisfied");
-				if (unsatisfied !== undefined)
-					return refuse(
-						"prerequisites-not-satisfied",
-						`dependency ${unsatisfied.dependencyId} unsatisfied (${unsatisfied.reasons.join(", ")})`,
-					);
-				const unknownDep = evaluated.find((d) => d.satisfaction === "unknown");
-				if (unknownDep !== undefined)
-					return refuse(
-						"prerequisites-unknown",
-						`dependency ${unknownDep.dependencyId} unknown (${unknownDep.reasons.join(", ")})`,
-					);
-			}
+			// Revalidate relevant dependency state for this task inside the lock (shared with the post-observation revalidation).
+			const dependencyProblem = endoDispatchDependencyProblemV0({
+				root: this.#root,
+				file: draft,
+				tasks: tasksRead.file,
+				attempts: attemptsRead,
+				projectId: input.projectId,
+				taskId: input.taskId,
+				verifiedCandidates: input.verifiedCandidates ?? new Map(),
+				now: this.#now,
+			});
+			if (dependencyProblem !== null) return refuse(dependencyProblem.code, dependencyProblem.detail);
 
 			// Pure in-memory live adapter admission check before claiming `.route.json`.
 			if (input.admitInLock !== undefined) {
@@ -1853,4 +1767,227 @@ export function endoParseCoordinationBytesV0(bytes: Uint8Array): EndoCoordinatio
 	const read = readEndoDevelopCoordinationFileV0(parsed);
 	if (!read.ok) return { ok: false, reason: read.kind === "unsupported-version" ? "unsupported-version" : "invalid" };
 	return { ok: true, file: read.value, exists: true };
+}
+
+/**
+ * Whether the task's prerequisites are satisfied for a governed dispatch, as the commitment checks inside its lock. Shared with the
+ * dispatcher's revalidation after the pre-transport observation (REVIEW-PILOT-001B), so the two can never differ. Null when satisfied,
+ * or when the task has no dependency.
+ */
+export function endoDispatchDependencyProblemV0(args: {
+	readonly root: string;
+	readonly file: EndoDevelopCoordinationFileV0;
+	readonly tasks: Extract<EndoTasksReadV0, { ok: true }>["file"];
+	readonly attempts: Extract<EndoAttemptsReadV0, { ok: true }>;
+	readonly projectId: string;
+	readonly taskId: string;
+	readonly verifiedCandidates: ReadonlyMap<string, EndoCandidateIdentityReadingV0>;
+	readonly now: () => number;
+}): { code: "prerequisites-not-satisfied" | "prerequisites-unknown"; detail: string } | null {
+	const taskDeps = args.file.dependencies.filter(
+		(d) => d.projectId === args.projectId && d.dependentTaskId === args.taskId,
+	);
+	if (taskDeps.length === 0) return null;
+	const dir = join(args.root, ENDO_DEVELOP_DIRECTORY_V0);
+	const routes = DevelopAttemptRoutesStoreV0.forRoot(args.root);
+	const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(args.root);
+	const byId = new Map<string, EndoCoordinationTaskFactV0>();
+	for (const t of args.tasks.tasks) {
+		if (t.projectId === args.projectId)
+			byId.set(t.id, { projectId: t.projectId, status: t.status, revision: t.revision });
+	}
+	const receiptsStore = new DevelopReceiptsStoreV0(args.root);
+	const receiptMap = new Map<string, EndoReceiptSourceV0>();
+	const prereqTasks = new Set(taskDeps.map((d) => d.prerequisiteTaskId));
+	for (const e of args.attempts.entries) {
+		if (e.attempt.projectId === args.projectId && prereqTasks.has(e.attempt.taskId)) {
+			const r = receiptsStore.read(e.attempt.id);
+			receiptMap.set(
+				e.attempt.id,
+				r.ok ? { ok: true, receipts: r.receipts, problems: r.problems.length } : { ok: false },
+			);
+		}
+	}
+	const proj = endoCoordinationProjectionV0({
+		readAtMs: args.now(),
+		requested: [args.projectId],
+		registeredProjects: args.tasks.projects.map((p) => p.id),
+		coordination: { state: "ready", file: args.file },
+		tasks: { ok: true, byId },
+		attempts: { ok: true, entries: args.attempts.entries, problems: args.attempts.problems },
+		receipts: (id) => receiptMap.get(id) ?? { ok: false },
+		route: (id) => endoRouteEvidenceForAttemptV0(dir, routes, id),
+		adapterAuthorizations: (id) => adapterAuths.read(id),
+		identity: args.verifiedCandidates,
+		workspaces: new Map(),
+		gaps: [],
+	});
+	const evaluated = (proj.projects[0]?.dependencies ?? []).filter((d) => d.dependentTaskId === args.taskId);
+	const unsatisfied = evaluated.find((d) => d.satisfaction === "unsatisfied");
+	if (unsatisfied !== undefined)
+		return {
+			code: "prerequisites-not-satisfied",
+			detail: `dependency ${unsatisfied.dependencyId} unsatisfied (${unsatisfied.reasons.join(", ")})`,
+		};
+	const unknownDep = evaluated.find((d) => d.satisfaction === "unknown");
+	if (unknownDep !== undefined)
+		return {
+			code: "prerequisites-unknown",
+			detail: `dependency ${unknownDep.dependencyId} unknown (${unknownDep.reasons.join(", ")})`,
+		};
+	return null;
+}
+
+/**
+ * The dispatch worktree's identity, as `commitAssignmentDispatch` checks it inside its lock and the dispatcher again after the pre-transport
+ * Git read (001B-R F04): the assignment still names the worktree; a project path is still the project's real, unsubstituted directory; a
+ * registered sibling is still registered, with the identity verified at planning, and its live `.git` pointer still names that
+ * registration's Git directory in the project's repository. Null when all hold; otherwise why not.
+ */
+export function endoDispatchWorktreeIdentityProblemV0(args: {
+	readonly file: Pick<EndoDevelopCoordinationFileV0, "registeredWorktrees">;
+	readonly projectPath: string;
+	readonly projectId: string;
+	readonly assignment: Pick<EndoAssignmentV0, "workspace">;
+	readonly worktreePath: string;
+	readonly verifiedWorktree: { commonDir: string; gitDir: string | null } | undefined;
+}): string | null {
+	const { assignment } = args;
+	if (assignment.workspace.worktreePath !== args.worktreePath)
+		return "dispatch worktree does not match assignment workspace";
+	if (assignment.workspace.registration === "project-path") {
+		if (args.worktreePath !== args.projectPath) return "worktree does not match project primary path";
+		let primaryRealNow: string | null = null;
+		try {
+			const st = lstatSync(args.projectPath, { throwIfNoEntry: false });
+			if (st?.isDirectory()) primaryRealNow = realpathSync(args.projectPath);
+		} catch {
+			primaryRealNow = null;
+		}
+		if (primaryRealNow !== args.projectPath)
+			return "project primary worktree path is missing, symlinked, or substituted";
+		return null;
+	}
+	if (assignment.workspace.registration === "registered-sibling") {
+		const reg = (args.file.registeredWorktrees ?? []).find(
+			(w) => w.projectId === args.projectId && w.worktreePath === args.worktreePath,
+		);
+		if (reg === undefined) return "sibling worktree is no longer registered";
+		if (
+			args.verifiedWorktree === undefined ||
+			args.verifiedWorktree.commonDir !== reg.commonDir ||
+			args.verifiedWorktree.gitDir === null ||
+			args.verifiedWorktree.gitDir !== reg.gitDir
+		)
+			return "registered sibling worktree identity could not be re-established";
+		const primaryCommonNow = primaryGitCommonDirSyncV0(args.projectPath) ?? reg.commonDir;
+		const pointerNow = revalidateRegisteredSiblingPointerSyncV0(reg, primaryCommonNow);
+		return pointerNow.ok ? null : pointerNow.detail;
+	}
+	return "unregistered sibling worktrees are not eligible for governed dispatch";
+}
+
+/**
+ * Whether a read-write assignment's worktree has an unacknowledged write overlap, from the effective assignments (each with its attempts'
+ * execution evidence): the rule `commitAssignmentDispatch` applies inside its lock and the dispatcher again after the pre-transport Git read
+ * (001B-R F04). A read-only assignment beside a writer is not refused by it (`shared-mutable-worktree` is advisory). Null when none.
+ */
+export function endoDispatchWriteOverlapProblemV0(args: {
+	readonly root: string;
+	readonly file: EndoDevelopCoordinationFileV0;
+	readonly assignment: Pick<EndoAssignmentV0, "assignmentId" | "workspace">;
+	readonly worktreePath: string;
+	readonly attempts: EndoAttemptsReadV0;
+}): string | null {
+	if (args.assignment.workspace.accessIntent !== "read-write-intended") return null;
+	if (!args.attempts.ok) return `attempts unreadable (${args.attempts.reason})`;
+	const attemptsRead = args.attempts;
+	const dir = join(args.root, ENDO_DEVELOP_DIRECTORY_V0);
+	const routes = DevelopAttemptRoutesStoreV0.forRoot(args.root);
+	const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(args.root);
+	const evidence = (attemptId: string, assignmentId?: string): EndoAttemptExecutionEvidenceV0 =>
+		endoAttemptExecutionEvidenceFromReadV0(
+			attemptId,
+			attemptsRead,
+			endoRouteEvidenceForAttemptV0(dir, routes, attemptId),
+			adapterAuths.read(attemptId),
+			assignmentId,
+		);
+	const effectiveAssignments = args.file.assignments.map((a) => endoEffectiveAssignmentV0(a, evidence));
+	const blocking = endoWorktreeConflictsV0(effectiveAssignments).find(
+		(c) =>
+			c.worktreePath === args.worktreePath &&
+			c.kind === "unacknowledged-worktree-write-overlap" &&
+			c.assignmentIds.includes(args.assignment.assignmentId),
+	);
+	return blocking === undefined ? null : `unacknowledged worktree write overlap on ${args.worktreePath}`;
+}
+
+/**
+ * The checks of a committed governed dispatch that hold without the lock, run again, read-only, after the pre-transport observation
+ * (REVIEW-PILOT-001B, R03; 001B-R F04): the assignment's worktree identity (registration and live pointer) and, for a read-write
+ * assignment, its write overlaps, with the commitment's own rules; then the task still exists, is not done and is at the approved
+ * revision, and its prerequisites are still satisfied against the same verified candidate identities. Null when all hold; otherwise the
+ * abort state and why. A coordination or task file that cannot be read is `unreadable`: what cannot be confirmed is not assumed.
+ */
+export function endoRevalidateCommittedDispatchV0(args: {
+	readonly root: string;
+	readonly file: EndoDevelopCoordinationFileV0;
+	readonly projectId: string;
+	readonly taskId: string;
+	readonly taskRevision: number;
+	readonly verifiedCandidates: ReadonlyMap<string, EndoCandidateIdentityReadingV0>;
+	readonly now: () => number;
+	/** 001B-R (F04): the assignment and the worktree identity verified at planning. */
+	readonly assignmentId: string;
+	readonly worktreePath: string;
+	readonly verifiedWorktree: { commonDir: string; gitDir: string | null } | undefined;
+}): {
+	state: "task-changed" | "prerequisites-changed" | "unreadable" | "worktree-changed" | "write-overlap";
+	detail: string;
+} | null {
+	const tasks = new DevelopTasksStoreV0(args.root).read();
+	if (!tasks.ok) return { state: "unreadable", detail: `tasks unreadable (${tasks.reason})` };
+	const assignment = args.file.assignments.find((a) => a.assignmentId === args.assignmentId);
+	if (assignment === undefined) return { state: "unreadable", detail: `assignment ${args.assignmentId} is missing` };
+	const project = tasks.file.projects.find((p) => p.id === args.projectId);
+	if (project === undefined) return { state: "worktree-changed", detail: `project ${args.projectId} is missing` };
+	const worktree = endoDispatchWorktreeIdentityProblemV0({
+		file: args.file,
+		projectPath: project.path,
+		projectId: args.projectId,
+		assignment,
+		worktreePath: args.worktreePath,
+		verifiedWorktree: args.verifiedWorktree,
+	});
+	if (worktree !== null) return { state: "worktree-changed", detail: worktree };
+	const task = tasks.file.tasks.find((t) => t.id === args.taskId && t.projectId === args.projectId);
+	if (task === undefined) return { state: "task-changed", detail: `task ${args.taskId} is missing` };
+	if (task.status === "done") return { state: "task-changed", detail: `task ${args.taskId} is done` };
+	if (task.revision !== args.taskRevision)
+		return {
+			state: "task-changed",
+			detail: `task ${args.taskId} is at revision ${task.revision}, not ${args.taskRevision}`,
+		};
+	const attempts = new DevelopAttemptsStoreV0(args.root).read();
+	if (!attempts.ok) return { state: "unreadable", detail: `attempts unreadable (${attempts.reason})` };
+	const overlap = endoDispatchWriteOverlapProblemV0({
+		root: args.root,
+		file: args.file,
+		assignment,
+		worktreePath: args.worktreePath,
+		attempts,
+	});
+	if (overlap !== null) return { state: "write-overlap", detail: overlap };
+	const dependency = endoDispatchDependencyProblemV0({
+		root: args.root,
+		file: args.file,
+		tasks: tasks.file,
+		attempts,
+		projectId: args.projectId,
+		taskId: args.taskId,
+		verifiedCandidates: args.verifiedCandidates,
+		now: args.now,
+	});
+	return dependency === null ? null : { state: "prerequisites-changed", detail: dependency.detail };
 }

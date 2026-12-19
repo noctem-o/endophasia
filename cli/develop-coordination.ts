@@ -453,6 +453,9 @@ function assignEvidence(argv: readonly string[]): void {
 					: null,
 				p.binding === "assignment-unverified" ? "assignment unreadable: only the authorisation was checked" : null,
 				p.workspace === "differs" ? "another worktree" : null,
+				// 001B-R (F06): a Git read given up on whose child was not confirmed stopped may have run beside the send.
+				p.git === "not-confirmed" ? "Git NOT CONFIRMED STOPPED: the read may have run alongside the send" : null,
+				p.git === "stopped-and-reaped" ? "Git stopped and reaped (the direct child only)" : null,
 			].filter((n) => n !== null);
 			return `${p.point}: ${p.record}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
 		})
@@ -462,6 +465,54 @@ function assignEvidence(argv: readonly string[]): void {
 		evidence.agentReported.state === "read"
 			? `${evidence.agentReported.reviews.length} advisory review(s)`
 			: `reviews ${evidence.agentReported.state === "unreadable" ? "UNREADABLE" : "NOT READ"} (${evidence.agentReported.reviews.length} read)`;
+	const native = evidence.nativeEscalation;
+	const nativeCounts = new Map<string, number>();
+	for (const r of native.requests) nativeCounts.set(r.resolution, (nativeCounts.get(r.resolution) ?? 0) + 1);
+	// 001B-R (F06, F03, F01): a reply not handed to the connection, a request after the window, and why a stream is not whole, each said.
+	const notSent = native.requests.filter((r) => r.reply === "not-sent").length;
+	// 001B-R2 (A3): late rows split by attribution, as the structured counts are.
+	const lateThisTurn = native.beyondWindow.listedThisTurn;
+	const lateSession = native.beyondWindow.listedSession;
+	const lateEnd = native.window?.end === "after-run-observation" ? "after-run observation" : "read";
+	const interp = native.interpretation;
+	const nativeLine =
+		native.stream === "not-read"
+			? "not read (no Codex authorisation)"
+			: `session ${native.session}; ${native.requests.length} request(s)${
+					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
+				}${notSent === 0 ? "" : `; ${notSent} REPLY NOT SENT (the decision was made, Codex was not told)`}${
+					lateThisTurn === 0 ? "" : `; ${lateThisTurn} on this turn AFTER the ${lateEnd}`
+				}${lateSession === 0 ? "" : `; ${lateSession} session-level (not attributable to this turn) AFTER the ${lateEnd}`}${
+					// 001B-R2 (A4): a verified stream whose history could not all be interpreted.
+					interp.state !== "incomplete"
+						? ""
+						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) not shown on a listed request${
+								interp.contradictedRequests === 0
+									? ""
+									: `, ${interp.contradictedRequests} request(s) whose thread contradicts the authorisation or whose coordinates contradict their record`
+							}${
+								// 001B-R4 (R3-F02): decisions that disagree about one request.
+								(interp.disputedRequests ?? 0) === 0 ? "" : `, ${interp.disputedRequests} DISPUTED request(s)`
+							}${
+								interp.unmatchedDecisions.some((d) => d.relevance === "uncertain-late")
+									? ", one or more LATE and possibly this attempt's"
+									: ""
+							}${
+								// 001B-R4 (I3): an acceptance claimed off a listed request, or inside a disputed one, is said.
+								interp.unmatchedDecisions.some((d) => d.resolution === "accepted") ||
+								native.requests.some((r) => r.resolution === "disputed" && r.acceptanceClaimed === true)
+									? ", one or more ACCEPTED"
+									: ""
+							}): the list does not show what was or was not asked`
+				}${
+					native.beyondWindow.notListed === 0
+						? ""
+						: `; ${native.beyondWindow.notListed} later session-level request(s) not listed`
+				}${
+					native.stream === "read"
+						? ""
+						: `; stream ${native.stream.toUpperCase()} (${native.streamReasons.join(", ")}): the list may be missing requests`
+				}; a refusal does not show nothing was written`;
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,
@@ -469,7 +520,8 @@ function assignEvidence(argv: readonly string[]): void {
 			`  [observed]   ${points}`,
 			`               before send to after-run: ${observed.duringRun}; across the send: ${observed.duringTransport}; after the send to after-run: ${observed.afterTransport}`,
 			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
-			`  [harness]    ${evidence.harnessReported.readOnly}`,
+			`  [harness]    ${evidence.harnessReported.readOnly} (basis: ${evidence.harnessReported.basis.length === 0 ? "none sampled" : evidence.harnessReported.basis.join(", ")}; a thread-start report is not a fresh reading)`,
+			`  [native]     ${nativeLine}`,
 			`  [agents]     ${agents}: agent-reported, never a receipt`,
 			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
 			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,

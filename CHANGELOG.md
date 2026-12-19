@@ -19,6 +19,44 @@
   A sibling's evidence stays usable after its worktree is unregistered, labelled `repository-unverified` with the gap
   `repository-identity-unavailable` rather than `mismatch`. An abort record naming another assignment reads as damaged.
   [Design](docs/designs/review-pilot-001a-reviewer-evidence.md).
+- **REVIEW-PILOT-001B: a reviewer session that can never escalate** (stacked on REVIEW-PILOT-001A, #231). `endo codex session
+  --reviewer --sandbox read-only` starts a Codex session that refuses every native escalation request (command, file change,
+  permissions, user input, MCP elicitation, legacy approvals, tool calls, unknown methods) for its whole life, before anything is
+  queued or any operator is asked; the mode is fixed when the adapter is built and survives disconnects and instance rotation. A
+  read-only assignment on Codex is now dispatched only from such a session (`native-escalation-open` otherwise), checked when
+  planning, after approval and immediately before the send. This is a fail-closed tightening of #228: read-only Codex work can no
+  longer be sent from an ordinary session. After the pre-transport Git read, the task and its prerequisites are checked again
+  (`task-changed`, `prerequisites-changed`). A cut-short Git read is now stopped, not just abandoned: the runner kills and reaps its
+  child, and each observation records `git: settled | stopped-and-reaped | not-confirmed | not-run`. Observation records name the
+  basis of the harness's sandbox report (`codex-thread-start`: Codex's thread-start policy, re-read, never a fresh reading) and the
+  session's escalation mode. `endo assign evidence` lists the native requests in the dispatch's window with their resolution,
+  attribution and reply delivery, and says that a refusal does not show nothing was written.
+  [Design](docs/designs/review-pilot-001b-reviewer-authority.md).
+  **001B-R (audit remediation, with #231 merged in):** the native evidence requires the reviewer's own stream in a migrated store
+  and says why a stream is incomplete, absent or unverified; a request is this turn's only when it names the recorded outcome's turn,
+  the authorised instance and the session's own thread, and a reused request ID shares no resolution; requests on the turn after a
+  manual after-run observation are still listed. After the pre-transport Git read the dispatcher also checks the worktree's identity,
+  write overlaps, the target candidate and the read-only report (`worktree-changed`, `write-overlap`, `target-changed`,
+  `access-changed`), with the commitment's own rules; the Git stop grace now fits inside the authority budget and is not spent on a
+  non-cancellable observer. A reviewer workbench is Strict (`--mode everyday|protected` refused, `control` refused). Unsent replies,
+  unconfirmed Git stops, and requests on a dead connection or cancelled by a disconnect are recorded and printed.
+  **001B-R2 (Astra's acceptance audit):** every native request records the thread it named itself, so a threadless permissions or
+  unsupported request is never read as this turn's, and older records are `unestablished`; an outcome supplies a turn only when it
+  matches its authorisation's harness, source, session and instance and is self-consistent; late requests are counted and printed by
+  attribution; malformed native records and decisions with no request make the history `incomplete` (gaps, CLI HISTORY INCOMPLETE);
+  an incomplete clean-looking checkout is inconclusive (`pre-transport-candidate-inconclusive`), not a mismatch.
+  **001B-R3 (Astra's R2 acceptance audit):** a request's thread is owned only when it, its record and its event agree with the
+  authorised session (else `contradicted` or `unbound`), and lossy thread identifiers are never identities; an accepted outcome must
+  match its writer's contract (Codex: prompt start, steer or interrupt, no receipt; no reason), and only a prompt start names the turn;
+  decisions join only a consistent request, and a missing resolution is unreadable, not cancelled; a late decision on the authorised
+  instance is kept as uncertain when it cannot be proven unrelated.
+  **001B-R4 (Astra's R3 acceptance audit):** seven evidence invariants are stated and tested together (a bounded deterministic property
+  test over fixed seeds, and exhaustive grids); raw thread and turn identifiers are compared exactly, a hash-form authorised coordinate
+  owns nothing, and an event coordinate that contradicts its record makes the request session-level and the history incomplete;
+  inexact turn and thread ids from Codex are never identities; every decision about a request is read, and differing ones are
+  `disputed` in any order, with any acceptance said; notice-coded records that are not Codex's notice are malformed; a decision whose
+  request is not listed is kept unless proven unrelated, and every resolution record is accounted for once; Codex steers and interrupts
+  must name their turn, and the non-start gap is Codex's only.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

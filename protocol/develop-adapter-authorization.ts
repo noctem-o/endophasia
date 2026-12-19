@@ -42,6 +42,18 @@ export const ENDO_ADAPTER_ABORT_OBSERVED_STATES_V0 = [
 	"revision-changed",
 	"missing",
 	"unreadable",
+	// REVIEW-PILOT-001B: found after the pre-transport observation. The task was closed, edited or removed; a prerequisite stopped being
+	// satisfied; or the session no longer reported that it refuses native escalation.
+	"task-changed",
+	"prerequisites-changed",
+	"native-escalation-open",
+	// 001B-R (F04): also found after the pre-transport observation. The worktree's identity (registration, live pointer, real path) no
+	// longer held; a write overlap appeared beside a read-write assignment; the observed checkout left the target candidate; or the
+	// harness no longer reported the read-only sandbox the approval relied on.
+	"worktree-changed",
+	"write-overlap",
+	"target-changed",
+	"access-changed",
 ] as const;
 export type EndoAdapterAbortObservedStateV0 = (typeof ENDO_ADAPTER_ABORT_OBSERVED_STATES_V0)[number];
 

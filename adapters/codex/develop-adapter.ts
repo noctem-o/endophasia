@@ -102,7 +102,8 @@ import {
 import {
 	CODEX_INTERACTIVE_APPROVAL_KINDS_V0,
 	CODEX_KNOWN_APPROVAL_KINDS_V0,
-	codexRequestThreadFieldsV0,
+	codexExactIdentityV0,
+	codexRequestIdentityFieldsV0,
 	encodeCodexNativeApprovalReplyV0,
 	type ParsedCodexServerRequestV0,
 	parseCodexServerRequestV0,
@@ -716,9 +717,15 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			}
 
 			const threadObj = threadStartRaw.thread as Record<string, unknown>;
-			const threadId = sanitizeOptional(threadObj.id, 256);
+			// 001B-R4 (R3-F01): the session's thread is an identity, kept exactly; one sanitising would change opens no session.
+			const startedThread = codexExactIdentityV0(threadObj.id);
+			const threadId = startedThread.value;
 			if (threadId === null) {
-				throw new Error("Codex thread/start returned an empty or invalid thread.id.");
+				throw new Error(
+					startedThread.lossy
+						? "Codex thread/start returned an inexact thread.id."
+						: "Codex thread/start returned an empty or invalid thread.id.",
+				);
 			}
 			const sessionTreeId = sanitizeOptional(threadObj.sessionId, 256);
 
@@ -1104,12 +1111,17 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							);
 						}
 						const turn = res.turn as Record<string, unknown>;
-						const turnId = sanitizeOptional(turn.id, 256);
+						// 001B-R4 (R3-F01): the dispatched turn is an identity, kept exactly. A turn that started under an id sanitising
+						// would change cannot be named, so the outcome is unknown, never a turn other than the one Codex started.
+						const startedTurn = codexExactIdentityV0(turn.id);
+						const turnId = startedTurn.value;
 						if (turnId === null) {
 							return this.#unknownOutcome(
 								"prompt",
 								dispatchedInstance,
-								"Codex turn/start returned an invalid turn.id.",
+								startedTurn.lossy
+									? "Codex turn/start returned an inexact turn.id."
+									: "Codex turn/start returned an invalid turn.id.",
 								dispatchedPromptEpoch,
 							);
 						}
@@ -1414,7 +1426,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
-				...codexRequestThreadFieldsV0(pending.parsed),
+				...codexRequestIdentityFieldsV0(pending.parsed),
 				turnId: pending.parsed.turnId,
 				itemId: pending.parsed.itemId,
 				requestId: authoritativeRequest.requestId,
@@ -1596,7 +1608,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				const shared = {
 					instanceId: this.#instanceId,
 					threadId: this.#threadId,
-					...codexRequestThreadFieldsV0(parsed),
+					...codexRequestIdentityFieldsV0(parsed),
 					turnId: parsed.turnId,
 					itemId: parsed.itemId,
 					requestId: parsed.requestId,
@@ -1642,7 +1654,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				threadId: this.#threadId,
 				// 001B-R2 (A1): the thread the request itself named, null when it named none (a non-interactive request without a thread
 				// reaches this path); never the session's own thread in its place.
-				...codexRequestThreadFieldsV0(parsed),
+				...codexRequestIdentityFieldsV0(parsed),
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -1699,7 +1711,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			const shared = {
 				instanceId: req.instanceId,
 				threadId: this.#threadId,
-				...codexRequestThreadFieldsV0(parsed),
+				...codexRequestIdentityFieldsV0(parsed),
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -2056,7 +2068,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							{
 								instanceId: this.#instanceId,
 								threadId: this.#threadId,
-								...codexRequestThreadFieldsV0(entry.parsed),
+								...codexRequestIdentityFieldsV0(entry.parsed),
 								turnId: entry.parsed.turnId,
 								itemId: entry.parsed.itemId,
 								requestId: reqId,
@@ -2828,7 +2840,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					{
 						instanceId: this.#instanceId,
 						threadId: this.#threadId,
-						...codexRequestThreadFieldsV0(entry.parsed),
+						...codexRequestIdentityFieldsV0(entry.parsed),
 						turnId: entry.parsed.turnId,
 						itemId: entry.parsed.itemId,
 						requestId: reqId,

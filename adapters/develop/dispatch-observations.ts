@@ -768,9 +768,11 @@ function between(a: EndoDevelopAdapterObservationV0 | null, b: EndoDevelopAdapte
  * receipt, no refusal code and no reason; a refused one only a refusal code (and perhaps a reason); an unknown one none of them.
  *
  * Codex adds its own adapter's acceptances, the only ones it has written since it was introduced (`b28292b6f3`): `turn-started`
- * with a turn (a prompt), `steered` (a steer) and `interrupt-accepted` (a stop), all without a receipt. Only `turn-started` starts the
- * turn this dispatch is about: a steer or an interrupt names a turn that was already running. This is the explicit compatibility policy:
- * every Codex outcome written since then fits it, so none is rejected for its age. Pi is held to the generic rules only.
+ * with a turn (a prompt), `steered` (a steer) and `interrupt-accepted` (a stop), all without a receipt. 001B-R4 (R3-F04): a steer and
+ * an interrupt name a turn too, the one they act on: the steer's from `turn/steer`'s required reply, the interrupt's from its target,
+ * so either without a turn is one the writer cannot write. Only `turn-started` starts the turn this dispatch is about: a steer or an
+ * interrupt names a turn that was already running. This is the explicit compatibility policy: every Codex outcome written since then
+ * fits it, so none is rejected for its age. Pi is held to the generic rules only.
  */
 export function endoAdapterOutcomeContractV0(o: EndoDevelopAdapterOutcomeV0): {
 	consistent: boolean;
@@ -786,9 +788,8 @@ export function endoAdapterOutcomeContractV0(o: EndoDevelopAdapterOutcomeV0): {
 	if (o.harnessFamily !== "codex" || o.status !== "accepted") return { consistent: true, startsTurn: false };
 	const codex =
 		o.receiptId === null &&
-		(o.disposition === "turn-started"
-			? o.turnId !== null
-			: o.disposition === "steered" || o.disposition === "interrupt-accepted");
+		o.turnId !== null &&
+		(o.disposition === "turn-started" || o.disposition === "steered" || o.disposition === "interrupt-accepted");
 	return { consistent: codex, startsTurn: codex && o.disposition === "turn-started" };
 }
 
@@ -858,7 +859,16 @@ export function readEndoAdapterDispatchEvidenceV0(
 	if (transport.state === "absent" && auth.state === "present") gaps.push("transport-outcome-absent");
 	if (transport.state === "damaged") gaps.push("transport-record-damaged");
 	// 001B-R3 (R2-2): an acceptance the writer can write, but not a prompt start (a Codex interrupt or steer): it names no new turn.
-	if (transport.state === "recorded" && transport.status === "accepted" && contract !== null && !contract.startsTurn)
+	// 001B-R4 (R3-F04): a Codex acceptance that started no turn (a steer or an interrupt). Pi's acceptances never name a turn, so
+	// this says nothing about them.
+	if (
+		transport.state === "recorded" &&
+		transport.status === "accepted" &&
+		contract !== null &&
+		!contract.startsTurn &&
+		auths.outcome.state === "present" &&
+		auths.outcome.record.harnessFamily === "codex"
+	)
 		gaps.push("transport-accepted-without-prompt-start");
 
 	// Declarations now, from the operator's coordination file; the assignment's fixed fields there are the reference for the records.

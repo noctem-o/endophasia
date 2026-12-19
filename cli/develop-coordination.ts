@@ -486,16 +486,21 @@ function assignEvidence(argv: readonly string[]): void {
 					// 001B-R2 (A4): a verified stream whose history could not all be interpreted.
 					interp.state !== "incomplete"
 						? ""
-						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) not joined to one request${
+						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) not shown on a listed request${
 								interp.contradictedRequests === 0
 									? ""
-									: `, ${interp.contradictedRequests} request(s) whose thread contradicts the authorisation`
+									: `, ${interp.contradictedRequests} request(s) whose thread contradicts the authorisation or whose coordinates contradict their record`
+							}${
+								// 001B-R4 (R3-F02): decisions that disagree about one request.
+								(interp.disputedRequests ?? 0) === 0 ? "" : `, ${interp.disputedRequests} DISPUTED request(s)`
 							}${
 								interp.unmatchedDecisions.some((d) => d.relevance === "uncertain-late")
 									? ", one or more LATE and possibly this attempt's"
 									: ""
 							}${
-								interp.unmatchedDecisions.some((d) => d.resolution === "accepted")
+								// 001B-R4 (I3): an acceptance claimed off a listed request, or inside a disputed one, is said.
+								interp.unmatchedDecisions.some((d) => d.resolution === "accepted") ||
+								native.requests.some((r) => r.resolution === "disputed" && r.acceptanceClaimed === true)
 									? ", one or more ACCEPTED"
 									: ""
 							}): the list does not show what was or was not asked`

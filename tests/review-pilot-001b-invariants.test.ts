@@ -296,6 +296,23 @@ function writeStore(records: readonly WrittenV0[]): string {
 	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 	const store = openTestLegacyStoreV0(root);
 	try {
+		// The session's first record, so that a scenario with no native records is an empty stream, not an absent one.
+		live += 1;
+		const first = live;
+		store.ingest(
+			buildCodexCanonicalEventV0({
+				context: {
+					attachment: ATTACHMENT,
+					instanceId: "synthetic",
+					threadId: FAKE_THREAD,
+					nextSequence: () => first,
+					nextLive: () => first,
+					now: () => new Date(1_000).toISOString(),
+				},
+				kind: "codex.thread-started",
+				payload: { instanceId: "a", threadId: FAKE_THREAD },
+			}),
+		);
 		for (const r of records) {
 			live += 1;
 			const n = live;
@@ -423,20 +440,19 @@ function provenUnrelatedLate(
 
 /**
  * I3: when an acceptance claim may be left out of what the operator is told. Recorded before the window, proven unrelated by its own
- * coordinates, or (an approximation of the join that only permits) answering the one request of its instance and id, which is itself
- * later and proven unrelated.
+ * coordinates, or answering a request of its instance and id that was recorded before the window (001B-R2 A4: that exchange began
+ * before the authorisation) or is itself later and proven unrelated. The last two stand in for the reader's join and only permit:
+ * any request of the same instance and id qualifies, whether or not the reader could join the decision to it.
  */
 function acceptanceExcludable(s: ScenarioV0, d: DecisionSpecV0): boolean {
 	if (d.at < FROM) return true;
 	if (provenUnrelatedLate(s, d)) return true;
-	if (d.at <= TO) return false;
-	const same = s.requests.filter((q) => q.instance === d.instance && q.id === d.id && d.id !== null);
-	const [only] = same;
-	return (
-		same.length === 1 &&
-		only !== undefined &&
-		only.turn !== "lossy" &&
-		provenUnrelatedLate(s, { ...only, turn: only.turn })
+	return s.requests.some(
+		(q) =>
+			d.id !== null &&
+			q.instance === d.instance &&
+			q.id === d.id &&
+			(q.at < FROM || (d.at > TO && q.turn !== "lossy" && provenUnrelatedLate(s, { ...q, turn: q.turn }))),
 	);
 }
 
@@ -453,6 +469,8 @@ interface StatsV0 {
 	reorderedCases: number;
 	disputedRows: number;
 	storesDigested: number;
+	identityGridRows: number;
+	orphanGridRecords: number;
 }
 
 function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean): void {
@@ -543,6 +561,8 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 		reorderedCases: 0,
 		disputedRows: 0,
 		storesDigested: 0,
+		identityGridRows: 0,
+		orphanGridRecords: 0,
 	};
 
 	for (const seed of SEEDS)
@@ -617,6 +637,106 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 				}
 	});
 
+	it("exhaustively (I1, I2): a request is this turn's exactly when every one of its identity coordinates agrees", () => {
+		// Every combination of one request's coordinates, under every binding and dispatched turn. Requests carry their own ids and no
+		// decisions, so each row depends on its own record alone, and one store holds every combination.
+		let n = 0;
+		for (const auth of ["local", "ambiguous", "none"] as const)
+			for (const dispatch of ["t", null] as const) {
+				const specs: RequestSpecV0[] = [];
+				for (const instance of ["a", "b", null] as const)
+					for (const turn of ["t", "u", null, "lossy"] as const)
+						for (const run of ["agrees", "other", "absent"] as const)
+							for (const requestThread of ["exact", "foreign", "alias", "historical", "lossy", "null"] as const)
+								for (const recordThread of ["ours", "foreign"] as const)
+									for (const eventSession of ["record", "other", "absent"] as const)
+										specs.push({
+											at: 2_500,
+											instance,
+											id: "r",
+											turn,
+											run,
+											requestThread,
+											recordThread,
+											eventSession,
+										});
+				const s: ScenarioV0 = { auth, dispatch, requests: [], decisions: [] };
+				const records = specs.map((q, i) => ({
+					...requestRecord(s, q),
+					payload: { ...requestRecord(s, q).payload, requestId: `r${i}` },
+				}));
+				const root = writeStore(records);
+				const r = readEndoNativeEscalationRequestsV0({
+					root,
+					attachmentId: ATTACHMENT,
+					instanceId: "a",
+					turnId: dispatch,
+					session: sessionOf(auth),
+					fromMs: FROM,
+					toMs: TO,
+				});
+				expect(r.requests).toHaveLength(specs.length);
+				for (const row of r.requests) {
+					const q = specs[Number(row.requestId.slice(1))] as RequestSpecV0;
+					n += 1;
+					expect(row.attribution === "this-turn", `${auth}/${dispatch} ${JSON.stringify(q)}`).toBe(
+						identityAgrees({ ...s, dispatch }, q),
+					);
+				}
+				stats.identityGridRows += r.requests.length;
+				stats.thisTurnRows += r.requests.filter((x) => x.attribution === "this-turn").length;
+			}
+		expect(n).toBe(3 * 2 * 3 * 4 * 3 * 6 * 2 * 3);
+	});
+
+	it("exhaustively (I3): a lone acceptance is kept, or excluded only when its own coordinates prove it", () => {
+		// Every combination of one orphan acceptance's coordinates and time, each with its own id, in one store per dispatched turn.
+		let n = 0;
+		for (const dispatch of ["t", null] as const) {
+			const specs: DecisionSpecV0[] = [];
+			for (const at of [1_500, 2_000, 3_000, 4_000, 4_001, 4_500] as const)
+				for (const instance of ["a", "b", null] as const)
+					for (const turn of ["t", "u", null] as const)
+						for (const run of ["agrees", "other", "absent"] as const)
+							for (const eventSession of ["record", "other", "absent"] as const)
+								for (const kind of ["accept", "notice-accepted"] as const)
+									specs.push({ at, instance, id: "r", turn, kind, run, eventSession, thread: "copy" });
+			const s: ScenarioV0 = { auth: "local", dispatch, requests: [], decisions: [] };
+			const records = specs.map((d, i) => ({
+				...decisionRecord(s, d),
+				payload: { ...decisionRecord(s, d).payload, requestId: `d${i}` },
+			}));
+			const root = writeStore(records);
+			const r = readEndoNativeEscalationRequestsV0({
+				root,
+				attachmentId: ATTACHMENT,
+				instanceId: "a",
+				turnId: dispatch,
+				session: sessionOf("local"),
+				fromMs: FROM,
+				toMs: TO,
+			});
+			const kept = new Set(r.interpretation.unmatchedDecisions.map((u) => u.requestId));
+			const account = r.interpretation.decisionAccount;
+			expect(account.records).toBe(specs.length);
+			expect(
+				account.onListedRows +
+					account.standalone +
+					account.notices +
+					account.beforeWindow +
+					account.provenUnrelated,
+			).toBe(specs.length);
+			for (const [i, d] of specs.entries()) {
+				n += 1;
+				const excludable = d.at < FROM || provenUnrelatedLate({ ...s, dispatch }, d);
+				// Kept exactly when it may concern this dispatch: nothing that may is lost, and nothing proven unrelated is kept.
+				expect(kept.has(`d${i}`), `${dispatch} ${JSON.stringify(d)}`).toBe(!excludable);
+			}
+			stats.orphanGridRecords += specs.length;
+		}
+		expect(n).toBe(2 * 6 * 3 * 3 * 3 * 3 * 2);
+	});
+
 	it("is not vacuous: the domain reaches every kind of outcome the properties speak of", () => {
 		if (process.env.ENDO_R4_STATS !== undefined)
 			writeFileSync(
@@ -632,6 +752,8 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 		expect(stats.reorderedCases).toBeGreaterThan(0);
 		expect(stats.disputedRows).toBeGreaterThan(0);
 		expect(stats.storesDigested).toBeGreaterThan(0);
+		expect(stats.identityGridRows).toBe(7_776);
+		expect(stats.orphanGridRecords).toBe(1_944);
 	});
 });
 

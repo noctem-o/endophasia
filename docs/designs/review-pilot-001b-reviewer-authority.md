@@ -324,19 +324,22 @@ keeps.
     Only `turn-started` starts the turn the native evidence is attributed to; a writer-compatible steer or interrupt stays `recorded` /
     `accepted`, names no turn, and adds `transport-accepted-without-prompt-start`. Compatibility policy: every outcome these writers
     have produced fits, so no legitimate historical record is rejected; Pi is held to the generic rules only (its receipts and its own
-    acknowledgements are untouched).
+    acknowledgements are untouched). *Qualified in 001B-R4 (R3-F04): a Codex steer or interrupt without a turn still read as accepted,
+    and a legitimate Pi prompt got the Codex non-start gap.*
 *   **R2-3 (P2), joins and missing decisions.** Cross-window lookup is kept, but a decision joins a request only when they share a
     known instance and request id, every coordinate both know agrees (turn, session thread, method, request thread and its lossy
     marker; a field an older record lacks is not a disagreement), and exactly one request qualifies. Otherwise a decision is kept, with
     no turn, and a `cause`: `no-request`, `identity-unusable` (no instance), `identity-conflict` or `ambiguous`. Gaps
     `native-decision-without-request` or `native-decision-contradicts-request`, plus `native-escalation-accepted` for an acceptance, so
-    a contradictory join can no longer hide one. A decision without a resolution the adapter writes is `decision-unreadable` (never
+    a contradictory join can no longer hide one. *Qualified in 001B-R4 (R3-F02): it still could. The first decision about a request won,
+    and a decision whose event named another session still joined.* A decision without a resolution the adapter writes is `decision-unreadable` (never
     `cancelled`), counted as malformed, and the request's resolution is not recorded. Server notices still never count as decisions.
 *   **R2-4 (P2), late relevance.** A later record is proven unrelated only by a known other instance, or by this instance with a known
     turn other than a known dispatched turn. A missing coordinate on either side, including a dispatched turn that is not known,
     proves nothing: the decision is kept as `uncertain-late`, with no turn (gap `native-decision-relevance-uncertain`). Matching ones
     are `matching-late`. This is intentionally broader than turn-level attribution: it can warn about a session-level decision that
-    was not this attempt's, and says so.
+    was not this attempt's, and says so. *Qualified in 001B-R4 (R3-F03): only for decisions joined to no request. A decision joined to
+    a later request that was not listed was dropped with it, and a contradicted turn could prove a record unrelated.*
 *   **Wording.** The CLI says "session-level (not attributable to this turn)", not "not this turn's", since an unestablished or unbound
     thread is unknown, not foreign.
 
@@ -366,6 +369,58 @@ adapter's identity parsing. They are not a new architecture, and they grant noth
 *   **I6, completeness.** The history is `complete` only when no relevant contradiction, dispute, malformed record or record that could
     not be placed remains.
 *   **I7, no authority.** The reader opens the store read-only and its results gate nothing they did not gate before.
+
+Where each invariant is kept:
+
+| Invariant | Location |
+| --- | --- |
+| I1 | `threadOf`, `turnOf`, the `attribution` rule (`native-escalation-evidence.ts`); `endoAdapterOutcomeContractV0` for the turn's source |
+| I2 | `codexExactIdentityV0` (`native-approvals.ts`), used by the request parser, `thread/start` and `turn/start` (`develop-adapter.ts`); `authorisedThread` and exact raw comparison in `threadOf` |
+| I3 | the decision loop and `decisionAccount`; `placementOf`; gaps `native-escalation-accepted`, `native-decision-of-unlisted-request`; the CLI's ACCEPTED |
+| I4 | the row's decision set: `signature`, `disputed`, `disputedRequests`; gap `native-decision-disputed` |
+| I5 | `knownTurnOf` (a contradicted turn proves nothing); `consistent` (a decision whose coordinates disagree joins nothing) |
+| I6 | `interpretation.state`: malformed, contradicted, disputed and standalone records all leave it `incomplete` |
+| I7 | `readEndoEventStoreV0` (read-only); the reader's results feed only `readEndoAdapterDispatchEvidenceV0` and the CLI |
+
+*   **R3-F01 (P1), positive attribution.** Raw threads are compared exactly. A hash-form authorised coordinate
+    (`endo.session.codex.sha256-<48 hex>`), which a literal thread of that name also has, names no thread exactly: every request under
+    it is `unbound`, never owned. Each record's event coordinates must be the ones its writer derives from its payload: the session
+    coordinate from the session thread, the run coordinate from the turn (both since `b28292b6f3`). Otherwise its `thread` or new `turn`
+    is `contradicted`, the request is session-level, and the history is `incomplete` (gap `native-request-turn-contradicted`). Turn
+    identifiers are kept exactly, as thread identifiers already were. A request's padded turn is null with `turnIdLossy: true`
+    (`turn: "inexact"`, gap `native-request-turn-inexact`). A `turn/start` reply with an inexact turn id is an `unknown` outcome. A
+    `thread/start` reply with an inexact thread id opens no session.
+*   **R3-F02 (P1), decision sets.** Each listed request is read with every record joined to it. A record's shape is checked against its
+    writers. Codex's notice is a `runtime-fact` cancellation with `server-resolved` and no reply. An adapter decision is an
+    `authority-decision`: an acceptance without a code, or a decline or cancellation with one. Anything else is malformed: counted,
+    kept, and never a notice. Notices aside, records that are not all one decision make the request `disputed`, in any order. The row
+    then has no code, `disputedRequests` counts it, and gap `native-decision-disputed` is raised. `acceptanceClaimed` reports any record
+    that says accepted, and raises `native-escalation-accepted` whatever the row's resolution. A decision joins only when its own event
+    coordinates agree with its payload and with the request's.
+*   **R3-F03 (P1), late decisions after joining.** A decision joined to a later request that is not listed is no longer dropped with
+    it. It is kept (`cause: "request-not-listed"`, gap `native-decision-of-unlisted-request`) unless the decision or that request is
+    proven unrelated. A contradicted turn never proves anything unrelated. Each record is counted exactly once in `decisionAccount`.
+    The 001B-R2 A4 exclusion is kept: a decision answering a request recorded before the window is not this dispatch's, and is counted
+    under `beforeWindow`.
+*   **R3-F04 (P2), outcomes.** A Codex `steered` or `interrupt-accepted` outcome must name its turn, as its writer always does
+    (`turn/steer`'s required reply, and the interrupt's target). `transport-accepted-without-prompt-start` is raised for Codex outcomes
+    only, so a Pi prompt (`started`, no turn) gets no Codex gap.
+*   **Historical compatibility.** Every check is a writer's contract from before native records existed (`b28292b6f3`, `7d01719597`)
+    or a field's absence that older records always had. Older records lack `turnIdLossy` and read as exact. Records without `reply`
+    are still decisions. A `requestThreadId`-less record is still `unestablished`. Two cases do read differently. A session whose
+    real thread id is outside the coordinate alphabet now reads as `unbound`, since its coordinate is hash-form; real Codex thread ids
+    are UUIDs. A session started with an inexact thread or turn id is now refused or unknown instead of trimmed.
+*   **Verification.** Astra's reproductions are behavioural tests, committed failing before the fix. A bounded, deterministic property
+    test (`tests/review-pilot-001b-invariants.test.ts`) adds the following. Three fixed seeds generate 700 scenarios each over
+    bindings, dispatched turns, duplicate and cross-instance requests, decisions of eight kinds (including malformed and notice-coded
+    ones), coordinates that agree, contradict or are absent, and window-boundary times. Each scenario is checked for I1, I3, I4 (by
+    reversing the decisions' order), I6 and I7 (every tenth store is digested before and after the read). Four exhaustive grids follow.
+    Every ordered pair of decision kinds is tried under each binding (192). Every combination of one request's identity coordinates
+    is tried (7,776), each this turn's exactly when all agree. Every lone acceptance's coordinates and time are tried (1,944), each
+    kept exactly when not proven unrelated. All 672 combinations of an outcome's fields are tried against the writers' table. It is
+    evidence over those cases, not a proof. Not explored: unreadable event times, more than two requests or three decisions per
+    scenario, other native methods, and legacy-only stores whose attachment stream is missing.
+
 
 ## Independent audit requirements
 

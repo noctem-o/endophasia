@@ -50,6 +50,13 @@
   match its writer's contract (Codex: prompt start, steer or interrupt, no receipt; no reason), and only a prompt start names the turn;
   decisions join only a consistent request, and a missing resolution is unreadable, not cancelled; a late decision on the authorised
   instance is kept as uncertain when it cannot be proven unrelated.
+  **001B-R4 (Astra's R3 acceptance audit):** seven evidence invariants are stated and tested together (a bounded deterministic property
+  test over fixed seeds, and exhaustive grids); raw thread and turn identifiers are compared exactly, a hash-form authorised coordinate
+  owns nothing, and an event coordinate that contradicts its record makes the request session-level and the history incomplete;
+  inexact turn and thread ids from Codex are never identities; every decision about a request is read, and differing ones are
+  `disputed` in any order, with any acceptance said; notice-coded records that are not Codex's notice are malformed; a decision whose
+  request is not listed is kept unless proven unrelated, and every resolution record is accounted for once; Codex steers and interrupts
+  must name their turn, and the non-start gap is Codex's only.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

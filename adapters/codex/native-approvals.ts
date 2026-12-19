@@ -52,7 +52,10 @@ export interface ParsedCodexServerRequestV0 {
 	readonly threadId: string | null;
 	/** Whether the request named a thread that could not be kept exactly (see `threadId`). Never the owned thread. */
 	readonly threadIdLossy: boolean;
+	/** 001B-R4 (R3-F01): the turn the request named, kept exactly as `threadId` is; null when it named none or could not be kept. */
 	readonly turnId: string | null;
+	/** Whether the request named a turn that could not be kept exactly. Never the dispatched turn. */
+	readonly turnIdLossy: boolean;
 	readonly itemId: string | null;
 	readonly nativeMethod: string;
 	readonly approvalKind: EndoAdapterNativeApprovalKindV0;
@@ -95,23 +98,31 @@ const optStr = (value: unknown, max = 256): string | null => {
 
 /**
  * 001B-R3 (R2-1): an opaque identifier, kept apart from display sanitising. A string that sanitising would not change is kept
- * exactly; one it would change is lossy; an empty or non-string value names nothing.
+ * exactly; one it would change is lossy; an empty or non-string value names nothing. 001B-R4 (R3-F01): used for every Codex thread
+ * and turn identifier that identity is established from (requests, thread/start, turn/start).
  */
-const exactIdentity = (value: unknown, max = 256): { value: string | null; lossy: boolean } => {
+export const codexExactIdentityV0 = (value: unknown, max = 256): { value: string | null; lossy: boolean } => {
 	if (typeof value !== "string" || value.length === 0) return { value: null, lossy: false };
 	return value.length <= max && sanitize(value, max) === value
 		? { value, lossy: false }
 		: { value: null, lossy: true };
 };
 
-/** The fields every native request and resolution record carries for the thread the request named (001B-R2 A1, 001B-R3 R2-1). */
-export function codexRequestThreadFieldsV0(parsed: {
+/**
+ * The identity fields every native request and resolution record carries: the thread the request named (001B-R2 A1, 001B-R3 R2-1),
+ * and (001B-R4 R3-F01) a marker when the turn it named could not be kept exactly (the record's `turnId` is then null).
+ */
+export function codexRequestIdentityFieldsV0(parsed: {
 	readonly threadId: string | null;
 	readonly threadIdLossy: boolean;
-}): { requestThreadId: string | null; requestThreadIdLossy?: true } {
-	return parsed.threadIdLossy
-		? { requestThreadId: null, requestThreadIdLossy: true }
-		: { requestThreadId: parsed.threadId };
+	readonly turnIdLossy: boolean;
+}): { requestThreadId: string | null; requestThreadIdLossy?: true; turnIdLossy?: true } {
+	return {
+		...(parsed.threadIdLossy
+			? { requestThreadId: null, requestThreadIdLossy: true as const }
+			: { requestThreadId: parsed.threadId }),
+		...(parsed.turnIdLossy ? { turnIdLossy: true as const } : {}),
+	};
 }
 
 export function codexServerRequestIdStringV0(id: CodexJsonRpcIdV0): string {
@@ -136,10 +147,12 @@ export function parseCodexServerRequestV0(args: {
 	const params = isRecord(request.params) ? request.params : {};
 	const requestId = `${codexServerRequestIdStringV0(request.id)}${sequence === undefined ? "" : `:${sequence}`}`;
 	// `conversationId` is the older name, used only when `threadId` names nothing.
-	const namedThread = exactIdentity(params.threadId);
-	const thread = namedThread.value === null && !namedThread.lossy ? exactIdentity(params.conversationId) : namedThread;
+	const namedThread = codexExactIdentityV0(params.threadId);
+	const thread =
+		namedThread.value === null && !namedThread.lossy ? codexExactIdentityV0(params.conversationId) : namedThread;
 	const threadId = thread.value;
-	const turnId = optStr(params.turnId, 256);
+	const turn = codexExactIdentityV0(params.turnId);
+	const turnId = turn.value;
 	const itemId = optStr(params.itemId, 256) ?? optStr(params.callId, 256);
 
 	let approvalKind: EndoAdapterNativeApprovalKindV0 = "unknown";
@@ -258,6 +271,7 @@ export function parseCodexServerRequestV0(args: {
 		threadId,
 		threadIdLossy: thread.lossy,
 		turnId,
+		turnIdLossy: turn.lossy,
 		itemId,
 		nativeMethod: sanitize(request.method, 128),
 		approvalKind,

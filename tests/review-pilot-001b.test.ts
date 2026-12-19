@@ -1889,7 +1889,17 @@ describe("REVIEW-PILOT-001B-R2 A4: a stream read whole is not a history read who
 			malformedRequests: 0,
 			malformedResolutions: 0,
 			contradictedRequests: 0,
+			// 001B-R4: the new counts, and where each record went (the early decision answers a pre-window request).
+			disputedRequests: 0,
 			unmatchedDecisions: [],
+			decisionAccount: {
+				records: 2,
+				onListedRows: 0,
+				standalone: 0,
+				notices: 1,
+				beforeWindow: 1,
+				provenUnrelated: 0,
+			},
 		});
 		const gaps = endoNativeEscalationGapsV0(evidenceOf(r));
 		expect(gaps).not.toContain("native-evidence-semantically-incomplete");
@@ -2381,7 +2391,17 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 			malformedRequests: 0,
 			malformedResolutions: 0,
 			contradictedRequests: 0,
+			// 001B-R4: the new counts, and where each record went (the cross-window decision and notice answer a pre-window request).
+			disputedRequests: 0,
 			unmatchedDecisions: [],
+			decisionAccount: {
+				records: 4,
+				onListedRows: 2,
+				standalone: 0,
+				notices: 1,
+				beforeWindow: 1,
+				provenUnrelated: 0,
+			},
 		});
 		expect(r.requests.map((x) => [x.requestId, x.resolution])).toEqual([
 			["h", "policy-refused"],
@@ -2643,6 +2663,20 @@ describe("REVIEW-PILOT-001B-R4 R3-F02: every decision about a request is read, a
 		expect(forged.r.interpretation).toMatchObject({ state: "incomplete", malformedResolutions: 1 });
 	});
 
+	it("the operator's reading says a request is disputed, and that a record about it says accepted", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const req = nativeRequest({ instanceId, turnId, requestId: "disputed" });
+		const now = Date.now();
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: now, payload: req },
+			{ kind: "resolved", atMs: now, payload: nativeResolution(req, { resolution: "declined", reply: "sent" }) },
+			{ kind: "resolved", atMs: now, payload: nativeResolution(req, { resolution: "accepted", reply: "sent" }) },
+		]);
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toMatch(/1 disputed/);
+		expect(words).toMatch(/HISTORY INCOMPLETE \(.*1 DISPUTED request\(s\).*one or more ACCEPTED\)/);
+	});
+
 	it("control: Codex's own notice, as its writer writes it, is a notice and nothing more", () => {
 		const notice = nativeResolution(q, { resolution: "cancelled", code: "server-resolved" });
 		const { r } = readR4([
@@ -2706,21 +2740,17 @@ describe("REVIEW-PILOT-001B-R4 R3-F03: a decision joined to a request that is no
 		expect(gaps).toContain("native-escalation-accepted");
 	});
 
-	it("a decision in the window that answers a request from before it is kept; one wholly before the window is excluded", () => {
-		const early = readR4([
-			{ kind: "requested", atMs: 1_500, payload: a },
-			{ kind: "resolved", atMs: 2_500, payload: accepted(a) },
-		]);
-		expect(early.r.interpretation.unmatchedDecisions).toMatchObject([
-			{ resolution: "accepted", cause: "request-before-window", relevance: "window" },
-		]);
-		expect(early.gaps).toContain("native-escalation-accepted");
-		const before = readR4([
-			{ kind: "requested", atMs: 1_500, payload: a },
-			{ kind: "resolved", atMs: 1_600, payload: accepted(a) },
-		]);
-		expect(before.r.interpretation).toMatchObject({ state: "complete", unmatchedDecisions: [] });
-		expect(before.r.interpretation.decisionAccount).toMatchObject({ records: 1, beforeWindow: 1 });
+	it("a decision answering a request from before the window is excluded for that stated reason, and counted once", () => {
+		// 001B-R2 A4 and the 001B-R3 cross-window control: that exchange began before the authorisation.
+		for (const decidedAt of [2_500, 1_600]) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 1_500, payload: a },
+				{ kind: "resolved", atMs: decidedAt, payload: accepted(a) },
+			]);
+			expect(r.interpretation, String(decidedAt)).toMatchObject({ state: "complete", unmatchedDecisions: [] });
+			expect(r.interpretation.decisionAccount, String(decidedAt)).toMatchObject({ records: 1, beforeWindow: 1 });
+			expect(gaps, String(decidedAt)).not.toContain("native-escalation-accepted");
+		}
 	});
 
 	it("controls: a proven-unrelated later pair is excluded for that reason; a listed later pair is counted once, on its row", () => {

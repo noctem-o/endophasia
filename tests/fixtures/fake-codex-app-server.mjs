@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const argv = process.argv.slice(2);
@@ -341,6 +341,23 @@ function handleMessage(msg) {
 			const env = { ...process.env, GIT_AUTHOR_NAME: "fake codex", GIT_AUTHOR_EMAIL: "fake@codex.invalid", GIT_COMMITTER_NAME: "fake codex", GIT_COMMITTER_EMAIL: "fake@codex.invalid" };
 			spawnSync("git", ["-C", threadCwd, "add", "BUILT-BY-FAKE-CODEX.md"], { env });
 			spawnSync("git", ["-C", threadCwd, "commit", "-q", "-m", `fake codex turn ${turnSeq}`], { env });
+		}
+		if (scenarios.has("reviewer-write")) {
+			// REVIEW-PILOT-001A: a reviewer that writes although its sandbox was reported read-only. A real write by this process, which
+			// Endophasia does not confine: test-only, and the point is that only an observation can show it afterwards.
+			writeFileSync(join(threadCwd, "REVIEWER-WROTE.md"), `turn ${turnSeq}\n`);
+		}
+		if (scenarios.has("reviewer-transient-write")) {
+			// REVIEW-PILOT-001A: writes made and undone within the turn, so two snapshots read the same. The log, outside the worktree, is the
+			// negative control's proof that the writes happened.
+			const transient = join(threadCwd, "REVIEWER-TRANSIENT.md");
+			writeFileSync(transient, "transient\n");
+			const readme = join(threadCwd, "README.md");
+			const before = readFileSync(readme);
+			writeFileSync(readme, "rewritten by the reviewer\n");
+			writeFileSync(readme, before);
+			rmSync(transient);
+			if (process.env.FAKE_CODEX_WRITE_LOG) appendFileSync(process.env.FAKE_CODEX_WRITE_LOG, `wrote-and-undid ${transient} ${readme}\n`);
 		}
 		if (scenarios.has("turn-start-invalid-after-complete") && turnSeq === 1) {
 			activeTurnId = null;

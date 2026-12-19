@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Added
+- **REVIEW-PILOT-001A: controller-observed reviewer evidence** (stacked on ENDOPHASIA-DISPATCH-001, #228). A governed `dispatch`
+  from a Pi or Codex terminal now records, once each and bound to its authorisation, what Git showed of the authorised worktree
+  after commitment (`pre-transport`) and after the harness write (`post-transport`); `endo assign observe --attempt <id>` records
+  it once more after the run, at the operator's command. `endo assign evidence --attempt <id>` reads declared intent, controller
+  observations, enforcement (always `not-established`: no write boundary is observed for either harness), the harness's own sandbox
+  report, advisory reviews and the task's status apart, with gaps and what is not established. `endo review record --attempt`
+  references the dispatch's observations when they are bound to its authorisation and name the reviewed candidate. Records live in
+  `develop/adapter-observations/`; no existing record changed. After an independent audit: writes are no longer hidden by a submodule,
+  hidden index entries or a truncated list, a branch switch is a change, a write after the send is seen when pre-transport is unusable,
+  records are checked against the assignment's fixed fields, conflicting transport records read as damaged, and a revoked assignment
+  aborts before any Git read, whose wait is bounded by the authority window. After a second-pass audit (R2), one binding check is
+  shared by the dispatcher, `endo assign observe`, the reading and `endo review record --attempt`. A review now references only fully
+  verified records (target commit/tree/repository, declared access and the authorisation's assignment, project and worktree included).
+  A sibling's evidence stays usable after its worktree is unregistered, labelled `repository-unverified` with the gap
+  `repository-identity-unavailable` rather than `mismatch`. An abort record naming another assignment reads as damaged.
+  [Design](docs/designs/review-pilot-001a-reviewer-evidence.md).
+
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and
   [docs/quickstart.md](docs/quickstart.md) now cover `main` through `2712826c17`: Claude Code over ACP, session information and opt-in

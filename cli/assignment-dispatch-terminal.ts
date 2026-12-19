@@ -13,8 +13,12 @@ import {
 	type EndoAssignmentDispatchPlanV0,
 	type EndoAssignmentReadOnlyObserverV0,
 } from "../adapters/develop/assignment-dispatch.ts";
+import type { EndoDispatchObserverV0 } from "../adapters/develop/dispatch-observations.ts";
+import { GitRevisionObserverV0 } from "../adapters/git/revision-observer.ts";
+import { gitStateReaderV0 } from "../adapters/git/state-observer.ts";
 import { endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
 import type { EndoDevelopLiveAdapterV0 } from "../runtime/contracts/develop-adapter.ts";
+import { takeEndoStateObservationV0 } from "../runtime/contracts/develop-observations.ts";
 import { DevelopAttemptRoutesStoreV0 } from "../storage/develop-attempt-routes.ts";
 
 export const ENDO_TERMINAL_DISPATCH_USAGE_V0 =
@@ -109,6 +113,15 @@ export function endoCodexReadOnlyObserverV0(
 }
 
 /**
+ * The controller's Git observer for dispatches from a terminal (REVIEW-PILOT-001A): the hardened, read-only state reader
+ * (adapters/git/state-observer.ts), bounded in time. It observes the authorised worktree's top only; it runs no hook and writes nothing.
+ */
+export function endoTerminalDispatchObserverV0(version: string, timeoutMs = 30_000): EndoDispatchObserverV0 {
+	const reader = gitStateReaderV0(new GitRevisionObserverV0());
+	return { version, take: (directory) => takeEndoStateObservationV0(reader, directory, { timeoutMs }) };
+}
+
+/**
  * One terminal question: the caller writes `text`, reads ONE answer line on this terminal, and returns it, or null when the question
  * ended without an answer (cancelled, shutting down, or out of time). The caller serialises it with its other questions.
  */
@@ -124,6 +137,8 @@ export async function runEndoTerminalDispatchV0(options: {
 	signal: AbortSignal;
 	/** This session's own read-only observation (Codex); a harness with none (Pi) passes nothing. */
 	observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
+	/** The controller's Git observer: pre-transport and post-transport observations are recorded when it is given. */
+	observe?: EndoDispatchObserverV0;
 	approvalWindowMs?: number;
 	now?: () => number;
 }): Promise<EndoAssignmentDispatchOutcomeV0> {
@@ -162,6 +177,7 @@ export async function runEndoTerminalDispatchV0(options: {
 		attemptId: options.attemptId,
 		adapter: options.adapter,
 		...(options.observeReadOnly === undefined ? {} : { observeReadOnly: options.observeReadOnly }),
+		...(options.observe === undefined ? {} : { observe: options.observe }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		approve: async (plan) => {
 			if (options.signal.aborted) return { approved: false, reason: "aborted" };
@@ -197,6 +213,11 @@ export function endoTerminalDispatchReportV0(
 	if ("outcomeRecord" in outcome) summary.outcomeRecorded = outcome.outcomeRecord !== null;
 	if ("transportOutcome" in outcome && outcome.transportOutcome.status === "accepted")
 		summary.disposition = outcome.transportOutcome.disposition;
+	if ("observations" in outcome)
+		summary.observations = {
+			preTransport: outcome.observations.preTransport,
+			postTransport: outcome.observations.postTransport,
+		};
 	if ("reason" in outcome && typeof outcome.reason === "string") summary.reason = clip(outcome.reason, 256);
 	if ("detail" in outcome && typeof outcome.detail === "string") summary.detail = clip(outcome.detail, 512);
 	const json = JSON.stringify({ dispatch: summary });
@@ -221,6 +242,13 @@ export function endoTerminalDispatchReportV0(
 					? "The attempt's route was claimed, so it will not be sent again."
 					: "Nothing was sent."
 			}`;
+	}
+	if ("observations" in outcome && (outcome.status === "accepted" || outcome.status === "unknown")) {
+		const o = outcome.observations;
+		words +=
+			o.preTransport === "created" && o.postTransport === "created"
+				? ` The worktree was observed before and after the send. After the run, \`endo assign observe --attempt ${attempt}\` records its state then; \`endo assign evidence --attempt ${attempt}\` reads what was and was not observed. No write boundary was observed.`
+				: ` The worktree's Git state was NOT recorded at every point (before the send: ${o.preTransport}; after it: ${o.postTransport}): what is missing stays unknown.`;
 	}
 	return { json, words };
 }

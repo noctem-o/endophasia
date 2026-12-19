@@ -66,6 +66,8 @@ export interface GitRunV0 {
 	notFound: boolean;
 	/** Git's stderr, for classification only. */
 	stderr: string;
+	/** Stopped by the caller's signal (REVIEW-PILOT-001B): not started, or killed and then reaped. */
+	aborted?: boolean;
 }
 
 export interface GitRunLimitsV0 {
@@ -76,7 +78,17 @@ export interface GitRunLimitsV0 {
 /** The one way a Git process is run. Tests replace it; production uses `runGitV0`. */
 export type GitRunnerV0 = (
 	args: readonly string[],
-	options: { cwd: string; env: Record<string, string>; limits: GitRunLimitsV0; gitPath: string },
+	options: {
+		cwd: string;
+		env: Record<string, string>;
+		limits: GitRunLimitsV0;
+		gitPath: string;
+		/**
+		 * REVIEW-PILOT-001B: on abort the child is killed (SIGKILL) and the run resolves only on `close`, so the child has exited and been
+		 * reaped. A process the child started itself (a submodule's Git) is not reached.
+		 */
+		signal?: AbortSignal;
+	},
 ) => Promise<GitRunV0>;
 
 /** Overrides that apply to every read, whatever the repository's configuration says. */
@@ -272,8 +284,20 @@ export function selectPatchesV0(text: string, header: string): string | null {
 /** Arguments that precede every read's own: no pager, no lock, literal pathspecs. */
 export const GIT_PREFIX_V0 = ["--no-pager", "--no-optional-locks", "--literal-pathspecs"] as const;
 
-export const runGitV0: GitRunnerV0 = (args, { cwd, env, limits, gitPath }) =>
+export const runGitV0: GitRunnerV0 = (args, { cwd, env, limits, gitPath, signal }) =>
 	new Promise((resolve) => {
+		if (signal?.aborted === true) {
+			resolve({
+				code: null,
+				stdout: Buffer.alloc(0),
+				truncated: false,
+				timedOut: false,
+				notFound: false,
+				stderr: "",
+				aborted: true,
+			});
+			return;
+		}
 		let child: ReturnType<typeof spawn>;
 		try {
 			child = spawn(gitPath, [...args], {
@@ -300,10 +324,16 @@ export const runGitV0: GitRunnerV0 = (args, { cwd, env, limits, gitPath }) =>
 		let timedOut = false;
 		let notFound = false;
 		let stderr = "";
+		let aborted = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
 			child.kill("SIGKILL");
 		}, limits.timeoutMs);
+		const onAbort = () => {
+			aborted = true;
+			child.kill("SIGKILL");
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
 		child.stdout?.on("data", (chunk: Buffer) => {
 			if (truncated) return;
 			const room = limits.maxBytes - size;
@@ -325,7 +355,16 @@ export const runGitV0: GitRunnerV0 = (args, { cwd, env, limits, gitPath }) =>
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
-			resolve({ code, stdout: Buffer.concat(out), truncated, timedOut, notFound, stderr });
+			signal?.removeEventListener("abort", onAbort);
+			resolve({
+				code,
+				stdout: Buffer.concat(out),
+				truncated,
+				timedOut,
+				notFound,
+				stderr,
+				...(aborted ? { aborted: true } : {}),
+			});
 		});
 	});
 

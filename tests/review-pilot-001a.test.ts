@@ -92,6 +92,8 @@ interface ReviewerFixtureOptionsV0 {
 	accessIntent?: "read-only-intended" | "read-write-intended";
 	sandboxMode?: "read-only" | "workspace-write";
 	extraEnv?: Record<string, string>;
+	/** REVIEW-PILOT-001B: a read-only reviewer is dispatched only from a session that refuses native escalation (default `refused`). */
+	nativeEscalation?: "operator" | "refused";
 }
 
 /** A store, a repository with one declared candidate at HEAD, and a Codex reviewer assignment pinned to it, bound and linked. */
@@ -132,6 +134,7 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 		executable: FAKE_CODEX,
 		env: { ...env, FAKE_CODEX_SCENARIO: opts.scenario ?? "default" },
 		sandboxMode: opts.sandboxMode ?? "read-only",
+		nativeEscalation: opts.nativeEscalation ?? "refused",
 		fingerprint: check.fingerprint,
 		capabilityState: check.capabilityState,
 	});
@@ -219,6 +222,8 @@ function dispatch(f: Fixture, extra: Partial<EndoAssignmentDispatchOptionsV0> = 
 		adapter: f.adapter,
 		approve: async () => ({ approved: true, mechanism: "terminal-phrase", via: "controlling-terminal" }),
 		observeReadOnly: endoCodexReadOnlyObserverV0(() => f.adapter.liveView()),
+		harnessReportBasis: "codex-thread-start",
+		observeNativeEscalation: () => f.adapter.nativeEscalation,
 		observe: OBSERVER,
 		...extra,
 	});

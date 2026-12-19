@@ -457,6 +457,15 @@ function assignEvidence(argv: readonly string[]): void {
 		evidence.agentReported.state === "read"
 			? `${evidence.agentReported.reviews.length} advisory review(s)`
 			: `reviews ${evidence.agentReported.state === "unreadable" ? "UNREADABLE" : "NOT READ"} (${evidence.agentReported.reviews.length} read)`;
+	const native = evidence.nativeEscalation;
+	const nativeCounts = new Map<string, number>();
+	for (const r of native.requests) nativeCounts.set(r.resolution, (nativeCounts.get(r.resolution) ?? 0) + 1);
+	const nativeLine =
+		native.stream === "not-read"
+			? "not read (no Codex authorisation)"
+			: `session ${native.session}; ${native.requests.length} request(s)${
+					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
+				}${native.stream === "read" ? "" : `; stream ${native.stream.toUpperCase()}: the list may be missing requests`}; a refusal does not show nothing was written`;
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,
@@ -464,7 +473,8 @@ function assignEvidence(argv: readonly string[]): void {
 			`  [observed]   ${points}`,
 			`               before send to after-run: ${observed.duringRun}; across the send: ${observed.duringTransport}; after the send to after-run: ${observed.afterTransport}`,
 			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
-			`  [harness]    ${evidence.harnessReported.readOnly}`,
+			`  [harness]    ${evidence.harnessReported.readOnly} (basis: ${evidence.harnessReported.basis.length === 0 ? "none sampled" : evidence.harnessReported.basis.join(", ")}; a thread-start report is not a fresh reading)`,
+			`  [native]     ${nativeLine}`,
 			`  [agents]     ${agents}: agent-reported, never a receipt`,
 			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
 			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,

@@ -1635,56 +1635,18 @@ export class DevelopCoordinationStoreV0 {
 					);
 			}
 
-			// Revalidate relevant dependency state for this task inside the lock.
-			const taskDeps = draft.dependencies.filter(
-				(d) => d.projectId === input.projectId && d.dependentTaskId === input.taskId,
-			);
-			if (taskDeps.length > 0) {
-				const byId = new Map<string, EndoCoordinationTaskFactV0>();
-				for (const t of tasksRead.file.tasks) {
-					if (t.projectId === input.projectId)
-						byId.set(t.id, { projectId: t.projectId, status: t.status, revision: t.revision });
-				}
-				const receiptsStore = new DevelopReceiptsStoreV0(this.#root);
-				const receiptMap = new Map<string, EndoReceiptSourceV0>();
-				const prereqTasks = new Set(taskDeps.map((d) => d.prerequisiteTaskId));
-				for (const e of attemptsRead.entries) {
-					if (e.attempt.projectId === input.projectId && prereqTasks.has(e.attempt.taskId)) {
-						const r = receiptsStore.read(e.attempt.id);
-						receiptMap.set(
-							e.attempt.id,
-							r.ok ? { ok: true, receipts: r.receipts, problems: r.problems.length } : { ok: false },
-						);
-					}
-				}
-				const proj = endoCoordinationProjectionV0({
-					readAtMs: this.#now(),
-					requested: [input.projectId],
-					registeredProjects: tasksRead.file.projects.map((p) => p.id),
-					coordination: { state: "ready", file: draft },
-					tasks: { ok: true, byId },
-					attempts: { ok: true, entries: attemptsRead.entries, problems: attemptsRead.problems },
-					receipts: (id) => receiptMap.get(id) ?? { ok: false },
-					route: (id) => endoRouteEvidenceForAttemptV0(this.#dir, routes, id),
-					adapterAuthorizations: (id) => adapterAuths.read(id),
-					identity: input.verifiedCandidates ?? new Map(),
-					workspaces: new Map(),
-					gaps: [],
-				});
-				const evaluated = (proj.projects[0]?.dependencies ?? []).filter((d) => d.dependentTaskId === input.taskId);
-				const unsatisfied = evaluated.find((d) => d.satisfaction === "unsatisfied");
-				if (unsatisfied !== undefined)
-					return refuse(
-						"prerequisites-not-satisfied",
-						`dependency ${unsatisfied.dependencyId} unsatisfied (${unsatisfied.reasons.join(", ")})`,
-					);
-				const unknownDep = evaluated.find((d) => d.satisfaction === "unknown");
-				if (unknownDep !== undefined)
-					return refuse(
-						"prerequisites-unknown",
-						`dependency ${unknownDep.dependencyId} unknown (${unknownDep.reasons.join(", ")})`,
-					);
-			}
+			// Revalidate relevant dependency state for this task inside the lock (shared with the post-observation revalidation).
+			const dependencyProblem = endoDispatchDependencyProblemV0({
+				root: this.#root,
+				file: draft,
+				tasks: tasksRead.file,
+				attempts: attemptsRead,
+				projectId: input.projectId,
+				taskId: input.taskId,
+				verifiedCandidates: input.verifiedCandidates ?? new Map(),
+				now: this.#now,
+			});
+			if (dependencyProblem !== null) return refuse(dependencyProblem.code, dependencyProblem.detail);
 
 			// Pure in-memory live adapter admission check before claiming `.route.json`.
 			if (input.admitInLock !== undefined) {
@@ -1853,4 +1815,112 @@ export function endoParseCoordinationBytesV0(bytes: Uint8Array): EndoCoordinatio
 	const read = readEndoDevelopCoordinationFileV0(parsed);
 	if (!read.ok) return { ok: false, reason: read.kind === "unsupported-version" ? "unsupported-version" : "invalid" };
 	return { ok: true, file: read.value, exists: true };
+}
+
+/**
+ * Whether the task's prerequisites are satisfied for a governed dispatch, as the commitment checks inside its lock. Shared with the
+ * dispatcher's revalidation after the pre-transport observation (REVIEW-PILOT-001B), so the two can never differ. Null when satisfied,
+ * or when the task has no dependency.
+ */
+export function endoDispatchDependencyProblemV0(args: {
+	readonly root: string;
+	readonly file: EndoDevelopCoordinationFileV0;
+	readonly tasks: Extract<EndoTasksReadV0, { ok: true }>["file"];
+	readonly attempts: Extract<EndoAttemptsReadV0, { ok: true }>;
+	readonly projectId: string;
+	readonly taskId: string;
+	readonly verifiedCandidates: ReadonlyMap<string, EndoCandidateIdentityReadingV0>;
+	readonly now: () => number;
+}): { code: "prerequisites-not-satisfied" | "prerequisites-unknown"; detail: string } | null {
+	const taskDeps = args.file.dependencies.filter(
+		(d) => d.projectId === args.projectId && d.dependentTaskId === args.taskId,
+	);
+	if (taskDeps.length === 0) return null;
+	const dir = join(args.root, ENDO_DEVELOP_DIRECTORY_V0);
+	const routes = DevelopAttemptRoutesStoreV0.forRoot(args.root);
+	const adapterAuths = DevelopAdapterAuthorizationsStoreV0.forRoot(args.root);
+	const byId = new Map<string, EndoCoordinationTaskFactV0>();
+	for (const t of args.tasks.tasks) {
+		if (t.projectId === args.projectId)
+			byId.set(t.id, { projectId: t.projectId, status: t.status, revision: t.revision });
+	}
+	const receiptsStore = new DevelopReceiptsStoreV0(args.root);
+	const receiptMap = new Map<string, EndoReceiptSourceV0>();
+	const prereqTasks = new Set(taskDeps.map((d) => d.prerequisiteTaskId));
+	for (const e of args.attempts.entries) {
+		if (e.attempt.projectId === args.projectId && prereqTasks.has(e.attempt.taskId)) {
+			const r = receiptsStore.read(e.attempt.id);
+			receiptMap.set(
+				e.attempt.id,
+				r.ok ? { ok: true, receipts: r.receipts, problems: r.problems.length } : { ok: false },
+			);
+		}
+	}
+	const proj = endoCoordinationProjectionV0({
+		readAtMs: args.now(),
+		requested: [args.projectId],
+		registeredProjects: args.tasks.projects.map((p) => p.id),
+		coordination: { state: "ready", file: args.file },
+		tasks: { ok: true, byId },
+		attempts: { ok: true, entries: args.attempts.entries, problems: args.attempts.problems },
+		receipts: (id) => receiptMap.get(id) ?? { ok: false },
+		route: (id) => endoRouteEvidenceForAttemptV0(dir, routes, id),
+		adapterAuthorizations: (id) => adapterAuths.read(id),
+		identity: args.verifiedCandidates,
+		workspaces: new Map(),
+		gaps: [],
+	});
+	const evaluated = (proj.projects[0]?.dependencies ?? []).filter((d) => d.dependentTaskId === args.taskId);
+	const unsatisfied = evaluated.find((d) => d.satisfaction === "unsatisfied");
+	if (unsatisfied !== undefined)
+		return {
+			code: "prerequisites-not-satisfied",
+			detail: `dependency ${unsatisfied.dependencyId} unsatisfied (${unsatisfied.reasons.join(", ")})`,
+		};
+	const unknownDep = evaluated.find((d) => d.satisfaction === "unknown");
+	if (unknownDep !== undefined)
+		return {
+			code: "prerequisites-unknown",
+			detail: `dependency ${unknownDep.dependencyId} unknown (${unknownDep.reasons.join(", ")})`,
+		};
+	return null;
+}
+
+/**
+ * The task and prerequisite checks of a committed governed dispatch, run again, read-only and without the lock, after the pre-transport
+ * observation (REVIEW-PILOT-001B, R03): the task still exists, is not done and is at the approved revision, and its prerequisites are
+ * still satisfied against the same verified candidate identities. Null when all hold; otherwise the abort state and why.
+ */
+export function endoRevalidateCommittedDispatchV0(args: {
+	readonly root: string;
+	readonly file: EndoDevelopCoordinationFileV0;
+	readonly projectId: string;
+	readonly taskId: string;
+	readonly taskRevision: number;
+	readonly verifiedCandidates: ReadonlyMap<string, EndoCandidateIdentityReadingV0>;
+	readonly now: () => number;
+}): { state: "task-changed" | "prerequisites-changed" | "unreadable"; detail: string } | null {
+	const tasks = new DevelopTasksStoreV0(args.root).read();
+	if (!tasks.ok) return { state: "unreadable", detail: `tasks unreadable (${tasks.reason})` };
+	const task = tasks.file.tasks.find((t) => t.id === args.taskId && t.projectId === args.projectId);
+	if (task === undefined) return { state: "task-changed", detail: `task ${args.taskId} is missing` };
+	if (task.status === "done") return { state: "task-changed", detail: `task ${args.taskId} is done` };
+	if (task.revision !== args.taskRevision)
+		return {
+			state: "task-changed",
+			detail: `task ${args.taskId} is at revision ${task.revision}, not ${args.taskRevision}`,
+		};
+	const attempts = new DevelopAttemptsStoreV0(args.root).read();
+	if (!attempts.ok) return { state: "unreadable", detail: `attempts unreadable (${attempts.reason})` };
+	const dependency = endoDispatchDependencyProblemV0({
+		root: args.root,
+		file: args.file,
+		tasks: tasks.file,
+		attempts,
+		projectId: args.projectId,
+		taskId: args.taskId,
+		verifiedCandidates: args.verifiedCandidates,
+		now: args.now,
+	});
+	return dependency === null ? null : { state: "prerequisites-changed", detail: dependency.detail };
 }

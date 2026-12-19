@@ -16,7 +16,10 @@ import {
 	ENDO_ADAPTER_OBSERVATION_POINTS_V0,
 	ENDO_ADAPTER_OBSERVATION_SHAPES_V0,
 	ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0,
+	type EndoAdapterGitSettlementV0,
 	type EndoAdapterHarnessAccessReportV0,
+	type EndoAdapterHarnessReportBasisV0,
+	type EndoAdapterNativeEscalationReportV0,
 	type EndoAdapterObservationPointV0,
 	type EndoAdapterObservationTargetV0,
 	type EndoAdapterObservationTriggerV0,
@@ -34,12 +37,25 @@ import {
 import { DevelopCoordinationStoreV0 } from "../../storage/develop-coordination.ts";
 import { DevelopCoordinationReviewsStoreV0 } from "../../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
+import {
+	type EndoNativeEscalationEvidenceV0,
+	endoNativeEscalationGapsV0,
+	readEndoNativeEscalationRequestsV0,
+} from "./native-escalation-evidence.ts";
 
 /** What a recorder needs to observe: a bounded, never-throwing take (runtime/contracts/develop-observations.ts) and Endophasia's version. */
 export interface EndoDispatchObserverV0 {
-	take(directory: string): Promise<DevelopTakenObservationV0>;
+	/**
+	 * Observe `directory`. When `cancellable` is true (REVIEW-PILOT-001B), aborting `signal` stops the read, and the promise resolves only
+	 * once every Git process the read started directly has exited.
+	 */
+	take(directory: string, options?: { signal?: AbortSignal }): Promise<DevelopTakenObservationV0>;
 	readonly version: string;
+	readonly cancellable?: boolean;
 }
+
+/** How long a cut-short observation waits for its Git processes to be killed and reaped before recording `not-confirmed`. */
+export const ENDO_OBSERVATION_STOP_GRACE_MS_V0 = 2_000;
 
 /** A harness's read-only observer (`() => true | false | null`), sampled once, as the record's vocabulary. A throw is "not-reported". */
 export function endoHarnessAccessReportV0(
@@ -122,6 +138,9 @@ export async function recordEndoAdapterObservationV0(args: {
 	readonly point: EndoAdapterObservationPointV0;
 	readonly trigger: EndoAdapterObservationTriggerV0;
 	readonly harnessReported: EndoAdapterHarnessAccessReportV0;
+	/** REVIEW-PILOT-001B: where `harnessReported` came from, and the session's escalation mode, as sampled now. */
+	readonly harnessReportBasis?: EndoAdapterHarnessReportBasisV0;
+	readonly nativeEscalation?: EndoAdapterNativeEscalationReportV0;
 	readonly store?: DevelopAdapterObservationsStoreV0;
 	/**
 	 * The longest this call waits for the observer, on top of the observer's own bound: past it the observation is recorded as
@@ -136,24 +155,47 @@ export async function recordEndoAdapterObservationV0(args: {
 		return { startedAtMs: at, endedAtMs: at, result: { state: "unavailable", reason } };
 	};
 	let taken: DevelopTakenObservationV0;
-	if (args.timeoutMs !== undefined && args.timeoutMs <= 0) taken = unavailable("timed-out");
-	else {
+	// REVIEW-PILOT-001B: what became of the Git processes. Stopping waiting is not stopping Git: only a cancellable observer that has
+	// resolved after its abort is recorded as stopped and reaped.
+	let git: EndoAdapterGitSettlementV0;
+	if (args.timeoutMs !== undefined && args.timeoutMs <= 0) {
+		taken = unavailable("timed-out");
+		git = "not-run";
+	} else {
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		const stop = new AbortController();
+		const TIMED_OUT = Symbol("timed-out");
+		let take: Promise<DevelopTakenObservationV0 | null>;
 		try {
-			const take = args.observer.take(args.binding.worktreePath);
-			taken =
-				args.timeoutMs === undefined
-					? await take
-					: await Promise.race([
-							take,
-							new Promise<DevelopTakenObservationV0>((resolve) => {
-								timer = setTimeout(() => resolve(unavailable("timed-out")), args.timeoutMs);
-							}),
-						]);
+			take = args.observer.take(args.binding.worktreePath, { signal: stop.signal }).catch(() => null);
 		} catch {
-			taken = unavailable("git-failed");
-		} finally {
-			if (timer !== undefined) clearTimeout(timer);
+			take = Promise.resolve(null);
+		}
+		const first =
+			args.timeoutMs === undefined
+				? await take
+				: await Promise.race([
+						take,
+						new Promise<typeof TIMED_OUT>((resolve) => {
+							timer = setTimeout(() => resolve(TIMED_OUT), args.timeoutMs);
+						}),
+					]);
+		if (timer !== undefined) clearTimeout(timer);
+		if (first !== TIMED_OUT) {
+			taken = first ?? unavailable("git-failed");
+			git = "settled";
+		} else {
+			taken = unavailable("timed-out");
+			stop.abort();
+			let grace: ReturnType<typeof setTimeout> | undefined;
+			const ended = await Promise.race([
+				take.then(() => true),
+				new Promise<false>((resolve) => {
+					grace = setTimeout(() => resolve(false), ENDO_OBSERVATION_STOP_GRACE_MS_V0);
+				}),
+			]);
+			if (grace !== undefined) clearTimeout(grace);
+			git = ended && args.observer.cancellable === true ? "stopped-and-reaped" : "not-confirmed";
 		}
 	}
 	const observation: EndoDevelopAdapterObservationV0 = {
@@ -170,11 +212,18 @@ export async function recordEndoAdapterObservationV0(args: {
 		directory: args.binding.worktreePath,
 		expectedCommonDir: args.binding.expectedCommonDir,
 		target: args.binding.target,
-		access: { declared: args.binding.declared, harnessReported: args.harnessReported, osEnforced: "not-established" },
+		access: {
+			declared: args.binding.declared,
+			harnessReported: args.harnessReported,
+			osEnforced: "not-established",
+			...(args.harnessReportBasis === undefined ? {} : { harnessReportBasis: args.harnessReportBasis }),
+			...(args.nativeEscalation === undefined ? {} : { nativeEscalation: args.nativeEscalation }),
+		},
 		observer: { tool: "endo", version: args.observer.version },
 		startedAtMs: taken.startedAtMs,
 		endedAtMs: taken.endedAtMs,
 		result: taken.result,
+		git,
 	};
 	let written: EndoAdapterObservationWriteV0;
 	try {
@@ -248,6 +297,9 @@ export async function recordEndoAfterRunObservationV0(args: {
 		point: "after-run",
 		trigger: args.trigger,
 		harnessReported: args.harnessReported,
+		// REVIEW-PILOT-001B: a process apart from the session holds no harness: neither report is sampled.
+		harnessReportBasis: "none",
+		nativeEscalation: "not-sampled",
 		binding: {
 			attemptId: a.attemptId,
 			authorizationId: a.authorizationId,
@@ -380,7 +432,16 @@ export interface EndoAdapterDispatchEvidenceV0 {
 	 * 4. What the harness's own runtime reported of its sandbox, per point where it was sampled. For Codex this is the effective policy
 	 * Codex reported when the thread started, re-read at each point: Codex is not asked again, and a later settings change is not seen.
 	 */
-	harnessReported: { readOnly: "reported-at-every-sample" | "not-reported" | "reported-writable" | "not-sampled" };
+	harnessReported: {
+		readOnly: "reported-at-every-sample" | "not-reported" | "reported-writable" | "not-sampled";
+		/** R02: where each sampled report came from; `codex-thread-start` is the thread/start policy re-read, never a fresh reading. */
+		basis: ("codex-thread-start" | "none" | "not-recorded")[];
+	};
+	/**
+	 * 4b. Native escalation (REVIEW-PILOT-001B): the session's reported mode, the requests its event stream recorded in the dispatch's
+	 * window, and how each was resolved. A refused request does not show that nothing was written.
+	 */
+	nativeEscalation: EndoNativeEscalationEvidenceV0;
 	/** 5. What agents said: advisory reviews naming this attempt. Never a receipt, never acceptance. */
 	agentReported: {
 		/** `not-read`: no project to read reviews from (no usable authorisation or assignment). Never "no reviews". */
@@ -409,6 +470,9 @@ const NOT_ESTABLISHED: readonly string[] = Object.freeze([
 	"That the reviewer read the candidate, or that any finding, verdict or claimed check in a review is true.",
 	"That any record was written only by its named writer: these are files of the same local account.",
 	"Acceptance: only the task's status records the operator's decision, and nothing here changes it.",
+	"That Codex obeyed a refusal of a native request, or that a refused request led to no write: the refusal is Endophasia's answer, and what followed is seen, if at all, only in the Git observations.",
+	"That the native request list is complete outside the session's event stream, or that a request outside the dispatch's window was not this attempt's.",
+	"That Codex's sandbox report was current: it is the policy Codex reported when the thread started, re-read at each point; Codex is not asked again.",
 ]);
 
 function stateView(result: EndoObservationResultV0): EndoAdapterPointViewV0["state"] {
@@ -748,6 +812,52 @@ export function readEndoAdapterDispatchEvidenceV0(
 		if (harness === "reported-writable") gaps.push("harness-reported-writable");
 		else if (harness !== "reported-at-every-sample") gaps.push("harness-read-only-not-reported");
 	}
+	const basis = [
+		...new Set(
+			Object.values(usable)
+				.filter((r) => r.access.harnessReported !== "not-sampled")
+				.map((r) => r.access.harnessReportBasis ?? "not-recorded"),
+		),
+	].sort();
+
+	// 4b. Native escalation (REVIEW-PILOT-001B). Only a Codex authorisation has native requests to read.
+	const modes = Object.values(usable)
+		.map((r) => r.access.nativeEscalation)
+		.filter((m) => m !== "not-sampled");
+	const nativeEscalation: EndoNativeEscalationEvidenceV0 = {
+		session:
+			modes.length === 0
+				? "not-sampled"
+				: modes.every((m) => m === "refused-for-session")
+					? "refused-for-session-at-every-sample"
+					: modes.includes("operator-decided")
+						? "operator-decided"
+						: "not-reported",
+		stream: "not-read",
+		window: null,
+		requests: [],
+		consequence: "not-observed-by-native-records",
+	};
+	if (auth.state === "present" && auth.record.harnessFamily === "codex") {
+		const toMs = afterRun?.startedAtMs ?? readAtMs;
+		const read = readEndoNativeEscalationRequestsV0({
+			root,
+			attachmentId: auth.record.attachmentId,
+			instanceId: auth.record.instanceId,
+			turnId: auths.outcome.state === "present" ? auths.outcome.record.turnId : null,
+			fromMs: auth.record.recordedAtMs,
+			toMs,
+			now,
+		});
+		nativeEscalation.stream = read.stream;
+		nativeEscalation.window = { fromMs: auth.record.recordedAtMs, toMs };
+		nativeEscalation.requests = read.requests;
+		gaps.push(
+			...endoNativeEscalationGapsV0(nativeEscalation).filter(
+				(g) => declaredReadOnly || g !== "native-escalation-open",
+			),
+		);
+	}
 
 	// 5. Agent reports, advisory. The project and task are the authorisation's (write-once), else the assignment's.
 	const projectId = auth.state === "present" ? auth.record.projectId : (assignment?.projectId ?? null);
@@ -792,7 +902,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 			readOnly: "not-established",
 			basis: "No operating-system write boundary around this session was observed; none is recorded.",
 		},
-		harnessReported: { readOnly: harness },
+		harnessReported: { readOnly: harness, basis },
+		nativeEscalation,
 		agentReported,
 		operatorAcceptance,
 		candidateNow,

@@ -15,6 +15,19 @@
   records are checked against the assignment's fixed fields, conflicting transport records read as damaged, and a revoked assignment
   aborts before any Git read, whose wait is bounded by the authority window.
   [Design](docs/designs/review-pilot-001a-reviewer-evidence.md).
+- **REVIEW-PILOT-001B: a reviewer session that can never escalate** (stacked on REVIEW-PILOT-001A, #231). `endo codex session
+  --reviewer --sandbox read-only` starts a Codex session that refuses every native escalation request (command, file change,
+  permissions, user input, MCP elicitation, legacy approvals, tool calls, unknown methods) for its whole life, before anything is
+  queued or any operator is asked; the mode is fixed when the adapter is built and survives disconnects and instance rotation. A
+  read-only assignment on Codex is now dispatched only from such a session (`native-escalation-open` otherwise), checked when
+  planning, after approval and immediately before the send. This is a fail-closed tightening of #228: read-only Codex work can no
+  longer be sent from an ordinary session. After the pre-transport Git read, the task and its prerequisites are checked again
+  (`task-changed`, `prerequisites-changed`). A cut-short Git read is now stopped, not just abandoned: the runner kills and reaps its
+  child, and each observation records `git: settled | stopped-and-reaped | not-confirmed | not-run`. Observation records name the
+  basis of the harness's sandbox report (`codex-thread-start`: Codex's thread-start policy, re-read, never a fresh reading) and the
+  session's escalation mode. `endo assign evidence` lists the native requests in the dispatch's window with their resolution,
+  attribution and reply delivery, and says that a refusal does not show nothing was written.
+  [Design](docs/designs/review-pilot-001b-reviewer-authority.md).
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

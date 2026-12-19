@@ -71,7 +71,7 @@ const VALUE_FLAGS = new Set([
 	"--authority-max-sends",
 	"--join",
 ]);
-const BOOL_FLAGS = new Set(["--ephemeral", "--workbench"]);
+const BOOL_FLAGS = new Set(["--ephemeral", "--workbench", "--reviewer"]);
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 type CodexReasoningEffortV0 = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 const sanitizeTerminalField = (value: string, max = 256): string =>
@@ -181,6 +181,10 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 	const modeFlag = flags.get("--mode");
 	const profileFlag = flags.get("--protection");
 	const budget = workbenchAuthorityBudgetV0(flags);
+	// REVIEW-PILOT-001B: a reviewer session refuses every native escalation, so it is only ever a read-only one.
+	const reviewer = booleans.has("--reviewer");
+	if (reviewer && flags.get("--sandbox") !== "read-only")
+		throw new TypeError("--reviewer requires --sandbox read-only");
 	if (
 		!workbench &&
 		(projectId !== undefined ||
@@ -248,6 +252,7 @@ export async function codexSessionCommand(argv: readonly string[]): Promise<void
 		...(effort === undefined ? {} : { effort }),
 		...(sandboxMode === undefined ? {} : { sandboxMode }),
 		ephemeral,
+		reviewer,
 	};
 	if (workbench) {
 		return runCodexWorkbenchSession({
@@ -271,7 +276,7 @@ function endNativeApprovalPrompt(rl: Interface, signal: AbortSignal, write: (tex
 }
 
 async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: EndoEventStoreWriterV0): Promise<void> {
-	const { root, projectScope, attachmentId, executable, model, effort, sandboxMode, ephemeral } = args;
+	const { root, projectScope, attachmentId, executable, model, effort, sandboxMode, ephemeral, reviewer } = args;
 	const live = await liveContainmentV0();
 	for (const note of live.notes) process.stderr.write(`${note}\n`);
 
@@ -393,8 +398,14 @@ async function runCodexTerminalSession(args: CodexSessionLaunchArgsV0, writer: E
 		...(sandboxMode === undefined ? {} : { sandboxMode }),
 		ephemeral,
 		...(live.containment === null ? {} : { scope: liveScopeV0(live.containment as EndoContainmentV0) }),
-		onNativeApprovalRequest: handleNativeApproval,
+		...(reviewer === true
+			? { nativeEscalation: "refused" as const }
+			: { onNativeApprovalRequest: handleNativeApproval }),
 	});
+	if (reviewer === true)
+		process.stderr.write(
+			"Reviewer session: every native Codex escalation is refused for the life of this session.\n",
+		);
 
 	const stopSub = adapter.subscribeObservations((obs) => {
 		if (obs.body.kind === "transcript" && obs.body.role === "assistant") {
@@ -493,6 +504,8 @@ interface CodexSessionLaunchArgsV0 {
 	readonly effort?: CodexReasoningEffortV0;
 	readonly sandboxMode?: "read-only" | "workspace-write";
 	readonly ephemeral: boolean;
+	/** REVIEW-PILOT-001B: the adapter refuses every native escalation for its whole life, and no approval handler is wired. */
+	readonly reviewer?: boolean;
 }
 
 export interface CodexWorkbenchLaunchArgsV0 extends CodexSessionLaunchArgsV0 {
@@ -714,8 +727,12 @@ async function runCodexWorkbenchWithWriter(
 			...(args.sandboxMode === undefined ? {} : { sandboxMode: args.sandboxMode }),
 			ephemeral: args.ephemeral,
 			...(live.containment === null ? {} : { scope: liveScopeV0(live.containment as EndoContainmentV0) }),
-			onNativeApprovalRequest: handleNativeApproval,
+			...(args.reviewer === true
+				? { nativeEscalation: "refused" as const }
+				: { onNativeApprovalRequest: handleNativeApproval }),
 		});
+		if (args.reviewer === true)
+			write("Reviewer session: every native Codex escalation is refused for the life of this session.\n");
 
 		let aliasOf = (id: string): string => id;
 		const protection: EndoExecutionProtectionV0 = hostExecutionProtectionV0();
@@ -1006,6 +1023,10 @@ async function runCodexWorkbenchWithWriter(
 					signal: shutdownAbort.signal,
 					// Codex's effective sandbox, as Codex itself reported it when the thread started: what a read-only reviewer needs.
 					observeReadOnly: endoCodexReadOnlyObserverV0(() => liveAdapter.liveView()),
+					// R02: that answer is the thread/start report, re-read; Codex is not asked again.
+					harnessReportBasis: "codex-thread-start",
+					// REVIEW-PILOT-001B: a read-only assignment is sent only from a session that refuses native escalation for its life.
+					observeNativeEscalation: () => liveAdapter.nativeEscalation,
 					// REVIEW-PILOT-001A: the worktree's Git state, recorded before and after the harness write.
 					observe: endoTerminalDispatchObserverV0(endoVersionV0()),
 					ask: (text, signal) =>

@@ -92,24 +92,6 @@ export function endoAssignmentTargetV0(
 	};
 }
 
-/**
- * The repository the assignment's worktree must be in: a registered sibling's verified common directory, else the pinned Git candidate's.
- * Null when neither establishes one (a builder on the project path): then only the worktree path itself is compared.
- */
-export function endoExpectedCommonDirV0(
-	file: Pick<EndoDevelopCoordinationFileV0, "registeredWorktrees" | "taskCandidates">,
-	assignment: Pick<EndoAssignmentV0, "projectId" | "workspace" | "targetCandidate">,
-): string | null {
-	if (assignment.workspace.registration === "registered-sibling") {
-		const reg = (file.registeredWorktrees ?? []).find(
-			(w) => w.projectId === assignment.projectId && w.worktreePath === assignment.workspace.worktreePath,
-		);
-		if (reg !== undefined) return reg.commonDir;
-	}
-	const target = endoAssignmentTargetV0(file, assignment);
-	return target?.kind === "git-commit" ? target.commonDir : null;
-}
-
 export interface EndoAdapterObservationBindingV0 {
 	readonly attemptId: string;
 	readonly authorizationId: string;
@@ -307,7 +289,11 @@ export async function recordEndoAfterRunObservationV0(args: {
 			assignmentId: a.assignmentId,
 			assignmentRevision: a.assignmentRevision,
 			worktreePath: a.worktreePath,
-			expectedCommonDir: endoExpectedCommonDirV0(coord.file, assignment),
+			// R2: the repository only when it can still be established independently; otherwise no claim is made (null).
+			expectedCommonDir: (() => {
+				const ref = endoAdapterRecordReferenceV0(coord.file, assignment, a);
+				return ref.repository.state === "verified" ? ref.repository.commonDir : null;
+			})(),
 			target: endoAssignmentTargetV0(coord.file, assignment),
 			declared: assignment.workspace.accessIntent,
 		},
@@ -325,8 +311,11 @@ export async function recordEndoAfterRunObservationV0(args: {
 
 export const ENDO_ADAPTER_DISPATCH_EVIDENCE_SCHEMA_V0 = "endo.develop-adapter-dispatch-evidence.v0";
 
-/** Where the observed worktree stands to the one authorised. `unknown`: no usable observation. */
-export type EndoWorkspaceIdentityV0 = "matches" | "differs" | "unknown";
+/**
+ * Where the observed worktree stands to the one authorised. `unknown`: no usable observation. `path-only` (R2): the observed worktree is
+ * the authorised path, but the repository it had to be in can no longer be established independently, so it is not compared.
+ */
+export type EndoWorkspaceIdentityV0 = "matches" | "differs" | "path-only" | "unknown";
 
 /** Where the observed tree stands to the pinned candidate. */
 export type EndoTargetRelationV0 =
@@ -360,10 +349,17 @@ export interface EndoAdapterPointViewV0 {
 	recordedBy: "controller" | "operator-cli" | null;
 	startedAtMs: number | null;
 	/**
-	 * The record's binding to the authorisation (attempt, id, proposal, assignment and revision, worktree) and, when the coordination file
-	 * is readable, to the assignment's fixed target, repository and access intent: `mismatch` makes it unusable as this dispatch's evidence.
+	 * The record's binding (R2, `endoCheckAdapterObservationBindingV0`, shared with `endo review record --attempt`):
+	 * - `matches`: bound to the authorisation, and its target, access intent and repository agree with the assignment's.
+	 * - `repository-unverified`: as `matches`, except that the repository the worktree had to be in can no longer be established from
+	 *   any record but the observations themselves (the sibling's registration is gone, or was made after the dispatch).
+	 * - `assignment-unverified`: bound to the authorisation, but the assignment could not be read, so nothing else was checked.
+	 * - `mismatch`: not this dispatch's evidence. `unchecked`: no authorisation to check against.
+	 * Only `matches` is fully verified; the two `-unverified` states stay usable as evidence, each with a gap.
 	 */
-	binding: "matches" | "mismatch" | "unchecked";
+	binding: EndoAdapterBindingV0;
+	/** The repository part of the binding: `verified`, `not-applicable` (none was expected), `unavailable`, `mismatch`, or `unchecked`. */
+	repository: EndoAdapterRepositoryAuthorityV0 | "unchecked";
 	state:
 		| null
 		| { state: "unavailable"; reason: string }
@@ -489,15 +485,127 @@ function stateView(result: EndoObservationResultV0): EndoAdapterPointViewV0["sta
 	};
 }
 
+export type EndoAdapterBindingV0 =
+	| "matches"
+	| "repository-unverified"
+	| "assignment-unverified"
+	| "mismatch"
+	| "unchecked";
+export type EndoAdapterRepositoryAuthorityV0 = "verified" | "not-applicable" | "unavailable" | "mismatch";
+
 /**
- * What a record is checked against: the authorisation (write-once, the operator's approval) and, when the operator's coordination file is
- * readable, the assignment's fixed fields there (its target candidate, its repository and its access intent are set when it is created and
- * never rewritten; candidates are never rewritten once declared). A record's own copies of these are claims, never the reference.
+ * What a record is checked against (R2): the authorisation (write-once, the operator's approval) and the assignment it names, read from
+ * the operator's coordination file. Its target candidate, worktree path and access intent are set when it is created and never rewritten;
+ * candidates are never rewritten once declared. A record's own copies of these are claims, never the reference.
+ *
+ * The repository is the exception: a registered sibling's repository lives only in its registration, which the operator may remove (or
+ * make again) after the dispatch, and no dispatch-time record keeps it. It is `verified` only from a registration that still exists and
+ * predates the authorisation, or from the pinned Git candidate of an assignment on the project's path; otherwise `unavailable`, and the
+ * records' own claims are never taken in its place.
  */
-interface EndoRecordReferenceV0 {
+export interface EndoAdapterRecordReferenceV0 {
+	readonly projectId: string;
+	readonly assignmentId: string;
+	readonly worktreePath: string;
 	readonly target: EndoAdapterObservationTargetV0 | null;
-	readonly expectedCommonDir: string | null;
 	readonly declared: EndoAssignmentV0["workspace"]["accessIntent"];
+	readonly repository:
+		| { readonly state: "verified"; readonly commonDir: string }
+		| { readonly state: "not-applicable" }
+		| { readonly state: "unavailable"; readonly reason: string };
+}
+
+export function endoAdapterRecordReferenceV0(
+	file: Pick<EndoDevelopCoordinationFileV0, "registeredWorktrees" | "taskCandidates">,
+	assignment: Pick<EndoAssignmentV0, "assignmentId" | "projectId" | "workspace" | "targetCandidate">,
+	authorization: Pick<EndoDevelopAdapterAuthorizationV0, "recordedAtMs">,
+): EndoAdapterRecordReferenceV0 {
+	const target = endoAssignmentTargetV0(file, assignment);
+	let repository: EndoAdapterRecordReferenceV0["repository"];
+	if (assignment.workspace.registration === "registered-sibling") {
+		const reg = (file.registeredWorktrees ?? []).find(
+			(w) => w.projectId === assignment.projectId && w.worktreePath === assignment.workspace.worktreePath,
+		);
+		repository =
+			reg === undefined
+				? {
+						state: "unavailable",
+						reason:
+							"the sibling worktree's registration is gone, and no other record keeps the repository it was registered in",
+					}
+				: reg.registeredAtMs > authorization.recordedAtMs
+					? {
+							state: "unavailable",
+							reason:
+								"the sibling worktree was registered again after the dispatch; the registration it was dispatched under is gone",
+						}
+					: { state: "verified", commonDir: reg.commonDir };
+	} else
+		repository =
+			target?.kind === "git-commit"
+				? { state: "verified", commonDir: target.commonDir }
+				: { state: "not-applicable" };
+	return {
+		projectId: assignment.projectId,
+		assignmentId: assignment.assignmentId,
+		worktreePath: assignment.workspace.worktreePath,
+		target,
+		declared: assignment.workspace.accessIntent,
+		repository,
+	};
+}
+
+/**
+ * The binding of one observation record (R2): the single check shared by the evidence reading and `endo review record --attempt`.
+ * `reference` null: the assignment could not be read, so only the authorisation is checked (`assignment-unverified`).
+ */
+export function endoCheckAdapterObservationBindingV0(
+	record: EndoDevelopAdapterObservationV0,
+	authorization: Pick<
+		EndoDevelopAdapterAuthorizationV0,
+		| "attemptId"
+		| "authorizationId"
+		| "proposalDigest"
+		| "projectId"
+		| "assignmentId"
+		| "assignmentRevision"
+		| "worktreePath"
+	>,
+	reference: EndoAdapterRecordReferenceV0 | null,
+): {
+	binding: Exclude<EndoAdapterBindingV0, "unchecked">;
+	repository: EndoAdapterRepositoryAuthorityV0 | "unchecked";
+	reasons: string[];
+} {
+	const reasons: string[] = [];
+	if (!endoAdapterObservationBoundToV0(record, authorization)) reasons.push("not bound to the authorisation");
+	if (reference === null)
+		return reasons.length > 0
+			? { binding: "mismatch", repository: "unchecked", reasons }
+			: { binding: "assignment-unverified", repository: "unchecked", reasons: ["the assignment could not be read"] };
+	if (
+		authorization.assignmentId !== reference.assignmentId ||
+		authorization.projectId !== reference.projectId ||
+		authorization.worktreePath !== reference.worktreePath
+	)
+		reasons.push("the authorisation does not name this assignment, its project or its worktree");
+	if (!sameTarget(record.target, reference.target)) reasons.push("its target is not the assignment's");
+	if (record.access.declared !== reference.declared) reasons.push("its declared access is not the assignment's");
+	let repository: EndoAdapterRepositoryAuthorityV0;
+	if (reference.repository.state === "verified")
+		repository = record.expectedCommonDir === reference.repository.commonDir ? "verified" : "mismatch";
+	else if (reference.repository.state === "not-applicable")
+		repository = record.expectedCommonDir === null ? "not-applicable" : "mismatch";
+	else repository = "unavailable";
+	if (repository === "mismatch") reasons.push("its repository is not the assignment's");
+	if (reasons.length > 0) return { binding: "mismatch", repository, reasons };
+	return repository === "unavailable"
+		? {
+				binding: "repository-unverified",
+				repository,
+				reasons: [reference.repository.state === "unavailable" ? reference.repository.reason : ""],
+			}
+		: { binding: "matches", repository, reasons };
 }
 
 /**
@@ -529,30 +637,23 @@ function sameTarget(a: EndoAdapterObservationTargetV0 | null, b: EndoAdapterObse
 	return true;
 }
 
-/** Whether a record's own copies of the assignment's fixed fields agree with the reference. */
-function agreesWith(record: EndoDevelopAdapterObservationV0, reference: EndoRecordReferenceV0): boolean {
-	return (
-		sameTarget(record.target, reference.target) &&
-		record.expectedCommonDir === reference.expectedCommonDir &&
-		record.access.declared === reference.declared
-	);
-}
-
 function workspaceOf(
 	record: EndoDevelopAdapterObservationV0,
-	reference: EndoRecordReferenceV0 | null,
+	reference: EndoAdapterRecordReferenceV0 | null,
 ): EndoWorkspaceIdentityV0 {
 	const r = record.result;
 	if (r.state !== "observed") return "unknown";
 	if (r.repository.worktree !== record.directory) return "differs";
-	const expected = reference === null ? record.expectedCommonDir : reference.expectedCommonDir;
-	if (expected !== null && r.repository.commonDir !== expected) return "differs";
+	// The repository is compared only with an independent reference: never with the record's own claim (R2).
+	if (reference === null || reference.repository.state === "unavailable") return "path-only";
+	if (reference.repository.state === "verified" && r.repository.commonDir !== reference.repository.commonDir)
+		return "differs";
 	return "matches";
 }
 
 function targetOf(
 	record: EndoDevelopAdapterObservationV0,
-	reference: EndoRecordReferenceV0 | null,
+	reference: EndoAdapterRecordReferenceV0 | null,
 ): EndoTargetRelationV0 {
 	const t = reference === null ? record.target : reference.target;
 	if (t === null) return "no-target";
@@ -657,7 +758,10 @@ export function readEndoAdapterDispatchEvidenceV0(
 			? { state: "damaged", reason: "unreadable" }
 			: auths.abort.state === "present" && auths.outcome.state === "present"
 				? { state: "damaged", reason: "conflicting" }
-				: (auths.abort.state === "present" && authId !== null && auths.abort.record.authorizationId !== authId) ||
+				: (auths.abort.state === "present" &&
+							auth.state === "present" &&
+							(auths.abort.record.authorizationId !== auth.record.authorizationId ||
+								auths.abort.record.assignmentId !== auth.record.assignmentId)) ||
 						(auths.outcome.state === "present" &&
 							authId !== null &&
 							auths.outcome.record.authorizationId !== authId)
@@ -674,7 +778,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 	// Declarations now, from the operator's coordination file; the assignment's fixed fields there are the reference for the records.
 	let operatorDeclared: EndoAdapterDispatchEvidenceV0["operatorDeclared"] = null;
 	let candidateNow: EndoAdapterDispatchEvidenceV0["candidateNow"] = "unknown";
-	let reference: EndoRecordReferenceV0 | null = null;
+	let reference: EndoAdapterRecordReferenceV0 | null = null;
 	const coord = new DevelopCoordinationStoreV0(root).read();
 	const assignmentId = auth.state === "present" ? auth.record.assignmentId : null;
 	const assignment =
@@ -690,11 +794,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 			assignmentState: assignment.state,
 			assignmentRevision: assignment.revision,
 		};
-		reference = {
-			target: endoAssignmentTargetV0(coord.file, assignment),
-			expectedCommonDir: endoExpectedCommonDirV0(coord.file, assignment),
-			declared: assignment.workspace.accessIntent,
-		};
+		if (auth.state === "present") reference = endoAdapterRecordReferenceV0(coord.file, assignment, auth.record);
 		const pinned = assignment.targetCandidate;
 		if (pinned === null) candidateNow = "no-target";
 		else {
@@ -710,6 +810,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 	// fields. A record that disagrees with either is not this dispatch's evidence: it is shown, never compared or counted.
 	const reads = DevelopAdapterObservationsStoreV0.forRoot(root).read(attemptId);
 	const usable: Partial<Record<EndoAdapterObservationPointV0, EndoDevelopAdapterObservationV0>> = {};
+	// R2: the repository claims of every record bound to the authorisation whose repository has no independent reference.
+	const repositoryClaims = new Set<string>();
 	let inconsistent = false;
 	const points: EndoAdapterPointViewV0[] = ENDO_ADAPTER_OBSERVATION_POINTS_V0.map((point) => {
 		const read: EndoAdapterObservationReadV0 = reads[point];
@@ -723,21 +825,32 @@ export function readEndoAdapterDispatchEvidenceV0(
 				recordedBy: null,
 				startedAtMs: null,
 				binding: "unchecked",
+				repository: "unchecked",
 				state: null,
 				workspace: "unknown",
 				target: "unknown",
 				harnessReported: null,
 			};
 		const r = read.record;
-		const agrees = reference === null || agreesWith(r, reference);
-		if (!agrees) inconsistent = true;
-		const binding =
-			auth.state !== "present"
-				? "unchecked"
-				: endoAdapterObservationBoundToV0(r, auth.record) && agrees
-					? "matches"
-					: "mismatch";
-		if (binding === "matches") usable[point] = r;
+		const checked = auth.state === "present" ? endoCheckAdapterObservationBindingV0(r, auth.record, reference) : null;
+		// Bound to the authorisation, yet disagreeing with the assignment: the records and the coordination file tell different stories.
+		if (
+			checked !== null &&
+			checked.binding === "mismatch" &&
+			auth.state === "present" &&
+			endoAdapterObservationBoundToV0(r, auth.record)
+		)
+			inconsistent = true;
+		const binding: EndoAdapterBindingV0 = checked === null ? "unchecked" : checked.binding;
+		if (
+			checked?.repository === "unavailable" &&
+			r.expectedCommonDir !== null &&
+			auth.state === "present" &&
+			endoAdapterObservationBoundToV0(r, auth.record)
+		)
+			repositoryClaims.add(r.expectedCommonDir);
+		if (binding === "matches" || binding === "repository-unverified" || binding === "assignment-unverified")
+			usable[point] = r;
 		return {
 			point,
 			record: "recorded",
@@ -747,13 +860,27 @@ export function readEndoAdapterDispatchEvidenceV0(
 			recordedBy: r.recordedBy,
 			startedAtMs: r.startedAtMs,
 			binding,
+			repository: checked === null ? "unchecked" : checked.repository,
 			state: stateView(r.result),
 			workspace: workspaceOf(r, reference),
 			target: targetOf(r, reference),
 			harnessReported: r.access.harnessReported,
 		};
 	});
+	// R2: with no independent repository, the records bound to the authorisation must at least agree with one another (a null claim, made
+	// by an after-run record taken once the repository could no longer be established, claims nothing). Which one is wrong cannot be
+	// told, so a disagreement sets every one of them apart. Records that agree are still only `repository-unverified`: a consistent
+	// rewrite of all of them is not detectable without an independent record of the repository.
+	if (repositoryClaims.size > 1) {
+		inconsistent = true;
+		for (const p of points.filter((x) => x.binding === "repository-unverified")) {
+			p.binding = "mismatch";
+			p.repository = "mismatch";
+			delete usable[p.point];
+		}
+	}
 	if (inconsistent) gaps.push("target-binding-inconsistent");
+	if (points.some((p) => p.binding === "repository-unverified")) gaps.push("repository-identity-unavailable");
 	for (const p of points) {
 		if (p.record === "absent") gaps.push(`${p.point}-not-observed`);
 		else if (p.record === "damaged") gaps.push(`${p.point}-damaged`);
@@ -761,8 +888,10 @@ export function readEndoAdapterDispatchEvidenceV0(
 		else if (p.binding === "unchecked") gaps.push(`${p.point}-binding-unchecked`);
 		else if (p.state?.state === "unavailable") gaps.push(`${p.point}-unavailable`);
 	}
+	// Every usable observation (`matches`, `repository-unverified`, `assignment-unverified`) reports its workspace difference; a misbound,
+	// damaged or set-apart one never does (RP001A-R2-F09).
 	for (const p of points)
-		if (p.binding === "matches" && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
+		if (usable[p.point] !== undefined && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
 	const pre = usable["pre-transport"] ?? null;
 	const post = usable["post-transport"] ?? null;
 	const afterRun = usable["after-run"] ?? null;

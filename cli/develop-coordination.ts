@@ -15,7 +15,8 @@
 
 import { DevelopCoordinationGitV0, resolveProtectedCandidateV0 } from "../adapters/develop/coordination.ts";
 import {
-	endoAdapterObservationBoundToV0,
+	endoAdapterRecordReferenceV0,
+	endoCheckAdapterObservationBindingV0,
 	readEndoAdapterDispatchEvidenceV0,
 	recordEndoAfterRunObservationV0,
 } from "../adapters/develop/dispatch-observations.ts";
@@ -444,9 +445,13 @@ function assignEvidence(argv: readonly string[]): void {
 		.map((p) => {
 			const notes = [
 				p.state?.state === "unavailable" ? `unavailable: ${p.state.reason}` : null,
-				p.record === "recorded" && p.binding !== "matches"
+				p.record === "recorded" && (p.binding === "mismatch" || p.binding === "unchecked")
 					? `binding ${p.binding}: not this dispatch's evidence`
 					: null,
+				p.binding === "repository-unverified"
+					? "repository NOT VERIFIED: the sibling's registration at dispatch can no longer be established"
+					: null,
+				p.binding === "assignment-unverified" ? "assignment unreadable: only the authorisation was checked" : null,
 				p.workspace === "differs" ? "another worktree" : null,
 			].filter((n) => n !== null);
 			return `${p.point}: ${p.record}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
@@ -875,21 +880,44 @@ async function reviewRecord(argv: readonly string[]): Promise<void> {
 		else if (reviewWorktree !== null && auth.record.worktreePath !== reviewWorktree)
 			unlinked = "the attempt was authorised for another worktree";
 		else {
+			// R2: the same binding check the evidence reading makes (endoCheckAdapterObservationBindingV0), and only a fully verified one:
+			// the authorisation, the assignment it names (project, worktree, target candidate, access intent) and the repository.
 			const a = auth.record;
-			const observations = DevelopAdapterObservationsStoreV0.forRoot(root);
-			const bound = (point: "pre-transport" | "after-run"): string | null => {
-				const read = observations.readPoint(reviewAttemptId, point);
-				return read.state === "present" &&
-					endoAdapterObservationBoundToV0(read.record, a) &&
-					read.record.target !== null &&
-					read.record.target.taskId === candidateTaskId &&
-					read.record.target.candidateId === candidateId
-					? read.record.id
-					: null;
-			};
-			checkout = { ...checkout, preObservationId: bound("pre-transport"), postObservationId: bound("after-run") };
-			if (checkout.preObservationId === null && checkout.postObservationId === null)
-				unlinked = "no observation of the attempt is bound to its authorisation and names this candidate";
+			const coordRead = new DevelopCoordinationStoreV0(root).read();
+			const assignment =
+				coordRead.ok && a.assignmentId !== null
+					? coordRead.file.assignments.find((x) => x.assignmentId === a.assignmentId)
+					: undefined;
+			if (!coordRead.ok || assignment === undefined)
+				unlinked = "the assignment the attempt was authorised for could not be read";
+			else {
+				const reference = endoAdapterRecordReferenceV0(coordRead.file, assignment, a);
+				const observations = DevelopAdapterObservationsStoreV0.forRoot(root);
+				const reasons = new Set<string>();
+				const bound = (point: "pre-transport" | "after-run"): string | null => {
+					const read = observations.readPoint(reviewAttemptId, point);
+					if (read.state !== "present") return null;
+					const checked = endoCheckAdapterObservationBindingV0(read.record, a, reference);
+					if (checked.binding !== "matches") {
+						for (const r of checked.reasons) reasons.add(`${point}: ${r}`);
+						return null;
+					}
+					if (
+						read.record.target === null ||
+						read.record.target.taskId !== candidateTaskId ||
+						read.record.target.candidateId !== candidateId
+					) {
+						reasons.add(`${point}: it does not name this candidate`);
+						return null;
+					}
+					return read.record.id;
+				};
+				checkout = { ...checkout, preObservationId: bound("pre-transport"), postObservationId: bound("after-run") };
+				if (checkout.preObservationId === null && checkout.postObservationId === null)
+					unlinked = `no observation of the attempt is fully bound to its authorisation and assignment and names this candidate${
+						reasons.size === 0 ? "" : ` (${[...reasons].join("; ")})`
+					}`;
+			}
 		}
 	}
 

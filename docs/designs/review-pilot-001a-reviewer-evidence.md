@@ -126,6 +126,69 @@ dispatch's `pre-transport` and `after-run` ids, only when the attempt's authoris
 names (`--assignment`, `--worktree`), and only an observation bound to that authorisation (the same check as the reading) whose target is
 the reviewed candidate. Otherwise nothing is referenced and stderr says why. A reference only: the review's standing is unchanged.
 
+### D. One binding check, and a repository that may no longer be knowable (second-pass audit, R2)
+
+**One contract.** `endoCheckAdapterObservationBindingV0(record, authorisation, reference)` is the only binding check. The dispatcher
+(which writes the records), `endo assign observe` (after-run), the evidence reading and `endo review record --attempt` all take their
+reference from `endoAdapterRecordReferenceV0(coordination file, assignment, authorisation)`. A record is checked for:
+
+* its binding to the authorisation: attempt, authorisation id, proposal digest, assignment id and revision, directory = the authorised
+  worktree;
+* the authorisation against the assignment: the same assignment, project and worktree;
+* the assignment's target candidate (kind, task, candidate and, for a Git candidate, repository, commit and tree);
+* its declared access intent;
+* the repository the worktree had to be in.
+
+The record's own copies of these are claims, never the reference. Before R2, the review linkage checked only the first point and the
+candidate ids. A record with a forged commit, tree and repository (A1), or a builder's record retargeted at a protected reviewer
+candidate (A2), was linked into an advisory review even though the reading set it apart.
+
+**Binding states.** `matches` is the only fully verified state, and the only one a review references.
+* `repository-unverified`: everything else verified, but the repository has no independent reference (below).
+* `assignment-unverified`: the coordination file is unreadable, so only the authorisation was checked.
+* `mismatch`: not this dispatch's evidence.
+* `unchecked`: no authorisation.
+
+Each point also reports `repository`: `verified`, `not-applicable` (none was expected), `unavailable`, `mismatch` or `unchecked`.
+
+**The repository after a sibling is unregistered (F08).** A registered sibling's repository lives only in its registration.
+`unregisterWorktree` deletes that registration, no tombstone remains, and once the assignment has ended nothing prevents it.
+Before R2 the reading then fell back to the candidate's repository (or none), so every valid historical record became a `mismatch`.
+
+We looked for a durable dispatch-time record of the repository and found none:
+* the authorisation record has no repository field;
+* the proposal digest covers the worktree path but not the repository or the registration;
+* the assignment keeps only `registration: "registered-sibling"` and the path.
+
+The re-audit proposed falling back to the record's own `expectedCommonDir`. That is the record vouching for itself, so it is not used
+as the reference. Instead:
+
+* **Unavailable.** With no registration, or only one made after the authorisation (`registeredAtMs > recordedAtMs`: the path was
+  unregistered and registered again), the repository is `unavailable`. The point is `repository-unverified`, the reading adds the gap
+  `repository-identity-unavailable`, and the workspace relation is `path-only` (the repository is not compared).
+* **Still strict.** The target, declared access, directory and authorisation binding are checked as strictly as before. Those
+  references are immutable or write-once.
+* **Records must agree.** Every record bound to the authorisation that makes a repository claim must make the same claim. A
+  disagreement sets all of them apart (`mismatch`, gap `target-binding-inconsistent`), because which one is wrong cannot be told. An
+  after-run point recorded once the repository is unavailable makes no claim (`expectedCommonDir: null`).
+* **Disclosed limit.** A consistent rewrite of every record's repository claim is not detectable. It stays `repository-unverified`,
+  never `matches`, and no review references it.
+* **Reviews.** Reviews recorded while the registration stood keep their references (reviews are write-once). A review recorded
+  afterwards references nothing, and stderr gives the reason.
+* **Compatibility.** Existing records need no migration. A record written before R2 for a sibling whose registration was already
+  gone claimed the candidate's repository; it now reads `repository-unverified`, not `mismatch`.
+
+**Proposed future schema change (not made here).** Record the registered sibling's identity at dispatch time, inside the operator's
+approval. Two candidate forms:
+* a new authorisation-record field `workspace: { registration, worktreeId, commonDir, gitDir }`, included in the proposal digest;
+* a write-once registration history (tombstones) in the coordination file.
+
+Either would make the historical repository independently verifiable. Both change a record the operator approves, which needs its own
+design and review, so R2 does not make that change.
+
+**Abort records.** A transport abort record is `misbound` (transport `damaged`) when its `authorizationId` *or* its `assignmentId`
+differs from the authorisation's. Before R2 only the first was compared.
+
 ## Guarantees demonstrated (engineering validation, this host)
 
 | Claim | Shown by |
@@ -147,10 +210,35 @@ the reviewed candidate. Otherwise nothing is referenced and stderr says why. A r
 | Unreadable, conflicting or misbound abort/outcome records read as damaged; an unreadable coordination file keeps the read-only gaps and still finds reviews and the task | audit F06 |
 | A revoked assignment aborts without running Git; a revocation during the Git read still aborts; a slow Git read does not expire the committed dispatch | audit F04 |
 | `endo review record --attempt` references only bound observations of the reviewed candidate (another candidate, a tampered directory: none) | audit F02 (real CLI) |
+| A review never references a record whose target commit/tree/repository is forged (A1), nor a builder's record retargeted at a protected candidate (A2), nor one whose declared access differs | re-audit F02-A1, F02-A2, T01 (real CLI) |
+| Closing a sibling assignment and unregistering (or re-registering) its worktree leaves its evidence usable and labelled `repository-unverified`, never `matches` or `mismatch` | re-audit F08 (real Git worktree) |
+| After unregistering, a tampered target, declared access or a disagreeing repository claim is still set apart; a consistent repository rewrite stays unverified | re-audit F08 |
+| A positive observation bound races the observer: called once, wait bounded, late rejection harmless; through the dispatcher a slow read is cut and the dispatch still sent; a spent bound never starts the observer | re-audit T01 |
+| An abort record naming another assignment is misbound | re-audit item 4 |
+| A workspace difference stays a gap on every usable observation (`matches`, `repository-unverified`, `assignment-unverified`), and never on a misbound, damaged or set-apart one | R2 acceptance audit F09 |
 
 Each audit test was run against the unremediated source (`aec5e1c733`) first: 14 of the 15 failed there. The one that passed (a revocation
 during the Git read) was already caught by the old order and now guards the new one. The audit's surviving mutation (dropping the binding
 check in `review record`) now fails the F02 test.
+
+The R2 tests were run against `9f4c59ef88` first: F02-A1, F02-A2, the declared-access test, both F08 lifecycle tests and the abort
+test failed there. The timeout tests and the post-unregister tampering test passed there and guard the new code. The timeout tests
+pass because the race was already correct and only untested. The tampering test passes because the old code set everything apart. R2
+mutation round, against `tests/review-pilot-001a.test.ts`: all 11 mutants detected. The four Neon mutants are reconstructed from the
+assignment text, because the re-audit report was not available:
+* N-M1: the authorisation binding check removed;
+* N-M2: the positive timeout race removed;
+* N-M3: the declared-access comparison removed;
+* N-M4: the spent-bound short-circuit removed.
+
+The seven R2 mutants:
+* the target comparison removed;
+* the repository comparison removed;
+* the record's own repository taken as verified (self-attestation);
+* a later re-registration accepted as historical;
+* the cross-record repository check removed;
+* the review linkage accepting `repository-unverified`;
+* the abort assignment comparison removed.
 
 Nothing here is operating-system enforcement, and no test treats it as such.
 
@@ -182,3 +270,4 @@ Nothing here is operating-system enforcement, and no test treats it as such.
 | Cancelling a timed-out Git read | **Not done.** The observation stops waiting, but the observer's Git subprocesses (each bounded at 10 s) are not killed and may run on during the send. Needs an abort signal through the revision observer. |
 | A fresh Codex policy reading | **Not done.** The Codex "harness report" is the `thread/start` effective policy re-read; `thread/settings/updated` is discarded. |
 | Same-uid forgery of any record | **Unchanged.** All these files are writable by the account the agent runs as (H0 BLOCKED). |
+| The historical repository of an unregistered sibling | **Not reconstructable.** Reported as `repository-unverified` with a gap; a dispatch-time record of it is the proposed schema change in D. |

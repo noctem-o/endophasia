@@ -2886,3 +2886,403 @@ describe("REVIEW-PILOT-001B-R4: controls added after mutants survived", () => {
 		expect(joined.r.requests).toMatchObject([{ turn: "inexact", resolution: "operator-accepted" }]);
 	});
 });
+
+// ---- 001B-R5: exclusions need identity (I8), and every acceptance claim has a witness (I3) -------------------------------------------
+//
+// Astra's R4 reproductions (R4-1..R4-4), adapted to this file's helpers: `readR4` reads a migrated store for instance a and turn t over
+// the window 2000-4000. The two end-to-end cases run the real dispatch and the real evidence CLI.
+
+describe("REVIEW-PILOT-001B-R5 R4-1: an unusable identity proves nothing irrelevant", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("a late acceptance with an empty or padded instance or turn is kept as uncertain, not proven unrelated (Astra)", () => {
+		for (const [what, extra] of [
+			["empty instance", { instanceId: "" }],
+			["padded instance", { instanceId: " a" }],
+			["empty turn", { turnId: "" }],
+			["padded turn", { turnId: " t " }],
+			["absent instance (control)", { instanceId: null }],
+			["turn marked lossy (control)", { turnId: null, turnIdLossy: true }],
+		] as const) {
+			const { r, gaps } = readR4([{ kind: "resolved", atMs: 4_100, payload: { ...accept, ...extra } }]);
+			expect(r.interpretation.decisionAccount, what).toMatchObject({
+				records: 1,
+				standalone: 1,
+				provenUnrelated: 0,
+			});
+			expect(r.interpretation.unmatchedDecisions, what).toMatchObject([
+				{ resolution: "accepted", relevance: "uncertain-late" },
+			]);
+			expect(r.interpretation.state, what).toBe("incomplete");
+			expect(gaps, what).toContain("native-escalation-accepted");
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([
+				{ ordinal: 0, disposition: "uncertain", exclusion: null },
+			]);
+		}
+	});
+
+	it("a known other instance, or this instance and a known other turn, still proves a late acceptance unrelated (control)", () => {
+		for (const [what, extra] of [
+			["other instance", { instanceId: "b" }],
+			["other turn", { turnId: "u" }],
+		] as const) {
+			const { r, gaps } = readR4([{ kind: "resolved", atMs: 4_100, payload: { ...accept, ...extra } }]);
+			expect(r.interpretation, what).toMatchObject({ state: "complete", unmatchedDecisions: [] });
+			expect(r.interpretation.decisionAccount, what).toMatchObject({ records: 1, provenUnrelated: 1 });
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([
+				{ ordinal: 0, disposition: "excluded", exclusion: "proven-unrelated" },
+			]);
+			expect(r.interpretation.acceptanceAccount, what).toEqual({
+				claims: 1,
+				established: 0,
+				disputed: 0,
+				unreadable: 0,
+				uncertain: 0,
+				excluded: 1,
+			});
+			expect(gaps, what).not.toContain("native-escalation-accepted");
+		}
+	});
+
+	it("a late acceptance whose own coordinates contradict it proves nothing, even naming another instance", () => {
+		const { r } = readR4([
+			{ kind: "resolved", atMs: 4_100, payload: { ...accept, instanceId: "b" }, eventThreadId: FOREIGN_THREAD },
+		]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain" }]);
+		expect(r.interpretation.state).toBe("incomplete");
+	});
+
+	it("a request with no instance is of an unknown instance, not another one, and is not a complete history (Astra)", () => {
+		for (const instanceId of [null, ""]) {
+			const { r } = readR4([{ kind: "requested", atMs: 2_500, payload: { ...q, instanceId } }]);
+			expect(r.requests, String(instanceId)).toMatchObject([{ instance: "unknown", attribution: "session" }]);
+			expect(r.interpretation, String(instanceId)).toMatchObject({ state: "incomplete", malformedRequests: 1 });
+		}
+	});
+
+	it("a request whose turn is an unusable string is inexact, not a turn", () => {
+		for (const turnId of ["", " t "]) {
+			const { r, gaps } = readR4([{ kind: "requested", atMs: 2_500, payload: { ...q, turnId } }]);
+			expect(r.requests, JSON.stringify(turnId)).toMatchObject([{ turn: "inexact", attribution: "session" }]);
+			expect(r.interpretation.state).toBe("incomplete");
+			expect(gaps).toContain("native-request-turn-inexact");
+		}
+	});
+});
+
+describe("REVIEW-PILOT-001B-R5 R4-2: only an established earlier exchange can justify a temporal exclusion", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("an earlier request that contradicts itself or the acceptance excludes nothing (Astra)", () => {
+		for (const at of [3_000, 4_200])
+			for (const [what, request, decision] of [
+				["another item", { kind: "requested", atMs: 1_500, payload: { ...q, itemId: "different" } }, accept],
+				[
+					"request turn contradicted by its run, turnless acceptance",
+					{ kind: "requested", atMs: 1_500, payload: { ...q, turnId: "u" }, eventTurnId: "t" },
+					{ ...accept, turnId: null },
+				],
+				["request run missing", { kind: "requested", atMs: 1_500, payload: q, eventTurnId: null }, accept],
+				["request session missing", { kind: "requested", atMs: 1_500, payload: q, eventThreadId: null }, accept],
+				[
+					"request instance empty",
+					{ kind: "requested", atMs: 1_500, payload: { ...q, instanceId: "" } },
+					{ ...accept, instanceId: "" },
+				],
+				[
+					"both turns marked lossy",
+					{ kind: "requested", atMs: 1_500, payload: { ...q, turnId: null, turnIdLossy: true } },
+					{ ...accept, turnId: null, turnIdLossy: true },
+				],
+				["acceptance without a turn", { kind: "requested", atMs: 1_500, payload: q }, { ...accept, turnId: null }],
+			] as const) {
+				const label = `${what} at ${at}`;
+				const { r, gaps } = readR4([
+					request as SyntheticNativeV0,
+					{ kind: "resolved", atMs: at, payload: decision },
+				]);
+				expect(r.interpretation.decisionAccount, label).toMatchObject({
+					records: 1,
+					beforeWindow: 0,
+					standalone: 1,
+				});
+				expect(r.interpretation.state, label).toBe("incomplete");
+				expect(gaps, label).toContain("native-escalation-accepted");
+				expect(r.interpretation.acceptanceWitnesses, label).toMatchObject([
+					{ disposition: "uncertain", exclusion: null },
+				]);
+			}
+	});
+
+	it("an earlier exchange whose acceptance is malformed excludes nothing (Astra)", () => {
+		const { r, gaps } = readR4([
+			{ kind: "requested", atMs: 1_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, code: "server-resolved" } },
+		]);
+		expect(r.interpretation.state).toBe("incomplete");
+		expect(gaps).toContain("native-escalation-accepted");
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([{ cause: "exchange-unestablished" }]);
+		expect(gaps).toContain("native-decision-exchange-unestablished");
+	});
+
+	it("an established earlier exchange still excludes its acceptance, as the 001B-R2 A4 policy says, with a witness (control)", () => {
+		for (const at of [1_999, 2_000, 4_000, 4_001]) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 1_500, payload: q },
+				{ kind: "resolved", atMs: at, payload: accept },
+			]);
+			const reason = at < 2_000 ? "recorded-before-window" : "earlier-exchange";
+			expect(r.interpretation, String(at)).toMatchObject({ state: "complete", unmatchedDecisions: [] });
+			expect(r.interpretation.decisionAccount, String(at)).toMatchObject({ records: 1, beforeWindow: 1 });
+			expect(r.interpretation.acceptanceWitnesses, String(at)).toMatchObject([
+				{ disposition: "excluded", exclusion: reason },
+			]);
+			expect(gaps, String(at)).not.toContain("native-escalation-accepted");
+		}
+	});
+});
+
+describe("REVIEW-PILOT-001B-R5 R4-3: the records about one request must agree with each other", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("two acceptances naming different turns through a turnless request are disputed, in either order (Astra)", () => {
+		const turnless = { ...q, turnId: null };
+		for (const pair of [
+			[accept, { ...accept, turnId: "u" }],
+			[{ ...accept, turnId: "u" }, accept],
+		]) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: turnless },
+				{ kind: "resolved", atMs: 3_000, payload: pair[0] as SyntheticNativeV0["payload"] },
+				{ kind: "resolved", atMs: 3_100, payload: pair[1] as SyntheticNativeV0["payload"] },
+			]);
+			expect(r.requests).toMatchObject([{ resolution: "disputed", acceptanceClaimed: true }]);
+			expect(r.interpretation).toMatchObject({ state: "incomplete", disputedRequests: 1 });
+			expect(gaps).toContain("native-escalation-accepted");
+			expect(r.interpretation.acceptanceWitnesses).toMatchObject([
+				{ ordinal: 0, disposition: "disputed", row: 0 },
+				{ ordinal: 1, disposition: "disputed", row: 0 },
+			]);
+		}
+	});
+
+	it("two acceptances naming different items about an itemless request are disputed", () => {
+		const itemless = { ...q, itemId: null };
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: itemless },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, itemId: "x" } },
+			{ kind: "resolved", atMs: 3_100, payload: { ...accept, itemId: "y" } },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "disputed" }]);
+	});
+
+	it("an acceptance naming another item than its request is not that request's decision (Astra)", () => {
+		const { r, gaps } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, itemId: "another" } },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "none-recorded", attribution: "this-turn" }]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ cause: "identity-conflict", resolution: "accepted" },
+		]);
+		expect(r.interpretation.state).toBe("incomplete");
+		expect(gaps).toContain("native-escalation-accepted");
+	});
+
+	it("the same acceptance recorded twice is one decision (control)", () => {
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: accept },
+			{ kind: "resolved", atMs: 3_100, payload: accept },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "operator-accepted", attribution: "this-turn" }]);
+		expect(r.interpretation.state).toBe("complete");
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "established", row: 0, attribution: "this-turn" },
+			{ disposition: "established", row: 0, attribution: "this-turn" },
+		]);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R5 R4-4: an acceptance its writer could not have written is unreadable", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+	const { scope: _scope, ...withoutScope } = accept;
+
+	it("a missing or unknown scope, or an unknown reply, is unreadable and incomplete, and still an acceptance claim (Astra)", () => {
+		for (const [what, payload] of [
+			["missing scope", withoutScope],
+			["unknown scope", { ...accept, scope: "nonsense" }],
+			["null scope", { ...accept, scope: null }],
+			["unknown reply", { ...accept, reply: "never" }],
+			["null reply", { ...accept, reply: null }],
+		] as const) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: q },
+				{ kind: "resolved", atMs: 3_000, payload },
+			]);
+			expect(r.requests, what).toMatchObject([{ resolution: "decision-unreadable", acceptanceClaimed: true }]);
+			expect(r.interpretation, what).toMatchObject({ state: "incomplete", malformedResolutions: 1 });
+			expect(gaps, what).toContain("native-escalation-accepted");
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([{ disposition: "unreadable", row: 0 }]);
+		}
+	});
+
+	it("every scope the writer writes, and an absent historical reply, read as the operator's acceptance (control)", () => {
+		for (const [what, payload] of [
+			["once", accept],
+			["session", { ...accept, scope: "session" }],
+			["policy amendment", { ...accept, scope: "policy-amendment" }],
+			["reply not sent", { ...accept, reply: "not-sent" }],
+			["historical: no reply", nativeResolution(q, { resolution: "accepted" })],
+		] as const) {
+			const { r } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: q },
+				{ kind: "resolved", atMs: 3_000, payload },
+			]);
+			expect(r.requests, what).toMatchObject([{ resolution: "operator-accepted" }]);
+			expect(r.interpretation.state, what).toBe("complete");
+		}
+	});
+
+	it("a present reply on a refusal must be one the writer writes", () => {
+		const refusal = nativeResolution(q, { resolution: "declined", reply: "sent" });
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: { ...refusal, reply: "never" } },
+		]);
+		expect(r.requests).toMatchObject([{ resolution: "decision-unreadable" }]);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R5 (I3): every acceptance claim has its own witness", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("five claims in one history, each with its own disposition: one retained claim never stands in for another", () => {
+		const early = nativeRequest({ instanceId: "a", turnId: "t", requestId: "e" });
+		const { r, gaps } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "requested", atMs: 1_500, payload: early },
+			// 0: on the listed request, the operator's acceptance.
+			{ kind: "resolved", atMs: 3_000, payload: accept },
+			// 1: late, no instance: uncertain.
+			{ kind: "resolved", atMs: 4_100, payload: { ...accept, requestId: "s", instanceId: null } },
+			// 2: late, another instance: proven unrelated.
+			{ kind: "resolved", atMs: 4_100, payload: { ...accept, requestId: "u", instanceId: "b" } },
+			// 3: an established earlier exchange: excluded.
+			{ kind: "resolved", atMs: 3_200, payload: nativeResolution(early, { resolution: "accepted", reply: "sent" }) },
+			// 4: recorded before the window.
+			{ kind: "resolved", atMs: 1_000, payload: { ...accept, requestId: "z" } },
+		]);
+		const w = r.interpretation.acceptanceWitnesses;
+		expect(w.map((x) => [x.ordinal, x.requestId, x.disposition, x.exclusion])).toEqual([
+			[0, "r", "established", null],
+			[1, "s", "uncertain", null],
+			[2, "u", "excluded", "proven-unrelated"],
+			[3, "e", "excluded", "earlier-exchange"],
+			[4, "z", "excluded", "recorded-before-window"],
+		]);
+		// Each witness names its own record; the uncertain one is the very record kept apart.
+		expect(new Set(w.map((x) => x.record)).size).toBe(5);
+		expect(r.interpretation.unmatchedDecisions.map((u) => u.record)).toEqual([w[1]?.record]);
+		expect(r.interpretation.acceptanceAccount).toEqual({
+			claims: 5,
+			established: 1,
+			disputed: 0,
+			unreadable: 0,
+			uncertain: 1,
+			excluded: 3,
+		});
+		expect(r.interpretation.decisionAccount).toEqual({
+			records: 5,
+			onListedRows: 1,
+			standalone: 1,
+			notices: 0,
+			beforeWindow: 2,
+			provenUnrelated: 1,
+		});
+		expect(gaps).toContain("native-escalation-accepted");
+	});
+
+	it("a history with no acceptance has no witnesses (control)", () => {
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: nativeResolution(q, { resolution: "declined", reply: "sent" }) },
+		]);
+		expect(r.interpretation.acceptanceWitnesses).toEqual([]);
+		expect(r.interpretation.acceptanceAccount).toMatchObject({ claims: 0 });
+	});
+});
+
+describe("REVIEW-PILOT-001B-R5: the operator's reading, end to end (Astra's CLI reproductions)", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+
+	for (const kind of ["late blank instance", "pre-window missing run"] as const)
+		it(`${kind}: the acceptance is said and the history is incomplete`, async () => {
+			const { f, turnId, instanceId } = await dispatchedAndClosed();
+			const end = await afterRunNow(f);
+			const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+			if (auth.state !== "present") throw new Error("missing authorisation");
+			const ours = { ...q, instanceId, turnId };
+			const accept = nativeResolution(ours, { resolution: "accepted", reply: "sent" });
+			appendNative(
+				f.root,
+				"codex.reviewer",
+				kind === "late blank instance"
+					? [{ kind: "resolved", atMs: end + 1, payload: { ...accept, instanceId: "" } }]
+					: [
+							{ kind: "requested", atMs: auth.record.recordedAtMs - 5, payload: ours, eventTurnId: null },
+							{ kind: "resolved", atMs: end + 1, payload: accept },
+						],
+			);
+			const ev = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+			expect(ev.nativeEscalation.stream).toBe("read");
+			expect(ev.transport.state).toBe("recorded");
+			expect(ev.nativeEscalation.interpretation.state).toBe("incomplete");
+			const words = evidenceWords(f.root, f.attemptId);
+			expect(words).toContain("native-escalation-accepted");
+			expect(words).toMatch(/HISTORY INCOMPLETE \(.*one or more ACCEPTED/);
+		});
+
+	it("an excluded acceptance is counted apart in the operator's reading", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const end = await afterRunNow(f);
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("missing authorisation");
+		const ours = { ...q, instanceId, turnId };
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: auth.record.recordedAtMs - 5, payload: ours },
+			{
+				kind: "resolved",
+				atMs: end - 1,
+				payload: nativeResolution(ours, { resolution: "accepted", reply: "sent" }),
+			},
+		]);
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toMatch(/1 acceptance record\(s\) EXCLUDED \(1 earlier-exchange\)/);
+	});
+
+	it("a malformed acceptance on a listed request is said as ACCEPTED in the summary", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const n = Date.now();
+		const ours = { ...q, instanceId, turnId };
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: n, payload: ours },
+			{
+				kind: "resolved",
+				atMs: n,
+				payload: {
+					...nativeResolution(ours, { resolution: "accepted", reply: "sent" }),
+					code: "operator-declined",
+				},
+			},
+		]);
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toContain("native-escalation-accepted");
+		expect(words).toMatch(/HISTORY INCOMPLETE \(.*one or more ACCEPTED/);
+	});
+});

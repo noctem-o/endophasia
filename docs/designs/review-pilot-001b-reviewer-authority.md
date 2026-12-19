@@ -428,6 +428,60 @@ Where each invariant is kept:
     unbound before it. The raw comparison is kept because it states I2 directly.
 
 
+## 001B-R5: exclusions need identity, and every acceptance claim has a witness
+
+Astra's R4 audit (of `dc2b3424f5`, findings R4-1..R4-4) found the R4 account sound as arithmetic: every resolution record is counted
+once. It is not semantic conservation. An exclusion could rest on an identifier no writer writes (an empty instance, a padded turn),
+or on an earlier request whose own coordinates contradict it. Two decisions that each fit a request could contradict each other. A
+writer-invalid acceptance could read as a complete operator decision. R5 states the invariant behind all four, and gives each acceptance
+claim its own traceable disposition.
+
+*   **I8, exclusions need identity.** An exclusion must rest on usable, internally consistent identity evidence that is sufficient
+    to show the record is irrelevant. Missing, malformed, inexact or contradictory identity can't justify one. A negative relevance
+    claim meets the same identity requirements as a positive attribution. An unknown identity is never a known different one.
+*   **I3, strengthened: witnesses.** Each acceptance claim (each resolution record that says `accepted`) has a final disposition,
+    in `interpretation.acceptanceWitnesses`:
+    *   `established`: on a listed request whose resolution is `operator-accepted`;
+    *   `disputed`: on a disputed listed request;
+    *   `unreadable`: on a listed request whose decision no writer wrote;
+    *   `uncertain`: kept on its own in `unmatchedDecisions`, which now carries the same `record`;
+    *   `excluded`, with its reason.
+
+    A witness names its record by its event id and its position among the resolution records read. Request ids are not unique
+    across records, so they never identify one. `acceptanceAccount` counts the witnesses by disposition. The tests check that these
+    counts agree with `decisionAccount`.
+
+Terms, all from the writers (`adapters/codex/develop-adapter.ts` since `b28292b6f3`, `7d01719597`):
+
+*   **Usable identifier.** A non-empty string that `codexExactIdentityV0` keeps exactly. An absent identifier is *unknown*. An empty,
+    padded, over-long or marked-lossy one is *unusable*. Neither is a known different identifier.
+*   **Internally consistent record.** Its event's session coordinate is the one its session thread gives, and its run coordinate is the
+    one its turn gives.
+*   **Writer-valid decision.** It has the R4 shapes. Under R5, an acceptance also carries a `scope` its writer can write (`once`,
+    `session` or `policy-amendment`), and a `reply`, when present, is `sent` or `not-sent`. A reply can be absent, as on records
+    written before replies were kept.
+*   **Established exchange.** A request and a decision that are both writer-valid and internally consistent. Each has a usable
+    instance and request id, and a turn that is usable or absent (not marked lossy). Every field the writer copies from one parsed
+    request into both records is equal, presence included: instance, session thread, request thread and its marker, turn and its
+    marker, item, request id, method and kind.
+
+The exclusion reasons, and nothing else:
+
+| Reason | When |
+| --- | --- |
+| `recorded-before-window` | The record's own time precedes the authorisation. It rests on time, not identity. |
+| `proven-unrelated` | A later, writer-valid, internally consistent record with a usable instance other than the authorised one, or with the authorised instance and a usable turn other than a known dispatched turn |
+| `earlier-exchange` | It answers a request recorded before the window, and the two make an established exchange (the 001B-R2 A4 policy) |
+| `unrelated-exchange` | A later decision answering a later request proven unrelated, the two making an established exchange |
+
+Under any other condition a claim stays: as `uncertain` with no turn when it cannot join a listed request. Its `cause` is
+`exchange-unestablished` when it answers an earlier or unrelated request that does not establish the exchange.
+
+*   **Mutual consistency (R4-3).** Every two records joined to one request must agree on each identity field both know: turn and
+    its marker, session thread, request thread and its marker, item, method, kind, and the event coordinates. Otherwise the request is
+    `disputed`, whatever their verdicts and order. A field one record lacks is no conflict on its own.
+
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

@@ -54,6 +54,8 @@ const record = (entry) => {
 const send = (obj) => {
 	// 001B-R2 (A1): server requests whose thread is omitted, or names another thread, whatever their method.
 	if (obj !== null && typeof obj === "object" && "id" in obj && typeof obj.method === "string" && obj.params) {
+		// 001B-R3 (R2-1): the session's own thread, space-padded: a display-sanitised form would trim it into an owned identity.
+		if (scenarios.has("request-thread-padded")) obj = { ...obj, params: { ...obj.params, threadId: ` ${threadId} ` } };
 		if (scenarios.has("request-thread-omitted")) {
 			const { threadId: _t, conversationId: _c, ...rest } = obj.params;
 			obj = { ...obj, params: rest };

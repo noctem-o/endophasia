@@ -57,6 +57,13 @@
   `disputed` in any order, with any acceptance said; notice-coded records that are not Codex's notice are malformed; a decision whose
   request is not listed is kept unless proven unrelated, and every resolution record is accounted for once; Codex steers and interrupts
   must name their turn, and the non-start gap is Codex's only.
+  **001B-R5 (Astra's R4 acceptance audit):** exclusions need identity (I8). A late record proves itself unrelated only if it is
+  writer-valid and self-consistent and has a usable instance (and a usable turn where the turn is the proof). An earlier request
+  excludes a decision only if the two establish one exchange: both writer-valid and consistent, with usable identity and equal
+  copied fields. Anything else is kept (`exchange-unestablished`). Decisions about one request must agree with each other, so
+  different turns or items are disputed. An acceptance needs a writer scope, and a present reply must be one a writer writes. Every
+  acceptance claim has a witness (`acceptanceWitnesses`, `acceptanceAccount`), and the CLI counts excluded acceptances apart. A
+  request without a usable instance is of an `unknown` instance. The R5 property test checks each claim individually.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

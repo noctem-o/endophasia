@@ -1900,6 +1900,9 @@ describe("REVIEW-PILOT-001B-R2 A4: a stream read whole is not a history read who
 				beforeWindow: 1,
 				provenUnrelated: 0,
 			},
+			// 001B-R5: no record here claims acceptance.
+			acceptanceWitnesses: [],
+			acceptanceAccount: { claims: 0, established: 0, disputed: 0, unreadable: 0, uncertain: 0, excluded: 0 },
 		});
 		const gaps = endoNativeEscalationGapsV0(evidenceOf(r));
 		expect(gaps).not.toContain("native-evidence-semantically-incomplete");
@@ -2402,6 +2405,9 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 				beforeWindow: 1,
 				provenUnrelated: 0,
 			},
+			// 001B-R5: no record here claims acceptance.
+			acceptanceWitnesses: [],
+			acceptanceAccount: { claims: 0, established: 0, disputed: 0, unreadable: 0, uncertain: 0, excluded: 0 },
 		});
 		expect(r.requests.map((x) => [x.requestId, x.resolution])).toEqual([
 			["h", "policy-refused"],

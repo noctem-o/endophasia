@@ -475,6 +475,10 @@ function assignEvidence(argv: readonly string[]): void {
 	const lateSession = native.beyondWindow.listedSession;
 	const lateEnd = native.window?.end === "after-run-observation" ? "after-run observation" : "read";
 	const interp = native.interpretation;
+	const excludedAcceptances = (interp.acceptanceWitnesses ?? []).filter((w) => w.disposition === "excluded");
+	const excludedReasons = new Map<string, number>();
+	for (const w of excludedAcceptances)
+		if (w.exclusion !== null) excludedReasons.set(w.exclusion, (excludedReasons.get(w.exclusion) ?? 0) + 1);
 	const nativeLine =
 		native.stream === "not-read"
 			? "not read (no Codex authorisation)"
@@ -498,12 +502,22 @@ function assignEvidence(argv: readonly string[]): void {
 									? ", one or more LATE and possibly this attempt's"
 									: ""
 							}${
-								// 001B-R4 (I3): an acceptance claimed off a listed request, or inside a disputed one, is said.
+								// 001B-R4 (I3): an acceptance claimed off a listed request, or inside a disputed one, is said. 001B-R5 (R4-4): or
+								// inside an unreadable one: any acceptance claim the counts above do not already show as accepted.
 								interp.unmatchedDecisions.some((d) => d.resolution === "accepted") ||
-								native.requests.some((r) => r.resolution === "disputed" && r.acceptanceClaimed === true)
+								native.requests.some(
+									(r) => r.resolution !== "operator-accepted" && r.acceptanceClaimed === true,
+								)
 									? ", one or more ACCEPTED"
 									: ""
 							}): the list does not show what was or was not asked`
+				}${
+					// 001B-R5 (R4-2, I3): acceptances excluded for a stated reason are counted apart from ordinary excluded records.
+					excludedAcceptances.length === 0
+						? ""
+						: `; ${excludedAcceptances.length} acceptance record(s) EXCLUDED (${[...excludedReasons]
+								.map(([k, n]) => `${n} ${k}`)
+								.join(", ")}): judged another exchange's or before the window, not shown`
 				}${
 					native.beyondWindow.notListed === 0
 						? ""

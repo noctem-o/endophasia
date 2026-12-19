@@ -536,6 +536,8 @@ interface StatsV0 {
 	storesDigested: number;
 	identityGridRows: number;
 	orphanGridRecords: number;
+	/** 001B-R5: the R4 domain's acceptance claims by witness. */
+	witness: WitnessStatsV0;
 }
 
 function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean): void {
@@ -584,6 +586,7 @@ function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean
 		r,
 		gaps,
 		what,
+		stats.witness,
 	);
 
 	// I6: a relevant contradiction, malformed decision or decision that cannot be placed leaves the history incomplete.
@@ -608,7 +611,13 @@ function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean
 			beyondWindow: x.beyondWindow,
 			interpretation: {
 				...x.interpretation,
-				unmatchedDecisions: [...x.interpretation.unmatchedDecisions].map((u) => JSON.stringify(u)).sort(),
+				// 001B-R5: a record's event id and position differ between the two stores written; compare what they say.
+				unmatchedDecisions: [...x.interpretation.unmatchedDecisions]
+					.map(({ record: _record, ...u }) => JSON.stringify(u))
+					.sort(),
+				acceptanceWitnesses: x.interpretation.acceptanceWitnesses
+					.map(({ record: _record, ordinal: _ordinal, ...w }) => JSON.stringify(w))
+					.sort(),
 			},
 			gaps: [...g].sort(),
 		});
@@ -636,6 +645,7 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 		storesDigested: 0,
 		identityGridRows: 0,
 		orphanGridRecords: 0,
+		witness: { byDisposition: {}, byExclusion: {}, historiesWithMixedClaims: 0 },
 	};
 
 	for (const seed of SEEDS)
@@ -894,7 +904,7 @@ function provenUnrelated(w: WrittenV0, dispatch: string | null): boolean {
 	if (usable(p.instanceId) && p.instanceId !== "a") return true;
 	return p.instanceId === "a" && usable(p.turnId) && dispatch !== null && p.turnId !== dispatch;
 }
-type ExclusionV0 = "recorded-before-window" | "proven-unrelated" | "earlier-exchange" | "unrelated-exchange";
+type ExclusionV0 = "recorded-before-window" | "proven-unrelated" | "earlier-exchange";
 function justified(reason: ExclusionV0, d: WrittenV0, written: readonly WrittenV0[], dispatch: string | null): boolean {
 	const requests = written.filter((w) => w.kind === "requested");
 	switch (reason) {
@@ -904,19 +914,9 @@ function justified(reason: ExclusionV0, d: WrittenV0, written: readonly WrittenV
 			return provenUnrelated(d, dispatch);
 		case "earlier-exchange":
 			return requests.some((q) => q.atMs < FROM && establishedExchange(q, d));
-		case "unrelated-exchange":
-			return (
-				d.atMs > TO &&
-				requests.some((q) => q.atMs >= FROM && provenUnrelated(q, dispatch) && establishedExchange(q, d))
-			);
 	}
 }
-const EXCLUSIONS: readonly ExclusionV0[] = [
-	"recorded-before-window",
-	"proven-unrelated",
-	"earlier-exchange",
-	"unrelated-exchange",
-];
+const EXCLUSIONS: readonly ExclusionV0[] = ["recorded-before-window", "proven-unrelated", "earlier-exchange"];
 /** Two records about one request that cannot both describe it: an identity field both know differs, or an event coordinate. */
 function mutuallyContradict(a: WrittenV0, b: WrittenV0): boolean {
 	const both = (x: unknown, y: unknown) => x !== null && x !== undefined && y !== null && y !== undefined && x !== y;
@@ -1030,7 +1030,7 @@ function checkWitnesses(
 	const excludedFor = (...rs: string[]) =>
 		witnesses.filter((x) => x.exclusion !== null && rs.includes(x.exclusion)).length;
 	expect(excludedFor("recorded-before-window", "earlier-exchange"), what).toBeLessThanOrEqual(a.beforeWindow);
-	expect(excludedFor("proven-unrelated", "unrelated-exchange"), what).toBeLessThanOrEqual(a.provenUnrelated);
+	expect(excludedFor("proven-unrelated"), what).toBeLessThanOrEqual(a.provenUnrelated);
 	if (stats !== undefined && new Set(witnesses.map((x) => x.disposition)).size > 1)
 		stats.historiesWithMixedClaims += 1;
 }
@@ -1085,25 +1085,30 @@ function r5Generate(random: () => number): R5ScenarioV0 {
 	const runs = ["agrees", "agrees", "agrees", "other", "absent"] as const;
 	const sessions = ["record", "record", "record", "other", "absent"] as const;
 	const requests: R5RequestV0[] = [];
-	for (let i = 0, n = pick([0, 1, 1, 1, 2, 2] as const); i < n; i++)
+	// Half the records are written as a writer writes them (usable identity, agreeing coordinates); the rest range over the domain.
+	for (let i = 0, n = pick([0, 1, 1, 1, 2, 2] as const); i < n; i++) {
+		const clean = random() < 0.5;
 		requests.push({
 			at: pick(TIMES),
-			instance: pick(instances),
+			instance: clean ? pick(["a", "a", "b"] as const) : pick(instances),
 			id: pick(["r", "r", "r", "r2", null] as const),
-			turn: pick(turns),
-			item: pick(items),
-			run: pick(runs),
+			turn: clean ? pick(["t", "t", "u", null] as const) : pick(turns),
+			item: clean ? "item" : pick(items),
+			run: clean ? "agrees" : pick(runs),
 			requestThread: pick(["exact", "exact", "exact", "foreign", "historical", "lossy", "null"] as const),
 			recordThread: pick(["ours", "ours", "ours", "foreign"] as const),
-			eventSession: pick(sessions),
+			eventSession: clean ? "record" : pick(sessions),
 		});
+	}
 	const decisions: R5DecisionV0[] = [];
 	for (let i = 0, n = pick([0, 1, 2, 2, 3, 3] as const); i < n; i++) {
 		const of = requests.length === 0 ? "foreign" : ((pick([0, 0, 0, 1] as const) % requests.length) as 0 | 1);
 		const base = of === "foreign" ? undefined : requests[of];
 		// Each identity field is the request's (as the writer copies it) most of the time, and otherwise anything in the domain.
+		// A clean decision copies every field of its request and agrees with its own coordinates, as its writer writes it.
+		const clean = base !== undefined && random() < 0.5;
 		const copy = <T>(own: T | undefined, xs: readonly T[]): T =>
-			own !== undefined && random() < 0.75 ? own : pick(xs);
+			own !== undefined && (clean || random() < 0.75) ? own : pick(xs);
 		decisions.push({
 			at: pick([1_500, 2_500, 3_500, 4_000, 4_001, 4_600] as const),
 			instance: copy(base?.instance, instances),
@@ -1111,9 +1116,9 @@ function r5Generate(random: () => number): R5ScenarioV0 {
 			turn: copy(base?.turn, turns),
 			item: copy(base?.item, items),
 			kind: pick(R5_KINDS),
-			run: pick(runs),
-			eventSession: pick(sessions),
-			threadOf: random() < 0.9 ? of : "foreign",
+			run: clean ? "agrees" : pick(runs),
+			eventSession: clean ? "record" : pick(sessions),
+			threadOf: clean || random() < 0.9 ? of : "foreign",
 		});
 	}
 	return {

@@ -472,15 +472,67 @@ The exclusion reasons, and nothing else:
 | `recorded-before-window` | The record's own time precedes the authorisation. It rests on time, not identity. |
 | `proven-unrelated` | A later, writer-valid, internally consistent record with a usable instance other than the authorised one, or with the authorised instance and a usable turn other than a known dispatched turn |
 | `earlier-exchange` | It answers a request recorded before the window, and the two make an established exchange (the 001B-R2 A4 policy) |
-| `unrelated-exchange` | A later decision answering a later request proven unrelated, the two making an established exchange |
 
 Under any other condition a claim stays: as `uncertain` with no turn when it cannot join a listed request. Its `cause` is
-`exchange-unestablished` when it answers an earlier or unrelated request that does not establish the exchange.
+`exchange-unestablished` when it answers an earlier request, or a later one proven unrelated, without establishing the exchange.
+R4's exclusion through a later unrelated request is gone. An established exchange copies the request's instance and turn into the
+decision, so that decision proves itself unrelated; the old path only ever excluded decisions that could not.
 
 *   **Mutual consistency (R4-3).** Every two records joined to one request must agree on each identity field both know: turn and
     its marker, session thread, request thread and its marker, item, method, kind, and the event coordinates. Otherwise the request is
     `disputed`, whatever their verdicts and order. A field one record lacks is no conflict on its own.
 
+
+Where it is kept:
+
+| Invariant | Location (`adapters/develop/native-escalation-evidence.ts` unless named) |
+| --- | --- |
+| I8 | `usableId` (the writer's `codexExactIdentityV0`); `placementOf` (proof needs a writer-valid, self-consistent record and a usable instance); `keyOfRecord` (joins need usable identifiers); `establishes` (the earlier-exchange exclusion) |
+| I3 witnesses | `witness` in the decision loop; the row's witnesses; `acceptanceWitnesses`, `acceptanceAccount`; `record` on `unmatchedDecisions`; the CLI's excluded-acceptance count (`cli/develop-coordination.ts`) |
+| R4-3 | `consistent` (item and kind too); `mutuallyInconsistent` over the row's joined records |
+| R4-4 | `shapeOf` (`ACCEPTED_SCOPES`, a present reply) |
+
+*   **R4-1 (P1), unusable identity.** A later record proves itself unrelated only if its writer could have written it, its event
+    coordinates match its payload, and its instance is usable. A turn proves it only when the turn is also usable. Otherwise it is
+    `uncertain-late` and kept. A request without a usable instance has instance `unknown`, not `other`. A turn that is no usable
+    identifier is `inexact`. A relevant request with either is counted malformed, since every writer records a usable instance.
+    Joins use only usable instance and request ids, so an empty or padded one is `identity-unusable`.
+*   **R4-2 (P1), earlier requests.** A request recorded before the window excludes a decision only if the two establish one exchange.
+    Otherwise the decision is kept, with cause `exchange-unestablished` and gap `native-decision-exchange-unestablished`. The 001B-R2 A4
+    policy is unchanged for established exchanges. Excluded acceptances are counted apart: in `acceptanceAccount.excluded`, by reason
+    in the witnesses, and in the CLI ("N acceptance record(s) EXCLUDED (...)"). The later-unrelated-request exclusion could no longer
+    exclude anything on its own (see above), so it is removed. A decision it named is kept as `exchange-unestablished`.
+*   **R4-3 (P2), mutually contradictory decisions.** A decision joins a request only if their items and kinds also agree. All the records
+    joined to one request must agree with each other on every identity field both know, and on their event coordinates. Otherwise the
+    request is `disputed`. The same record twice is still one decision, and order changes nothing.
+*   **R4-4 (P2), acceptance metadata.** An acceptance is writer-valid only with a scope of `once`, `session` or `policy-amendment` and
+    no code. Any present reply must be `sent` or `not-sent`, while a historical record without a reply is still valid. Anything
+    else is malformed: on a listed request it is `decision-unreadable`, counted, incomplete, `acceptanceClaimed`, and ACCEPTED in the
+    CLI summary.
+*   **Historical compatibility.** Each new requirement is a writer contract that dates from `b28292b6f3` (instance, item, kind, scope
+    and the copied fields) or `7d01719597` (sources and notices), or it is a field's absence, which stays legitimate (`reply`,
+    `requestThreadId`). A historical exchange whose records were both written by those writers is still established. Some records
+    now read differently, and each change fails closed:
+    *   a record with an empty or padded instance or turn, which no writer writes;
+    *   an earlier exchange whose copied fields differ, or whose turn was lossy;
+    *   decisions about one request that disagree;
+    *   an acceptance whose scope or reply its writer never wrote.
+
+    These are retained, unreadable or disputed, never excluded. No private historical store was replayed.
+*   **Oracle and property test.** The R5 oracle (`tests/review-pilot-001b-invariants.test.ts`) reads the written records against the
+    writers' contracts, independently of the reader's helpers, and checks every claim by its own witness:
+    *   an exclusion's reason must hold for that claim;
+    *   an uncertain claim must be the very record kept;
+    *   an established claim must be writer-valid and consistent, and never alongside a contradicting established claim on the
+        same row;
+    *   a dispute needs a differing record;
+    *   an unreadable claim must be invalid;
+    *   the counts must agree.
+
+    It also runs over R4's generated domain. A new generator adds the following: empty and padded instances and turns, item
+    disagreement, every scope and reply variant, a decision's identity varying field by field from its request, and up to three
+    claims per history. Exhaustive grids check exclusion against full identity (1,440), mutual decision identity (81) and
+    acceptance metadata (30).
 
 ## Independent audit requirements
 

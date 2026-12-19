@@ -2323,6 +2323,20 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 		}
 	});
 
+	it("another instance's decision never joins this instance's only request of the same id", () => {
+		// Survivor F02-M03' (decisions keyed by request id alone): with no second request to make the join ambiguous, only the
+		// instance in the key keeps another instance's acceptance off this request.
+		const { r, gaps } = read([
+			{ kind: "requested", atMs: 3_000, payload: q },
+			{ kind: "resolved", atMs: 3_100, payload: { ...accepted, instanceId: "b" } },
+		]);
+		expect(r.requests.map((x) => [x.requestId, x.resolution])).toEqual([["r", "none-recorded"]]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ requestId: "r", instanceId: "b", resolution: "accepted", cause: "no-request" },
+		]);
+		expect(gaps).toContain("native-escalation-accepted");
+	});
+
 	it("controls: a consistent cross-window join, historical records, and explicit cancellations stay complete", () => {
 		const historical = nativeRequest({ instanceId: "a", turnId: "t", requestId: "h", historical: true });
 		const cancelled = nativeRequest({ instanceId: "a", turnId: "t", requestId: "c" });

@@ -224,7 +224,11 @@ function content(v: unknown, oidPattern: RegExp): EndoObservedContentV0 {
 	return { kind };
 }
 
-function result(v: unknown, sha256: (text: string) => string): EndoObservationResultV0 {
+/**
+ * An observation's result, checked: the shape, the bounds, and its derived `complete` and `digest` re-derived. Shared with the adapter
+ * dispatch observations (protocol/develop-adapter-observation.ts), which record the same state.
+ */
+export function validateEndoObservationResultV0(v: unknown, sha256: (text: string) => string): EndoObservationResultV0 {
 	if (typeof v !== "object" || v === null) return bad("result is not an object");
 	const state = oneOf((v as Record<string, unknown>).state, ["observed", "unavailable"] as const, "result.state");
 	if (state === "unavailable") {
@@ -359,7 +363,7 @@ export function validateEndoDevelopObservationV0(
 		},
 		startedAtMs,
 		endedAtMs,
-		result: result(r.result, sha256),
+		result: validateEndoObservationResultV0(r.result, sha256),
 	};
 }
 

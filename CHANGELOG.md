@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+- **REVIEW-PILOT-001A: controller-observed reviewer evidence** (stacked on ENDOPHASIA-DISPATCH-001, #228). A governed `dispatch`
+  from a Pi or Codex terminal now records, once each and bound to its authorisation, what Git showed of the authorised worktree
+  after commitment (`pre-transport`) and after the harness write (`post-transport`); `endo assign observe --attempt <id>` records
+  it once more after the run, at the operator's command. `endo assign evidence --attempt <id>` reads declared intent, controller
+  observations, enforcement (always `not-established`: no write boundary is observed for either harness), the harness's own sandbox
+  report, advisory reviews and the task's status apart, with gaps and what is not established. `endo review record --attempt`
+  references the dispatch's observations. Records live in `develop/adapter-observations/`; no existing record changed.
+  [Design](docs/designs/review-pilot-001a-reviewer-evidence.md).
+
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and
   [docs/quickstart.md](docs/quickstart.md) now cover `main` through `2712826c17`: Claude Code over ACP, session information and opt-in

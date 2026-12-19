@@ -15,6 +15,10 @@
 
 import { DevelopCoordinationGitV0, resolveProtectedCandidateV0 } from "../adapters/develop/coordination.ts";
 import {
+	readEndoAdapterDispatchEvidenceV0,
+	recordEndoAfterRunObservationV0,
+} from "../adapters/develop/dispatch-observations.ts";
+import {
 	ENDO_ACCESS_INTENTS_V0,
 	ENDO_DEPENDENCY_CONDITIONS_V0,
 	ENDO_HARNESS_FAMILIES_V0,
@@ -35,6 +39,8 @@ import {
 import { ENDO_PROJECT_ID_PATTERN_V0, type EndoDevelopProjectV0 } from "../protocol/develop-tasks.ts";
 import { canonicalEndoJsonV0 } from "../runtime/contracts/canonical-json.ts";
 import { readEndoCoordinatorCoordinationV0 } from "../storage/coordinator-coordination.ts";
+import { DevelopAdapterAuthorizationsStoreV0 } from "../storage/develop-adapter-authorizations.ts";
+import { DevelopAdapterObservationsStoreV0 } from "../storage/develop-adapter-observations.ts";
 import {
 	DevelopCoordinationStoreV0,
 	type EndoAssignmentSpecV0,
@@ -42,7 +48,9 @@ import {
 } from "../storage/develop-coordination.ts";
 import { DevelopCoordinationReviewsStoreV0 } from "../storage/develop-coordination-reviews.ts";
 import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+import { endoTerminalDispatchObserverV0 } from "./assignment-dispatch-terminal.ts";
 import { flagsOf } from "./develop-tasks.ts";
+import { endoVersionV0 } from "./help.ts";
 
 const NO_AUTHORITY =
 	"coordination metadata only: this grants no execution authority, dispatches nothing, and does not change the task; readiness is not permission to execute.\n";
@@ -70,6 +78,9 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	"attempts-unreadable": "the attempt records cannot be read; nothing was changed",
 	busy: "another process is writing the coordination file; try again",
 	"storage-failed": "the coordination file could not be written; nothing was changed",
+	"not-authorized": "that attempt has no adapter authorisation: it was not dispatched through the governed dispatcher",
+	"already-observed": "that point is already recorded for this attempt; the first observation is kept",
+	"worktree-changed": "the coordination file no longer names the authorised worktree; nothing was observed",
 	"commit-uncertain":
 		"the coordination file was replaced but its durability could not be confirmed; read it again before acting on it",
 };
@@ -120,7 +131,7 @@ function projectOf(root: string, projectId: string): EndoDevelopProjectV0 {
 // ---- assignments -------------------------------------------------------------------------------------------------------------------
 
 const ASSIGN_USAGE =
-	"usage: endo assign <create|supersede|revoke|close|bind|unbind|link|reconfirm|clear-hazard|list|show> [<root> | --root dir] ... (see endo --help)";
+	"usage: endo assign <create|supersede|revoke|close|bind|unbind|link|reconfirm|clear-hazard|list|show|observe|evidence> [<root> | --root dir] ... (see endo --help)";
 const SPEC_FLAGS = [
 	"--task-revision",
 	"--participant",
@@ -378,6 +389,74 @@ async function assignShow(argv: readonly string[]): Promise<void> {
 	});
 }
 
+/**
+ * `endo assign observe --attempt <id>` (REVIEW-PILOT-001A): the after-run point of a governed adapter dispatch, at the operator's
+ * command. Git is asked, read-only, about the authorised worktree, which must still be the one the coordination file names. Written once:
+ * a second call is refused and the first is kept. The operator chooses when: the reading says the run's end is not established by it.
+ */
+async function assignObserve(argv: readonly string[]): Promise<void> {
+	const usage = "usage: endo assign observe [<root> | --root dir] --attempt <id>";
+	const { root, flags } = flagsOf(argv, ["--attempt"], usage);
+	const attemptId = need(flags, "--attempt", usage);
+	const result = await recordEndoAfterRunObservationV0({
+		root,
+		attemptId,
+		observer: endoTerminalDispatchObserverV0(endoVersionV0()),
+		trigger: "operator-command",
+		harnessReported: "not-sampled",
+	});
+	if (!result.ok) return refuse(result.code, result.detail);
+	const { written, observation } = result.recording;
+	print({ written, observation });
+	if (written !== "created") {
+		process.stderr.write(
+			`the after-run observation was taken but NOT recorded (${written}); nothing else was changed.\n`,
+		);
+		process.exitCode = 1;
+		return;
+	}
+	const r = observation.result;
+	process.stderr.write(
+		`recorded after-run observation ${observation.id} of attempt ${attemptId} at the operator's command: ${
+			r.state === "observed"
+				? `HEAD ${r.revision.commit}, ${r.changes.length} changed path(s)${r.complete ? "" : " (incomplete)"}`
+				: `unavailable (${r.reason})`
+		}.\nAn observation names no writer and is not a write boundary; whether the run had ended is not established by it.\n`,
+	);
+}
+
+/**
+ * `endo assign evidence --attempt <id>` (REVIEW-PILOT-001A): read-only. What was declared, what this host's Endophasia observed of the
+ * worktree around the dispatch, what no boundary established, what the harness and the agents reported, and what the operator decided,
+ * each under its own name, with the gaps. Runs no Git and writes nothing.
+ */
+function assignEvidence(argv: readonly string[]): void {
+	const usage = "usage: endo assign evidence [<root> | --root dir] --attempt <id>";
+	const { root, flags } = flagsOf(argv, ["--attempt"], usage);
+	const attemptId = need(flags, "--attempt", usage);
+	const evidence = readEndoAdapterDispatchEvidenceV0(root, attemptId);
+	print({ evidence });
+	const points = evidence.controllerObserved.points
+		.map(
+			(p) => `${p.point}: ${p.record}${p.state?.state === "unavailable" ? ` (unavailable: ${p.state.reason})` : ""}`,
+		)
+		.join("; ");
+	process.stderr.write(
+		[
+			`attempt ${attemptId}`,
+			`  [declared]   ${evidence.operatorDeclared === null ? "unknown" : `${evidence.operatorDeclared.role}, ${evidence.operatorDeclared.accessIntent}`}`,
+			`  [observed]   ${points}`,
+			`               between dispatch and after-run: ${evidence.controllerObserved.duringRun}`,
+			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
+			`  [harness]    ${evidence.harnessReported.readOnly}`,
+			`  [agents]     ${evidence.agentReported.reviews.length} advisory review(s): agent-reported, never a receipt`,
+			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
+			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,
+			"",
+		].join("\n"),
+	);
+}
+
 export const ASSIGN_COMMANDS_V0: Record<string, (argv: readonly string[]) => void | Promise<void>> = {
 	create: assignCreate,
 	supersede: assignSupersede,
@@ -390,6 +469,8 @@ export const ASSIGN_COMMANDS_V0: Record<string, (argv: readonly string[]) => voi
 	"clear-hazard": assignClearHazard,
 	list: assignList,
 	show: assignShow,
+	observe: assignObserve,
+	evidence: assignEvidence,
 };
 export const ASSIGN_USAGE_V0 = ASSIGN_USAGE;
 
@@ -746,6 +827,26 @@ async function reviewRecord(argv: readonly string[]): Promise<void> {
 						? "worktree had uncommitted changes when review was recorded"
 						: "worktree HEAD did not match the reviewed candidate commit",
 			};
+		}
+	}
+
+	// REVIEW-PILOT-001A: a review naming an attempt that was dispatched through the governed dispatcher references the controller's
+	// observations of that dispatch (pre-transport, and after-run when recorded), when each is usable and bound to that attempt's
+	// authorisation. A reference only: the review stays advisory, and its checkout standing is the review-time observation's, as before.
+	const reviewAttemptId = flags.get("--attempt");
+	if (reviewAttemptId !== undefined) {
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(root).read(reviewAttemptId).authorization;
+		if (auth.state === "present") {
+			const observations = DevelopAdapterObservationsStoreV0.forRoot(root);
+			const bound = (point: "pre-transport" | "after-run"): string | null => {
+				const read = observations.readPoint(reviewAttemptId, point);
+				return read.state === "present" &&
+					read.record.authorizationId === auth.record.authorizationId &&
+					read.record.proposalDigest === auth.record.proposalDigest
+					? read.record.id
+					: null;
+			};
+			checkout = { ...checkout, preObservationId: bound("pre-transport"), postObservationId: bound("after-run") };
 		}
 	}
 

@@ -157,12 +157,16 @@ Commands that write to a store:
                                      dependency satisfaction and reasons, candidates (identity, current vs superseded, live
                                      workspace, candidate-bound receipts) and worktree conflicts. Liveness is never observed;
                                      readiness is not permission (docs/designs/coordinator-assignment-implementation.md)
-  assign <create|supersede|revoke|close|bind|unbind|link|reconfirm|clear-hazard|list|show> [<root> | --root dir] ...
+  assign <create|supersede|revoke|close|bind|unbind|link|reconfirm|clear-hazard|list|show|observe|evidence> [<root> | --root dir] ...
                                      the operator's coordination intent in develop/coordination.json: which participant is
                                      intended to do a task, in which worktree, with which (operator-declared) session. Every
                                      change names a revision; create, supersede and reconfirm also need --task-revision, and
                                      clear-hazard also needs --evidence-digest from assign show. An assignment is not an authorisation: nothing is dispatched,
                                      prompted, approved, interrupted, checked out or stopped; ending one stops nothing
+                                     observe --attempt records the authorised worktree's Git state once, after a governed
+                                     dispatch's run (at the operator's command); evidence --attempt reads declared intent,
+                                     controller observations, harness and agent reports and acceptance apart, with gaps.
+                                     Read-only is never shown as enforced: no write boundary is observed
   dep <add|decide|withdraw-decision|remove|list> [<root> | --root dir] ...
                                      task dependencies within one project (operator-task-done, candidate-declared,
                                      candidate-has-passing-receipt, operator-decision), cycle-checked; satisfaction is

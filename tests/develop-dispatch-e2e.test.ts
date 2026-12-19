@@ -519,6 +519,34 @@ describe.skipIf(!hasScript || !haveGit)(
 			expect(git(reviewerWt, "rev-parse", "HEAD")).toBe(candidateCommit);
 			expect(git(reviewerWt, "status", "--porcelain")).toBe("");
 			expect(git(builderWt, "rev-parse", "HEAD")).toBe(candidateCommit);
+			// REVIEW-PILOT-001A: the Pi terminal recorded the reviewer worktree's Git state before and after the send, and the operator
+			// records it once more after the run. The reading keeps intent, observation, enforcement and reports apart.
+			expect(reviewed.observations).toEqual({ preTransport: "created", postTransport: "created" });
+			const afterRun = endo("assign", "observe", "--root", root, "--attempt", reviewerAttempt);
+			expect(afterRun).toMatchObject({
+				written: "created",
+				observation: { point: "after-run", recordedBy: "operator-cli", access: { osEnforced: "not-established" } },
+			});
+			expect(endoRaw("assign", "observe", "--root", root, "--attempt", reviewerAttempt).status).toBe(1);
+			const reviewerEvidence = endo("assign", "evidence", "--root", root, "--attempt", reviewerAttempt).evidence;
+			expect(
+				reviewerEvidence.controllerObserved.points.map((p: any) => [p.point, p.record, p.binding, p.target]),
+			).toEqual([
+				["pre-transport", "recorded", "matches", "at-candidate-clean"],
+				["post-transport", "recorded", "matches", "at-candidate-clean"],
+				["after-run", "recorded", "matches", "at-candidate-clean"],
+			]);
+			expect(reviewerEvidence.controllerObserved.duringRun).toBe("no-difference-observed");
+			// Pi has no read-only boundary and no sandbox report: intent only, and said so.
+			expect(reviewerEvidence.osEnforced.readOnly).toBe("not-established");
+			expect(reviewerEvidence.harnessReported.readOnly).toBe("not-reported");
+			expect(reviewerEvidence.gaps).toEqual(
+				expect.arrayContaining(["read-only-not-os-enforced", "harness-read-only-not-reported", "not-accepted"]),
+			);
+			// The Codex builder's own dispatch was observed too: its turn committed, so the tree changed across the send.
+			const builderEvidence = endo("assign", "evidence", "--root", root, "--attempt", builderAttempt).evidence;
+			expect(builderEvidence.controllerObserved.duringTransport).toBe("changed");
+			expect(builderEvidence.gaps).not.toContain("read-only-not-os-enforced");
 
 			// --- 13. the advisory review, recorded by the operator, bound to the exact candidate ---
 			const review = endo(
@@ -600,6 +628,20 @@ describe.skipIf(!hasScript || !haveGit)(
 			expect(readdirSync(join(root, "develop", "coordination-reviews", projectId))).toEqual([
 				`${review.review.reviewId}.json`,
 			]);
+			// The review references the controller's observations of its dispatch, and is still advisory.
+			expect(review.review.checkout).toMatchObject({
+				preObservationId: reviewerEvidence.controllerObserved.points[0].id,
+				postObservationId: afterRun.observation.id,
+			});
+			expect(readdirSync(join(root, "develop", "adapter-observations")).sort()).toEqual(
+				[
+					`${builderAttempt}.post-transport.json`,
+					`${builderAttempt}.pre-transport.json`,
+					`${reviewerAttempt}.after-run.json`,
+					`${reviewerAttempt}.post-transport.json`,
+					`${reviewerAttempt}.pre-transport.json`,
+				].sort(),
+			);
 			expect(existsSync(join(root, "develop", "receipts", reviewerAttempt))).toBe(false);
 			// The Coordinator's projection shows each kind of record for what it is, and grants nothing.
 			expect(coordination.authority).toMatchObject({

@@ -53,6 +53,13 @@ import {
 import { DevelopTasksStoreV0 } from "../../storage/develop-tasks.ts";
 import { endoApprovalPhraseV0 } from "./approval-phrase.ts";
 import { DevelopCoordinationGitV0 } from "./coordination.ts";
+import {
+	type EndoDispatchObserverV0,
+	endoAssignmentTargetV0,
+	endoExpectedCommonDirV0,
+	endoHarnessAccessReportV0,
+	recordEndoAdapterObservationV0,
+} from "./dispatch-observations.ts";
 
 export interface EndoAssignmentDispatchPlanV0 {
 	readonly assignmentId: string;
@@ -139,6 +146,7 @@ export type EndoAssignmentDispatchOutcomeV0 =
 			readonly transportOutcome: EndoDevelopAnsweredDispatchOutcomeV0;
 			readonly outcomeRecord: EndoDevelopAdapterOutcomeV0 | null;
 			readonly routeClaimed: true;
+			readonly observations: EndoDispatchObservationsReportV0;
 	  }
 	| {
 			readonly status: "aborted-before-transport";
@@ -149,6 +157,7 @@ export type EndoAssignmentDispatchOutcomeV0 =
 			readonly observedAssignmentState: EndoAdapterAbortObservedStateV0;
 			readonly hazardCleared: boolean;
 			readonly routeClaimed: true;
+			readonly observations: EndoDispatchObservationsReportV0;
 	  }
 	| {
 			readonly status: "declined";
@@ -169,6 +178,31 @@ export type EndoAssignmentDispatchOutcomeV0 =
 			readonly authorizationWritten: boolean;
 	  };
 
+/**
+ * What became of the controller's Git observations of this dispatch (REVIEW-PILOT-001A): `created` recorded now; `exists` an earlier
+ * record of that point is kept; `unsafe-path`/`failed` not recorded; `coordination-unreadable` not taken, because the binding could not be
+ * read; `not-configured` no observer was given; `not-reached` the dispatch ended before that point. Only `created` and `exists` are records.
+ */
+export interface EndoDispatchObservationsReportV0 {
+	readonly preTransport:
+		| "created"
+		| "exists"
+		| "unsafe-path"
+		| "failed"
+		| "coordination-unreadable"
+		| "not-configured";
+	readonly postTransport:
+		| "created"
+		| "exists"
+		| "unsafe-path"
+		| "failed"
+		| "coordination-unreadable"
+		| "not-configured"
+		| "not-reached";
+	/** The ids of the records written now, for a caller that reports them. */
+	readonly ids: { readonly preTransport: string | null; readonly postTransport: string | null };
+}
+
 export interface EndoAssignmentDispatchOptionsV0 {
 	readonly root: string;
 	readonly assignmentId: string;
@@ -184,6 +218,12 @@ export interface EndoAssignmentDispatchOptionsV0 {
 	readonly git?: DevelopCoordinationGitV0;
 	readonly approvalTtlMs?: number;
 	readonly now?: () => number;
+	/**
+	 * The controller's Git observer (REVIEW-PILOT-001A). When given, the worktree is observed and recorded once after the dispatch is
+	 * committed and before the harness write (`pre-transport`), and once after that write returned or threw (`post-transport`). The
+	 * observations never gate the dispatch: they record what Git showed, and the evidence reading reports a mismatch.
+	 */
+	readonly observe?: EndoDispatchObserverV0;
 	/** Test hook: runs AFTER `coordination.lock.<n>` release and BEFORE the pre-transport revocation check & harness write (window W2). */
 	readonly beforeTransportWrite?: () => void | Promise<void>;
 	/** Whether to attempt conservative hazard clearing after a clean pre-transport abort. Default: true. */
@@ -750,6 +790,47 @@ export async function dispatchEndoAssignmentAttemptV0(
 	// Test hook for crash/revocation window W2 (after lock release, before transport write).
 	await options.beforeTransportWrite?.();
 
+	// REVIEW-PILOT-001A: the worktree as Git shows it now, after commitment and before the harness write. Bound to this authorisation, its
+	// proposal and its assignment revision; the target and the expected repository are read from the operator's coordination file now.
+	const observationBinding = (() => {
+		if (options.observe === undefined) return "not-configured" as const;
+		const read = coordStore.read();
+		const current = read.ok ? read.file.assignments.find((a) => a.assignmentId === plan.assignmentId) : undefined;
+		if (!read.ok || current === undefined) return "coordination-unreadable" as const;
+		return {
+			attemptId: plan.attemptId,
+			authorizationId: authorization.authorizationId,
+			proposalDigest: authorization.proposalDigest,
+			assignmentId: plan.assignmentId,
+			// The revision the operator approved and the authorisation names (commitment then advances the assignment's own revision).
+			assignmentRevision: plan.assignmentRevision,
+			worktreePath: plan.worktreePath,
+			expectedCommonDir: plan.verifiedWorktree?.commonDir ?? endoExpectedCommonDirV0(read.file, current),
+			target: endoAssignmentTargetV0(read.file, current),
+			declared: current.workspace.accessIntent,
+		};
+	})();
+	const observeAt = async (
+		point: "pre-transport" | "post-transport",
+		trigger: "dispatch-committed" | "transport-returned" | "transport-threw",
+	): Promise<{ written: EndoDispatchObservationsReportV0["preTransport"]; id: string | null }> => {
+		if (options.observe === undefined || typeof observationBinding === "string")
+			return { written: typeof observationBinding === "string" ? observationBinding : "not-configured", id: null };
+		const recorded = await recordEndoAdapterObservationV0({
+			root: options.root,
+			observer: options.observe,
+			binding: observationBinding,
+			point,
+			trigger,
+			harnessReported: endoHarnessAccessReportV0(options.observeReadOnly),
+		});
+		return {
+			written: recorded.written,
+			id: recorded.written === "created" ? recorded.observation.id : null,
+		};
+	};
+	const preTransport = await observeAt("pre-transport", "dispatch-committed");
+
 	// Best-effort pre-transport revocation check (Winner B, Boundary B3).
 	const postCommitRead = coordStore.read();
 	let observedAbortState: EndoAdapterAbortObservedStateV0 | null = null;
@@ -800,11 +881,17 @@ export async function dispatchEndoAssignmentAttemptV0(
 			observedAssignmentState: observedAbortState,
 			hazardCleared,
 			routeClaimed: true,
+			observations: {
+				preTransport: preTransport.written,
+				postTransport: "not-reached",
+				ids: { preTransport: preTransport.id, postTransport: null },
+			},
 		};
 	}
 
 	// Harness transport delivery (strictly OUTSIDE `coordination.lock.<n>`).
 	let transportOutcome: EndoDevelopAnsweredDispatchOutcomeV0;
+	let transportThrew = false;
 	try {
 		const outcome = await options.adapter.dispatch(plan.request, authorityProof, {
 			mode: "production",
@@ -823,6 +910,7 @@ export async function dispatchEndoAssignmentAttemptV0(
 					}
 				: outcome;
 	} catch (error) {
+		transportThrew = true;
 		transportOutcome = {
 			status: "unknown",
 			operation: plan.request.kind,
@@ -860,6 +948,8 @@ export async function dispatchEndoAssignmentAttemptV0(
 		recordedBy: "controller",
 	};
 	const outcomeWritten = authStore.writeOutcome(outcomeRecord);
+	// The tree once the harness write returned or threw: the prompt may already be running, so this is not the run's end.
+	const postTransport = await observeAt("post-transport", transportThrew ? "transport-threw" : "transport-returned");
 
 	return {
 		status: transportOutcome.status,
@@ -870,5 +960,10 @@ export async function dispatchEndoAssignmentAttemptV0(
 		transportOutcome,
 		outcomeRecord: outcomeWritten === "created" ? outcomeRecord : null,
 		routeClaimed: true,
+		observations: {
+			preTransport: preTransport.written,
+			postTransport: postTransport.written,
+			ids: { preTransport: preTransport.id, postTransport: postTransport.id },
+		},
 	};
 }

@@ -91,6 +91,34 @@ export function developObservationsSnapshotV0(): DevelopObservationsSnapshotV0 {
 	return { reads: new Map() };
 }
 
+/**
+ * Observe the tree at `directory` now, with the injected reader, bounded in time (default 30 000 ms): past it, `timed-out`, and what Git
+ * was doing is abandoned. A reader that throws gives `git-failed`. Nothing is recorded. Shared by the observations service and the adapter
+ * dispatch observations (adapters/develop/dispatch-observations.ts).
+ */
+export async function takeEndoStateObservationV0(
+	reader: Pick<DevelopObservationReaderV0, "observeState">,
+	directory: string,
+	options: { within?: boolean; timeoutMs?: number; now?: () => number } = {},
+): Promise<DevelopTakenObservationV0> {
+	const now = options.now ?? Date.now;
+	const startedAtMs = now();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<EndoObservationResultV0>((resolve) => {
+		timer = setTimeout(() => resolve({ state: "unavailable", reason: "timed-out" }), options.timeoutMs ?? 30_000);
+		timer.unref?.();
+	});
+	const result = await Promise.race([
+		(async () =>
+			reader.observeState(directory, options.within === undefined ? {} : { within: options.within }))().catch(
+			(): EndoObservationResultV0 => ({ state: "unavailable", reason: "git-failed" }),
+		),
+		timeout,
+	]);
+	clearTimeout(timer);
+	return { startedAtMs, endedAtMs: Math.max(startedAtMs, now()), result };
+}
+
 export class DevelopObservationsServiceV0 {
 	readonly #tasks: DevelopTasksStoreV0;
 	readonly #attempts: DevelopAttemptsStoreV0;
@@ -120,21 +148,12 @@ export class DevelopObservationsServiceV0 {
 	}
 
 	/** Observe the tree at `directory` now. Nothing is recorded. Bounded in time: past it, `timed-out` (what Git was doing is abandoned). */
-	async take(directory: string, options: { within?: boolean } = {}): Promise<DevelopTakenObservationV0> {
-		const startedAtMs = this.#now();
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const timeout = new Promise<EndoObservationResultV0>((resolve) => {
-			timer = setTimeout(() => resolve({ state: "unavailable", reason: "timed-out" }), this.#o.timeoutMs ?? 30_000);
-			timer.unref?.();
+	take(directory: string, options: { within?: boolean } = {}): Promise<DevelopTakenObservationV0> {
+		return takeEndoStateObservationV0(this.#o.reader, directory, {
+			...options,
+			now: this.#now,
+			...(this.#o.timeoutMs === undefined ? {} : { timeoutMs: this.#o.timeoutMs }),
 		});
-		const result = await Promise.race([
-			this.#o.reader
-				.observeState(directory, options)
-				.catch((): EndoObservationResultV0 => ({ state: "unavailable", reason: "git-failed" })),
-			timeout,
-		]);
-		clearTimeout(timer);
-		return { startedAtMs, endedAtMs: Math.max(startedAtMs, this.#now()), result };
 	}
 
 	/** The attempt's project id and registered path, read now. */

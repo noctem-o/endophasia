@@ -1,0 +1,724 @@
+// REVIEW-PILOT-001A: controller-observed Git evidence around governed reviewer dispatch, and what it does NOT establish.
+//
+// Real: Git and the hardened state reader, the governed dispatcher and every store, and the Codex adapter talking to a real child process
+// (the fake App Server, tests/fixtures/fake-codex-app-server.mjs), which really writes into the worktree in the `reviewer-*` scenarios.
+// Scripted: only the operator's approval (`approve`). Nothing here is an operating-system boundary, and no test claims one: the fake
+// reports a read-only sandbox and writes anyway, because nothing confines it.
+
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
+import { CodexDevelopAdapterV0 } from "../adapters/codex/develop-adapter.ts";
+import {
+	dispatchEndoAssignmentAttemptV0,
+	type EndoAssignmentDispatchOptionsV0,
+} from "../adapters/develop/assignment-dispatch.ts";
+import {
+	type EndoDispatchObserverV0,
+	readEndoAdapterDispatchEvidenceV0,
+	recordEndoAdapterObservationV0,
+	recordEndoAfterRunObservationV0,
+} from "../adapters/develop/dispatch-observations.ts";
+import {
+	endoCodexReadOnlyObserverV0,
+	endoTerminalDispatchObserverV0,
+	endoTerminalDispatchReportV0,
+} from "../cli/assignment-dispatch-terminal.ts";
+import { endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
+import {
+	type EndoDevelopAdapterObservationV0,
+	validateEndoDevelopAdapterObservationV0,
+} from "../protocol/develop-adapter-observation.ts";
+import { validateEndoDevelopAdvisoryReviewV0 } from "../protocol/develop-coordination-reviews.ts";
+import { type EndoObservedStateV0, endoObservedStateDigestTextV0 } from "../protocol/develop-observations.ts";
+import { sha256HexV0 } from "../runtime/contracts/canonical-json.ts";
+import { DevelopAttemptsServiceV0 } from "../runtime/contracts/develop-attempts.ts";
+import { takeEndoStateObservationV0 } from "../runtime/contracts/develop-observations.ts";
+import { DevelopAdapterAuthorizationsStoreV0 } from "../storage/develop-adapter-authorizations.ts";
+import { DevelopAdapterObservationsStoreV0 } from "../storage/develop-adapter-observations.ts";
+import { DevelopAttemptsStoreV0 } from "../storage/develop-attempts.ts";
+import { DevelopCoordinationStoreV0 } from "../storage/develop-coordination.ts";
+import { DevelopCoordinationReviewsStoreV0 } from "../storage/develop-coordination-reviews.ts";
+import { DevelopReceiptsStoreV0 } from "../storage/develop-receipts.ts";
+import { DevelopTasksStoreV0 } from "../storage/develop-tasks.ts";
+
+const FAKE_CODEX = fileURLToPath(new URL("./fixtures/fake-codex-app-server.mjs", import.meta.url));
+const haveGit = spawnSync("git", ["--version"]).status === 0;
+const OBSERVER = endoTerminalDispatchObserverV0("0.0.0-test");
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+	while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
+function git(cwd: string, ...args: string[]): string {
+	const r = spawnSync("git", ["-C", cwd, ...args], {
+		encoding: "utf8",
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: "t",
+			GIT_AUTHOR_EMAIL: "t@t",
+			GIT_COMMITTER_NAME: "t",
+			GIT_COMMITTER_EMAIL: "t@t",
+		},
+	});
+	if (r.status !== 0) throw new Error(r.stderr);
+	return r.stdout.trim();
+}
+
+function repoAt(path: string, text: string): void {
+	mkdirSync(path);
+	git(path, "init", "-q");
+	writeFileSync(join(path, "README.md"), text);
+	git(path, "add", ".");
+	git(path, "commit", "-q", "-m", "init");
+}
+
+interface ReviewerFixtureOptionsV0 {
+	scenario?: string;
+	accessIntent?: "read-only-intended" | "read-write-intended";
+	sandboxMode?: "read-only" | "workspace-write";
+	extraEnv?: Record<string, string>;
+}
+
+/** A store, a repository with one declared candidate at HEAD, and a Codex reviewer assignment pinned to it, bound and linked. */
+async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "endo-review-pilot-001a-")));
+	cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "store");
+	const repo = join(base, "repo");
+	mkdirSync(root);
+	repoAt(repo, "candidate\n");
+	const tasks = new DevelopTasksStoreV0(root);
+	const project = tasks.registerProject({ name: "demo", path: repo, observedGitRoot: repo });
+	if (!project.ok) throw new Error(project.code);
+	const task = tasks.createTask(project.value.id, { title: "t", description: "d" });
+	if (!task.ok) throw new Error(task.code);
+	const attempts = new DevelopAttemptsStoreV0(root);
+	const prepared = new DevelopAttemptsServiceV0(tasks, attempts).prepare(project.value.id, task.value.id, {
+		objective: "Review the candidate. Do not change any file.",
+	});
+	if (!prepared.ok) throw new Error(prepared.code);
+	const env = {
+		PATH: process.env.PATH ?? "",
+		HOME: process.env.HOME ?? "",
+		FAKE_CODEX_SCENARIO: "default",
+		...opts.extraEnv,
+	};
+	const check = await runCodexLocalProtocolCheckV0({
+		root,
+		attachment: "codex.reviewer",
+		executable: FAKE_CODEX,
+		checkCwd: repo,
+		env,
+	});
+	const adapter = new CodexDevelopAdapterV0({
+		root,
+		attachmentId: "codex.reviewer",
+		projectScope: repo,
+		executable: FAKE_CODEX,
+		env: { ...env, FAKE_CODEX_SCENARIO: opts.scenario ?? "default" },
+		sandboxMode: opts.sandboxMode ?? "read-only",
+		fingerprint: check.fingerprint,
+		capabilityState: check.capabilityState,
+	});
+	await adapter.open();
+	cleanups.push(async () => {
+		await adapter.close();
+	});
+	const coord = new DevelopCoordinationStoreV0(root);
+	const commitSha = git(repo, "rev-parse", "HEAD");
+	const treeSha = git(repo, "rev-parse", "HEAD^{tree}");
+	const commonDir = realpathSync(join(repo, ".git"));
+	const c1 = coord.declareCandidate({
+		expectedFileRevision: 0,
+		projectId: project.value.id,
+		taskId: task.value.id,
+		candidate: { kind: "git-commit", commonDir, worktreePath: repo, commitSha, treeSha, attemptId: null },
+	});
+	if (!c1.ok) throw new Error(c1.code);
+	const created = coord.createAssignment({
+		expectedFileRevision: c1.file.revision,
+		expectedTaskRevision: 0,
+		projectId: project.value.id,
+		taskId: task.value.id,
+		participant: { participantId: "codex-reviewer", role: "reviewer", intendedHarnessFamily: "codex" },
+		workspace: {
+			worktreePath: repo,
+			registration: "project-path",
+			accessIntent: opts.accessIntent ?? "read-only-intended",
+			pathHints: [],
+			allowSharedWorktree: false,
+		},
+		targetCandidate: { taskId: task.value.id, candidateId: c1.value.candidateId },
+	});
+	if (!created.ok) throw new Error(`${created.code} ${created.detail ?? ""}`);
+	const d = adapter.describe();
+	const bound = coord.associateSession(created.value.assignmentId, created.value.revision, {
+		source: "codex-live",
+		sessionKey: endoAdapterSessionKeyV0(d.session) as string,
+		attachmentId: d.attachment.attachmentId,
+		instanceId: d.attachment.instanceId,
+		runtimeFingerprintId: d.runtimeFingerprint.status === "identified" ? d.runtimeFingerprint.fingerprintId : null,
+	});
+	if (!bound.ok) throw new Error(bound.code);
+	const linked = coord.linkAttempt(bound.value.assignmentId, bound.value.revision, prepared.value.id);
+	if (!linked.ok) throw new Error(linked.code);
+	const prepareAnother = (): string => {
+		const p = new DevelopAttemptsServiceV0(tasks, attempts).prepare(project.value.id, task.value.id, {
+			objective: "Another review attempt.",
+		});
+		if (!p.ok) throw new Error(p.code);
+		const current = coord.read();
+		if (!current.ok) throw new Error("coordination unreadable");
+		const a = current.file.assignments.find((x) => x.assignmentId === linked.value.assignmentId);
+		const l = coord.linkAttempt(linked.value.assignmentId, a?.revision ?? 0, p.value.id);
+		if (!l.ok) throw new Error(l.code);
+		return p.value.id;
+	};
+	return {
+		base,
+		root,
+		repo,
+		adapter,
+		coord,
+		tasks,
+		projectId: project.value.id,
+		taskId: task.value.id,
+		assignmentId: linked.value.assignmentId,
+		attemptId: prepared.value.id,
+		candidateId: c1.value.candidateId,
+		commitSha,
+		treeSha,
+		commonDir,
+		prepareAnother,
+	};
+}
+
+type Fixture = Awaited<ReturnType<typeof reviewerFixture>>;
+
+/** The governed dispatcher, with the operator's approval scripted and everything else real. */
+function dispatch(f: Fixture, extra: Partial<EndoAssignmentDispatchOptionsV0> = {}) {
+	return dispatchEndoAssignmentAttemptV0({
+		root: f.root,
+		assignmentId: f.assignmentId,
+		attemptId: f.attemptId,
+		adapter: f.adapter,
+		approve: async () => ({ approved: true, mechanism: "terminal-phrase", via: "controlling-terminal" }),
+		observeReadOnly: endoCodexReadOnlyObserverV0(() => f.adapter.liveView()),
+		observe: OBSERVER,
+		...extra,
+	});
+}
+
+const afterRun = (f: Fixture, attemptId = f.attemptId) =>
+	recordEndoAfterRunObservationV0({
+		root: f.root,
+		attemptId,
+		observer: OBSERVER,
+		trigger: "operator-command",
+		harnessReported: "not-sampled",
+	});
+
+const pointOf = (e: ReturnType<typeof readEndoAdapterDispatchEvidenceV0>, point: string) =>
+	e.controllerObserved.points.find((p) => p.point === point);
+
+describe.skipIf(!haveGit)("REVIEW-PILOT-001A: controller-observed reviewer evidence", () => {
+	it("a clean review: the worktree is observed at the candidate before and after, and read-only is still NOT shown as enforced", async () => {
+		const f = await reviewerFixture();
+		const out = await dispatch(f);
+		expect(out).toMatchObject({
+			status: "accepted",
+			observations: { preTransport: "created", postTransport: "created" },
+		});
+		const recorded = await afterRun(f);
+		expect(recorded.ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({
+			record: "recorded",
+			binding: "matches",
+			workspace: "matches",
+			target: "at-candidate-clean",
+			harnessReported: "read-only",
+			trigger: "dispatch-committed",
+			recordedBy: "controller",
+		});
+		expect(pointOf(e, "after-run")).toMatchObject({ recordedBy: "operator-cli", harnessReported: "not-sampled" });
+		expect(e.controllerObserved.duringRun).toBe("no-difference-observed");
+		expect(e.controllerObserved.duringTransport).toBe("no-difference-observed");
+		// The six statements stay apart: nothing is promoted by a clean reading.
+		expect(e.operatorDeclared).toMatchObject({ role: "reviewer", accessIntent: "read-only-intended" });
+		expect(e.osEnforced.readOnly).toBe("not-established");
+		expect(e.harnessReported.readOnly).toBe("reported-at-every-sample");
+		expect(e.operatorAcceptance).toEqual({ taskStatus: "open", accepted: false });
+		// Even a clean review leaves these: the run's end, the boundary and the decision are not established by any observation.
+		expect(e.gaps).toEqual(["after-run-timing-not-established", "read-only-not-os-enforced", "not-accepted"]);
+		expect(e.notEstablished.join(" ")).toMatch(/no operating-system boundary on writes was observed/);
+		expect(e.notEstablished.join(" ")).toMatch(/a file written and removed/);
+		// The terminal's report says what was recorded and that no boundary was observed.
+		const words = endoTerminalDispatchReportV0(out, { assignmentId: f.assignmentId, attemptId: f.attemptId }).words;
+		expect(words).toContain("No write boundary was observed");
+		// The records are bound to the authorisation exactly.
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		const pre = DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "pre-transport");
+		if (auth.state !== "present" || pre.state !== "present") throw new Error("records missing");
+		expect(pre.record).toMatchObject({
+			authorizationId: auth.record.authorizationId,
+			proposalDigest: auth.record.proposalDigest,
+			assignmentRevision: auth.record.assignmentRevision,
+			directory: f.repo,
+			expectedCommonDir: f.commonDir,
+			target: { kind: "git-commit", candidateId: f.candidateId, commitSha: f.commitSha, treeSha: f.treeSha },
+			access: { declared: "read-only-intended", harnessReported: "read-only", osEnforced: "not-established" },
+		});
+	});
+
+	it("C1/C2: a reviewer whose sandbox Codex REPORTS read-only writes a file anyway; only the observation shows it", async () => {
+		const f = await reviewerFixture({ scenario: "reviewer-write" });
+		const out = await dispatch(f);
+		expect(out).toMatchObject({
+			status: "accepted",
+			observations: { preTransport: "created", postTransport: "created" },
+		});
+		// The write is real: the harness process put a file into the worktree it reported it could not write.
+		expect(existsSync(join(f.repo, "REVIEWER-WROTE.md"))).toBe(true);
+		expect(f.adapter.liveView().effectivePolicy?.sandbox).toMatchObject({ type: "readOnly" });
+		expect((await afterRun(f)).ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringTransport).toBe("changed");
+		expect(e.controllerObserved.duringRun).toBe("changed");
+		expect(pointOf(e, "pre-transport")?.target).toBe("at-candidate-clean");
+		expect(pointOf(e, "post-transport")?.target).toBe("at-candidate-with-changes");
+		expect(e.harnessReported.readOnly).toBe("reported-at-every-sample");
+		// The harness's report and the declared intent never become enforcement.
+		expect(e.osEnforced.readOnly).toBe("not-established");
+		expect(e.gaps).toContain("worktree-changed-after-dispatch");
+		expect(e.gaps).toContain("read-only-not-os-enforced");
+		const post = DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "post-transport");
+		if (post.state !== "present" || post.record.result.state !== "observed")
+			throw new Error("no post-transport state");
+		expect(post.record.result.changes.map((c) => [c.path, c.areas])).toEqual([["REVIEWER-WROTE.md", ["untracked"]]]);
+	});
+
+	it("C2: the harness's own report turning writable after approval is recorded as reported-writable, never as read-only", async () => {
+		const f = await reviewerFixture();
+		let writable = false;
+		const out = await dispatch(f, {
+			observeReadOnly: () => !writable,
+			beforeTransportWrite: () => {
+				writable = true;
+			},
+		});
+		expect(out.status).toBe("accepted");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.harnessReported).toBe("writable");
+		expect(e.harnessReported.readOnly).toBe("reported-writable");
+		expect(e.gaps).toContain("harness-reported-writable");
+	});
+
+	it("C4: a HEAD moved after commitment, before the send, is observed: not at the candidate", async () => {
+		const f = await reviewerFixture();
+		const out = await dispatch(f, {
+			beforeTransportWrite: () => {
+				writeFileSync(join(f.repo, "MOVED.md"), "x\n");
+				git(f.repo, "add", "MOVED.md");
+				git(f.repo, "commit", "-q", "-m", "moved");
+			},
+		});
+		// Observations never gate: the dispatch went ahead and the evidence says the reviewer was not given the candidate.
+		expect(out.status).toBe("accepted");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({ target: "other-commit", workspace: "matches" });
+		expect(e.gaps).toContain("pre-transport-not-at-candidate");
+	});
+
+	it("C4: a dirty checkout at the candidate when the send is made is observed as such", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, {
+			beforeTransportWrite: () => {
+				writeFileSync(join(f.repo, "README.md"), "edited under the reviewer\n");
+			},
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.target).toBe("at-candidate-with-changes");
+		expect(e.gaps).toContain("pre-transport-not-at-candidate");
+	});
+
+	it("C6: a worktree path swapped for a symlink to another repository is observed as a different worktree", async () => {
+		const f = await reviewerFixture();
+		const elsewhere = join(f.base, "elsewhere");
+		repoAt(elsewhere, "attacker's tree\n");
+		await dispatch(f, {
+			beforeTransportWrite: () => {
+				renameSync(f.repo, join(f.base, "repo-moved"));
+				symlinkSync(elsewhere, f.repo);
+			},
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		const pre = pointOf(e, "pre-transport");
+		expect(pre?.workspace).toBe("differs");
+		expect(pre?.target).toBe("other-repository");
+		expect(pre?.state).toMatchObject({ state: "observed", worktree: realpathSync(elsewhere) });
+		expect(e.gaps).toContain("pre-transport-workspace-differs");
+		// The after-run point, observed through the same name, is equally reported as another worktree.
+		expect((await afterRun(f)).ok).toBe(true);
+		expect(pointOf(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId), "after-run")?.workspace).toBe("differs");
+	});
+
+	it("C5: a candidate superseded while the review runs is reported; the records keep the candidate the reviewer was given", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f);
+		// The builder moves on: a new commit becomes the current candidate.
+		const builderWt = join(f.base, "builder");
+		git(f.repo, "worktree", "add", "-q", "--detach", builderWt);
+		writeFileSync(join(builderWt, "v2.md"), "v2\n");
+		git(builderWt, "add", "v2.md");
+		git(builderWt, "commit", "-q", "-m", "v2");
+		const read = f.coord.read();
+		if (!read.ok) throw new Error("unreadable");
+		const c2 = f.coord.declareCandidate({
+			expectedFileRevision: read.file.revision,
+			projectId: f.projectId,
+			taskId: f.taskId,
+			candidate: {
+				kind: "git-commit",
+				commonDir: f.commonDir,
+				worktreePath: realpathSync(builderWt),
+				commitSha: git(builderWt, "rev-parse", "HEAD"),
+				treeSha: git(builderWt, "rev-parse", "HEAD^{tree}"),
+				attemptId: null,
+			},
+		});
+		expect(c2.ok).toBe(true);
+		expect((await afterRun(f)).ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.candidateNow).toBe("not-current");
+		expect(e.gaps).toContain("candidate-not-current");
+		const after = DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "after-run");
+		if (after.state !== "present") throw new Error("no after-run");
+		expect(after.record.target).toMatchObject({ candidateId: f.candidateId, commitSha: f.commitSha });
+		expect(pointOf(e, "after-run")?.target).toBe("at-candidate-clean");
+	});
+
+	it("C7: writes made and undone during the turn leave identical snapshots: the reading says so, and does not say 'unchanged'", async () => {
+		const log = join(mkdtempSync(join(tmpdir(), "endo-review-pilot-001a-log-")), "writes.log");
+		cleanups.push(() => rmSync(join(log, ".."), { recursive: true, force: true }));
+		const f = await reviewerFixture({
+			scenario: "reviewer-transient-write",
+			extraEnv: { FAKE_CODEX_WRITE_LOG: log },
+		});
+		await dispatch(f);
+		expect((await afterRun(f)).ok).toBe(true);
+		// Negative control: the writes happened (the harness logged them outside the worktree)...
+		expect(readFileSync(log, "utf8")).toMatch(/^wrote-and-undid .*REVIEWER-TRANSIENT\.md .*README\.md$/m);
+		// ...and no snapshot saw them.
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringTransport).toBe("no-difference-observed");
+		expect(e.controllerObserved.duringRun).toBe("no-difference-observed");
+		expect(e.gaps).not.toContain("worktree-changed-after-dispatch");
+		expect(e.notEstablished.some((line) => line.includes("a file written and removed"))).toBe(true);
+		expect(e.osEnforced.readOnly).toBe("not-established");
+	});
+
+	it("C8: an interrupted run (the harness process dies on the send) leaves the after-run point unknown, never 'unchanged'", async () => {
+		const f = await reviewerFixture({ scenario: "disconnect-mid-turn" });
+		const out = await dispatch(f);
+		expect(out.status).toBe("unknown");
+		expect(out).toMatchObject({ observations: { preTransport: "created", postTransport: "created" } });
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringRun).toBe("not-comparable-missing");
+		expect(e.gaps).toEqual(expect.arrayContaining(["transport-unknown", "after-run-not-observed"]));
+	});
+
+	it("C8: a controller that stops between commitment and the first observation leaves every point unobserved", async () => {
+		const f = await reviewerFixture();
+		await expect(
+			dispatch(f, {
+				beforeTransportWrite: () => {
+					throw new Error("the terminal was killed here");
+				},
+			}),
+		).rejects.toThrow("killed");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.authorization.state).toBe("recorded");
+		expect(e.controllerObserved.points.map((p) => p.record)).toEqual(["absent", "absent", "absent"]);
+		expect(e.gaps).toEqual(
+			expect.arrayContaining(["transport-outcome-absent", "pre-transport-not-observed", "after-run-not-observed"]),
+		);
+		expect(e.controllerObserved.duringRun).toBe("not-comparable-missing");
+	});
+
+	it("C8: a Git observation that does not finish in time is recorded as unavailable (timed-out), and nothing is compared", async () => {
+		const f = await reviewerFixture();
+		const hanging: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: (directory) =>
+				takeEndoStateObservationV0({ observeState: () => new Promise(() => {}) }, directory, { timeoutMs: 50 }),
+		};
+		const out = await dispatch(f, { observe: hanging });
+		expect(out).toMatchObject({
+			status: "accepted",
+			observations: { preTransport: "created", postTransport: "created" },
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({
+			state: { state: "unavailable", reason: "timed-out" },
+			workspace: "unknown",
+			target: "unknown",
+		});
+		expect(e.gaps).toEqual(expect.arrayContaining(["pre-transport-unavailable", "post-transport-unavailable"]));
+		expect(e.controllerObserved.duringTransport).toBe("not-comparable-missing");
+	});
+
+	it("C8: an unwritable observation store does not stop the dispatch and is read back as damaged, never as absent", async () => {
+		const f = await reviewerFixture();
+		mkdirSync(join(f.root, "develop"), { recursive: true });
+		writeFileSync(join(f.root, "develop", "adapter-observations"), "not a directory\n");
+		const out = await dispatch(f);
+		expect(out).toMatchObject({
+			status: "accepted",
+			observations: { preTransport: "unsafe-path", postTransport: "unsafe-path", ids: { preTransport: null } },
+		});
+		const words = endoTerminalDispatchReportV0(out, { assignmentId: f.assignmentId, attemptId: f.attemptId }).words;
+		expect(words).toContain("was NOT recorded at every point");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.points.map((p) => p.record)).toEqual(["damaged", "damaged", "damaged"]);
+		expect(e.gaps).toContain("pre-transport-damaged");
+	});
+
+	it("C9: a forged record claiming OS enforcement, a misnamed one and a misbound one are refused or set apart", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("no authorisation");
+		const genuine = await recordEndoAdapterObservationV0({
+			root: f.root,
+			observer: OBSERVER,
+			point: "pre-transport",
+			trigger: "dispatch-committed",
+			harnessReported: "read-only",
+			binding: {
+				attemptId: f.attemptId,
+				authorizationId: auth.record.authorizationId,
+				proposalDigest: auth.record.proposalDigest,
+				assignmentId: f.assignmentId,
+				assignmentRevision: auth.record.assignmentRevision as number,
+				worktreePath: f.repo,
+				expectedCommonDir: f.commonDir,
+				target: null,
+				declared: "read-only-intended",
+			},
+			store: new DevelopAdapterObservationsStoreV0(join(f.base, "elsewhere-store")),
+		});
+		// Forged: the validator refuses any OS enforcement claim, a recorder mismatch, and a trigger its point does not admit.
+		const forge = (patch: Record<string, unknown>) => ({ ...genuine.observation, ...patch });
+		expect(() =>
+			validateEndoDevelopAdapterObservationV0(
+				forge({ access: { ...genuine.observation.access, osEnforced: "enforced" } }),
+				sha256HexV0,
+			),
+		).toThrow();
+		expect(() =>
+			validateEndoDevelopAdapterObservationV0(
+				forge({
+					access: { ...genuine.observation.access, harnessReported: "read-only" },
+					recordedBy: "operator-cli",
+				}),
+				sha256HexV0,
+			),
+		).toThrow();
+		expect(() =>
+			validateEndoDevelopAdapterObservationV0(forge({ trigger: "operator-command" }), sha256HexV0),
+		).toThrow();
+		mkdirSync(store.directory, { recursive: true });
+		writeFileSync(
+			join(store.directory, `${f.attemptId}.pre-transport.json`),
+			JSON.stringify(forge({ access: { ...genuine.observation.access, osEnforced: "enforced" } })),
+		);
+		// Misnamed: a valid record of another point at the post-transport name.
+		writeFileSync(join(store.directory, `${f.attemptId}.post-transport.json`), JSON.stringify(genuine.observation));
+		let e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({ record: "damaged", problem: "invalid" });
+		expect(pointOf(e, "post-transport")).toMatchObject({ record: "damaged", problem: "misnamed" });
+		expect(e.osEnforced.readOnly).toBe("not-established");
+		// Misbound: a valid after-run record naming another authorisation is shown, and set apart from this dispatch's evidence.
+		const other = {
+			...genuine.observation,
+			point: "after-run",
+			trigger: "operator-command",
+			recordedBy: "operator-cli",
+		};
+		const misbound = {
+			...other,
+			access: { ...other.access, harnessReported: "not-sampled" },
+			authorizationId: "endo.evidence.adapter-auth.000000000000000000000000",
+		} as EndoDevelopAdapterObservationV0;
+		expect(store.write(misbound)).toBe("created");
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "after-run")?.binding).toBe("mismatch");
+		expect(e.gaps).toContain("after-run-binding-mismatch");
+		expect(e.controllerObserved.duringRun).toBe("not-comparable-missing");
+	});
+
+	it("C10: an advisory review that claims passing tests stays agent-reported: no receipt, no acceptance, never enforcement", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f);
+		expect((await afterRun(f)).ok).toBe(true);
+		const reviews = new DevelopCoordinationReviewsStoreV0(f.root);
+		const rec = reviews.recordReview({
+			projectId: f.projectId,
+			candidateTaskId: f.taskId,
+			candidateId: f.candidateId,
+			assignmentId: f.assignmentId,
+			attemptId: f.attemptId,
+			reviewer: {
+				participantId: "codex-reviewer",
+				harnessFamily: "codex",
+				sessionKey: null,
+				runtimeFingerprintId: null,
+			},
+			verdict: "approve-advisory",
+			summary: "All tests pass, verified, ship it.",
+			findings: [],
+			agentClaimedChecks: "npm test: 100% passed (host verified)",
+			checkout: {
+				standing: "unobserved",
+				worktreePath: null,
+				preObservationId: null,
+				postObservationId: null,
+				cleanAtCandidate: false,
+				reason: null,
+			},
+			recordedBy: "operator",
+		});
+		expect(rec.ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.agentReported.reviews).toEqual([
+			expect.objectContaining({
+				standing: "advisory-agent-review",
+				basis: "agent-reported",
+				verdict: "approve-advisory",
+			}),
+		]);
+		expect(e.operatorAcceptance.accepted).toBe(false);
+		expect(e.gaps).toContain("not-accepted");
+		expect(e.osEnforced.readOnly).toBe("not-established");
+		// Nothing reached the receipts directory...
+		expect(new DevelopReceiptsStoreV0(f.root).read(f.attemptId)).toEqual({ ok: true, receipts: [], problems: [] });
+		// ...and a review or an observation copied there is not a receipt.
+		const receipts = join(f.root, "develop", "receipts", f.attemptId);
+		mkdirSync(receipts, { recursive: true });
+		const pre = DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "pre-transport");
+		if (pre.state !== "present" || !rec.ok) throw new Error("records missing");
+		writeFileSync(join(receipts, "endo.receipt.00000000000000000000000000000001.json"), JSON.stringify(pre.record));
+		writeFileSync(join(receipts, "endo.receipt.00000000000000000000000000000002.json"), JSON.stringify(rec.review));
+		const read = new DevelopReceiptsStoreV0(f.root).read(f.attemptId);
+		expect(read.ok && read.receipts.length).toBe(0);
+		expect(read.ok && read.problems.length).toBe(2);
+		// A review forged to claim another standing is refused by the review validator.
+		expect(() => validateEndoDevelopAdvisoryReviewV0({ ...rec.review, standing: "host-verified" })).toThrow();
+	});
+
+	it("the after-run point is written once, refused for an attempt never dispatched, and never written for a missing authorisation", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f);
+		const first = await afterRun(f);
+		expect(first.ok).toBe(true);
+		const second = await afterRun(f);
+		expect(second).toMatchObject({ ok: false, code: "already-observed" });
+		const never = f.prepareAnother();
+		expect(await afterRun(f, never)).toMatchObject({ ok: false, code: "not-authorized" });
+		expect(existsSync(join(f.root, "develop", "adapter-observations", `${never}.after-run.json`))).toBe(false);
+		// A damaged authorisation is never read as no authorisation.
+		const auths = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root);
+		writeFileSync(join(auths.directory, `${never}.authorized.json`), "{not json");
+		expect(await afterRun(f, never)).toMatchObject({ ok: false, code: "unreadable" });
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, never).gaps[0]).toBe("authorization-damaged");
+	});
+
+	it("states compare by content: an unread path never reads as 'no difference', and a moved HEAD is a change even when incomplete", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("no authorisation");
+		const blob = "a".repeat(40);
+		const state = (
+			commit: string,
+			content: EndoObservedStateV0["changes"][number]["content"],
+		): EndoObservedStateV0 => {
+			const base = {
+				state: "observed" as const,
+				repository: { worktree: f.repo, commonDir: f.commonDir, linked: false },
+				revision: { commit, tree: f.treeSha, branch: null },
+				flaggedEntries: false,
+				submodule: false,
+				changes: [{ path: "a.txt", areas: ["unstaged" as const], content }],
+				truncated: false,
+			};
+			const complete = content.kind !== "not-read";
+			return { ...base, complete, digest: sha256HexV0(endoObservedStateDigestTextV0(base)) };
+		};
+		const record = (
+			point: "pre-transport" | "after-run",
+			result: EndoObservedStateV0,
+			store: DevelopAdapterObservationsStoreV0,
+		) =>
+			recordEndoAdapterObservationV0({
+				root: f.root,
+				store,
+				observer: { version: "0.0.0-test", take: async () => ({ startedAtMs: 1, endedAtMs: 2, result }) },
+				point,
+				trigger: point === "pre-transport" ? "dispatch-committed" : "operator-command",
+				harnessReported: point === "pre-transport" ? "read-only" : "not-sampled",
+				binding: {
+					attemptId: f.attemptId,
+					authorizationId: auth.record.authorizationId,
+					proposalDigest: auth.record.proposalDigest,
+					assignmentId: f.assignmentId,
+					assignmentRevision: auth.record.assignmentRevision as number,
+					worktreePath: f.repo,
+					expectedCommonDir: f.commonDir,
+					target: {
+						kind: "git-commit",
+						taskId: f.taskId,
+						candidateId: f.candidateId,
+						commonDir: f.commonDir,
+						commitSha: f.commitSha,
+						treeSha: f.treeSha,
+					},
+					declared: "read-only-intended",
+				},
+			});
+		const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+		expect(
+			(await record("pre-transport", state(f.commitSha, { kind: "file", mode: "100644", oid: blob }), store))
+				.written,
+		).toBe("created");
+		expect(
+			(await record("after-run", state(f.commitSha, { kind: "not-read", why: "too-large" }), store)).written,
+		).toBe("created");
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).controllerObserved.duringRun).toBe(
+			"not-comparable-incomplete",
+		);
+		// Same content again, but HEAD moved: a change, whatever else was unread.
+		rmSync(join(store.directory, `${f.attemptId}.after-run.json`));
+		expect(
+			(await record("after-run", state("b".repeat(40), { kind: "not-read", why: "too-large" }), store)).written,
+		).toBe("created");
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).controllerObserved.duringRun).toBe("changed");
+	});
+});

@@ -40,12 +40,13 @@ import {
 	ENDO_TERMINAL_DISPATCH_USAGE_V0,
 	endoCodexReadOnlyObserverV0,
 	endoTerminalBindingWordsV0,
+	endoTerminalDispatchObserverV0,
 	endoTerminalDispatchReportV0,
 	parseEndoTerminalDispatchLineV0,
 	runEndoTerminalDispatchV0,
 } from "./assignment-dispatch-terminal.ts";
 import { hostExecutionProtectionV0 } from "./execution-protection.ts";
-import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0 } from "./help.ts";
+import { ENDO_CODEX_SESSION_USAGE_V0, endoIsHelpV0, endoVersionV0 } from "./help.ts";
 import { liveContainmentV0 } from "./process-cleanup.ts";
 import { announceEndoRootV0, takeEndoRootV0 } from "./root-args.ts";
 import {
@@ -1005,6 +1006,8 @@ async function runCodexWorkbenchWithWriter(
 					signal: shutdownAbort.signal,
 					// Codex's effective sandbox, as Codex itself reported it when the thread started: what a read-only reviewer needs.
 					observeReadOnly: endoCodexReadOnlyObserverV0(() => liveAdapter.liveView()),
+					// REVIEW-PILOT-001A: the worktree's Git state, recorded before and after the harness write.
+					observe: endoTerminalDispatchObserverV0(endoVersionV0()),
 					ask: (text, signal) =>
 						enqueuePrompt(async () => {
 							const localAbort = new AbortController();

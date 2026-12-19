@@ -32,11 +32,13 @@ import { loadOrCreateEndoDigestKeyV0 } from "../storage/digest-key.ts";
 import {
 	ENDO_TERMINAL_DISPATCH_USAGE_V0,
 	endoTerminalBindingWordsV0,
+	endoTerminalDispatchObserverV0,
 	endoTerminalDispatchReportV0,
 	parseEndoTerminalDispatchLineV0,
 	runEndoTerminalDispatchV0,
 } from "./assignment-dispatch-terminal.ts";
 import { endoDevelopObservationsV0, endoDevelopServiceV0 } from "./develop-service.ts";
+import { endoVersionV0 } from "./help.ts";
 import { endoStudioUiDirectoryV0 } from "./studio.ts";
 
 /** A Linux dev_t as /proc/<pid>/stat spells a terminal number (the kernel's `new_encode_dev`). */
@@ -557,6 +559,8 @@ export async function startWorkbenchV0(
 				attemptId,
 				via: "workbench-terminal",
 				signal: dispatchClosed.signal,
+				// REVIEW-PILOT-001A: the worktree's Git state, recorded before and after the harness write.
+				observe: endoTerminalDispatchObserverV0(endoVersionV0()),
 				ask: (text, signal) => {
 					const asked = questioning.then(async () => {
 						if (signal.aborted || inputClosed) return null;

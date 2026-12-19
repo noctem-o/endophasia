@@ -13,7 +13,11 @@
   `develop/adapter-observations/`; no existing record changed. After an independent audit: writes are no longer hidden by a submodule,
   hidden index entries or a truncated list, a branch switch is a change, a write after the send is seen when pre-transport is unusable,
   records are checked against the assignment's fixed fields, conflicting transport records read as damaged, and a revoked assignment
-  aborts before any Git read, whose wait is bounded by the authority window.
+  aborts before any Git read, whose wait is bounded by the authority window. After a second-pass audit (R2), one binding check is
+  shared by the dispatcher, `endo assign observe`, the reading and `endo review record --attempt`. A review now references only fully
+  verified records (target commit/tree/repository, declared access and the authorisation's assignment, project and worktree included).
+  A sibling's evidence stays usable after its worktree is unregistered, labelled `repository-unverified` with the gap
+  `repository-identity-unavailable` rather than `mismatch`. An abort record naming another assignment reads as damaged.
   [Design](docs/designs/review-pilot-001a-reviewer-evidence.md).
 
 ### Documentation

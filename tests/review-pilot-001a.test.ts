@@ -27,6 +27,7 @@ import {
 	dispatchEndoAssignmentAttemptV0,
 	type EndoAssignmentDispatchOptionsV0,
 } from "../adapters/develop/assignment-dispatch.ts";
+import { DevelopCoordinationGitV0 } from "../adapters/develop/coordination.ts";
 import {
 	type EndoDispatchObserverV0,
 	readEndoAdapterDispatchEvidenceV0,
@@ -92,6 +93,10 @@ interface ReviewerFixtureOptionsV0 {
 	accessIntent?: "read-only-intended" | "read-write-intended";
 	sandboxMode?: "read-only" | "workspace-write";
 	extraEnv?: Record<string, string>;
+	/** R2: a builder (read-write, no target candidate) instead of a reviewer. */
+	builder?: boolean;
+	/** R2: the assignment works in a registered sibling worktree of the repository (the session is opened there). */
+	sibling?: boolean;
 }
 
 /** A store, a repository with one declared candidate at HEAD, and a Codex reviewer assignment pinned to it, bound and linked. */
@@ -112,6 +117,31 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 		objective: "Review the candidate. Do not change any file.",
 	});
 	if (!prepared.ok) throw new Error(prepared.code);
+	// R2: a registered sibling worktree, validated as the CLI validates it.
+	let worktree = repo;
+	let worktreeId: string | null = null;
+	const coord = new DevelopCoordinationStoreV0(root);
+	if (opts.sibling === true) {
+		const sibling = join(base, "sibling");
+		git(repo, "worktree", "add", "-q", "-b", "sibling-wt", sibling);
+		const tasksRead = tasks.read();
+		if (!tasksRead.ok) throw new Error("tasks unreadable");
+		const proj = tasksRead.file.projects.find((p) => p.id === project.value.id);
+		if (proj === undefined) throw new Error("no project");
+		const validated = await new DevelopCoordinationGitV0().validateSiblingWorktree(proj, sibling);
+		if (!validated.ok) throw new Error(validated.detail);
+		const reg = coord.registerWorktree({
+			expectedFileRevision: 0,
+			projectId: project.value.id,
+			worktreePath: validated.worktree.worktreePath,
+			commonDir: validated.worktree.commonDir,
+			gitDir: validated.worktree.gitDir,
+			label: "sibling",
+		});
+		if (!reg.ok) throw new Error(reg.code);
+		worktree = reg.value.worktreePath;
+		worktreeId = reg.value.worktreeId;
+	}
 	const env = {
 		PATH: process.env.PATH ?? "",
 		HOME: process.env.HOME ?? "",
@@ -122,16 +152,16 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 		root,
 		attachment: "codex.reviewer",
 		executable: FAKE_CODEX,
-		checkCwd: repo,
+		checkCwd: worktree,
 		env,
 	});
 	const adapter = new CodexDevelopAdapterV0({
 		root,
 		attachmentId: "codex.reviewer",
-		projectScope: repo,
+		projectScope: worktree,
 		executable: FAKE_CODEX,
 		env: { ...env, FAKE_CODEX_SCENARIO: opts.scenario ?? "default" },
-		sandboxMode: opts.sandboxMode ?? "read-only",
+		sandboxMode: opts.sandboxMode ?? (opts.builder === true ? "workspace-write" : "read-only"),
 		fingerprint: check.fingerprint,
 		capabilityState: check.capabilityState,
 	});
@@ -139,12 +169,11 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 	cleanups.push(async () => {
 		await adapter.close();
 	});
-	const coord = new DevelopCoordinationStoreV0(root);
 	const commitSha = git(repo, "rev-parse", "HEAD");
 	const treeSha = git(repo, "rev-parse", "HEAD^{tree}");
 	const commonDir = realpathSync(join(repo, ".git"));
 	const c1 = coord.declareCandidate({
-		expectedFileRevision: 0,
+		expectedFileRevision: worktreeId === null ? 0 : 1,
 		projectId: project.value.id,
 		taskId: task.value.id,
 		candidate: { kind: "git-commit", commonDir, worktreePath: repo, commitSha, treeSha, attemptId: null },
@@ -155,15 +184,18 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 		expectedTaskRevision: 0,
 		projectId: project.value.id,
 		taskId: task.value.id,
-		participant: { participantId: "codex-reviewer", role: "reviewer", intendedHarnessFamily: "codex" },
+		participant:
+			opts.builder === true
+				? { participantId: "codex-builder", role: "builder", intendedHarnessFamily: "codex" }
+				: { participantId: "codex-reviewer", role: "reviewer", intendedHarnessFamily: "codex" },
 		workspace: {
-			worktreePath: repo,
-			registration: "project-path",
-			accessIntent: opts.accessIntent ?? "read-only-intended",
+			worktreePath: worktree,
+			registration: worktreeId === null ? "project-path" : "registered-sibling",
+			accessIntent: opts.accessIntent ?? (opts.builder === true ? "read-write-intended" : "read-only-intended"),
 			pathHints: [],
 			allowSharedWorktree: false,
 		},
-		targetCandidate: { taskId: task.value.id, candidateId: c1.value.candidateId },
+		targetCandidate: opts.builder === true ? null : { taskId: task.value.id, candidateId: c1.value.candidateId },
 	});
 	if (!created.ok) throw new Error(`${created.code} ${created.detail ?? ""}`);
 	const d = adapter.describe();
@@ -205,6 +237,8 @@ async function reviewerFixture(opts: ReviewerFixtureOptionsV0 = {}) {
 		treeSha,
 		commonDir,
 		prepareAnother,
+		worktree,
+		worktreeId,
 	};
 }
 
@@ -1152,5 +1186,342 @@ describe.skipIf(!haveGit)("REVIEW-PILOT-001A audit remediation", () => {
 		expect(
 			DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "../escape" as "after-run"),
 		).toEqual({ state: "problem", reason: "invalid" });
+	});
+});
+
+// ---- REVIEW-PILOT-001A-R2: the re-audit's findings (residual F02, F08, T01, abort binding), each written to fail on 9f4c59ef88 -------
+
+/** `endo review record --attempt` for the fixture's project, naming `candidateId` of the fixture's task. */
+function recordReview(f: Fixture, attemptId: string, candidateId: string, extra: string[] = []) {
+	const r = endoCli(f.base, [
+		"review",
+		"record",
+		"--root",
+		f.root,
+		"--project",
+		f.projectId,
+		"--candidate-task",
+		f.taskId,
+		"--candidate",
+		candidateId,
+		"--participant",
+		"codex-reviewer",
+		"--verdict",
+		"approve-advisory",
+		"--summary",
+		"s",
+		"--attempt",
+		attemptId,
+		...extra,
+	]);
+	expect(r.status, r.stderr + r.stdout).toBe(0);
+	return { review: JSON.parse(r.stdout).review, stderr: r.stderr };
+}
+
+/** Rewrite one stored observation record in place (a same-account edit: the threat the binding checks answer). */
+function tamper(
+	f: Fixture,
+	attemptId: string,
+	point: "pre-transport" | "post-transport" | "after-run",
+	edit: (r: Record<string, any>) => void,
+) {
+	const file = join(DevelopAdapterObservationsStoreV0.forRoot(f.root).directory, `${attemptId}.${point}.json`);
+	const record = JSON.parse(readFileSync(file, "utf8"));
+	edit(record);
+	rmSync(file);
+	writeFileSync(file, `${JSON.stringify(record)}\n`);
+}
+
+const currentRevision = (f: Fixture): number => {
+	const read = f.coord.read();
+	if (!read.ok) throw new Error("coordination unreadable");
+	return read.file.revision;
+};
+const assignmentRevision = (f: Fixture): number => {
+	const read = f.coord.read();
+	if (!read.ok) throw new Error("coordination unreadable");
+	return read.file.assignments.find((a) => a.assignmentId === f.assignmentId)?.revision ?? 0;
+};
+
+describe("REVIEW-PILOT-001A-R2: residual F02, F08, T01 and the abort binding", () => {
+	it("F02-A1: a record forging the target's commit, tree and repository (candidate ids kept) is never referenced by a review", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		for (const point of ["pre-transport", "after-run"] as const)
+			tamper(f, f.attemptId, point, (r) => {
+				// The target alone: the expected repository is left as recorded, so only the target comparison can catch it.
+				r.target = { ...r.target, commonDir: "/forged/.git", commitSha: "d".repeat(40), treeSha: "e".repeat(40) };
+			});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.binding).toBe("mismatch");
+		const linked = recordReview(f, f.attemptId, f.candidateId);
+		expect(linked.review.checkout).toMatchObject({ preObservationId: null, postObservationId: null });
+		expect(linked.stderr).toContain("No dispatch observation is referenced");
+	});
+
+	it("F02-A2: a builder's record tampered to claim the reviewed candidate (as protected) is never referenced", async () => {
+		const f = await reviewerFixture({ builder: true });
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		for (const point of ["pre-transport", "after-run"] as const)
+			tamper(f, f.attemptId, point, (r) => {
+				// The target alone: declared access is left as recorded, so only the target comparison can catch it.
+				r.target = { kind: "protected-candidate", taskId: f.taskId, candidateId: f.candidateId };
+			});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.binding).toBe("mismatch");
+		const linked = recordReview(f, f.attemptId, f.candidateId);
+		expect(linked.review.checkout).toMatchObject({ preObservationId: null, postObservationId: null });
+		expect(linked.stderr).toContain("No dispatch observation is referenced");
+	});
+
+	it("T01: a record whose declared access disagrees with the assignment is set apart, and never referenced", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		tamper(f, f.attemptId, "pre-transport", (r) => {
+			r.access.declared = "read-write-intended";
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.binding).toBe("mismatch");
+		expect(e.gaps).toContain("target-binding-inconsistent");
+		expect(e.gaps).toContain("pre-transport-binding-mismatch");
+		const linked = recordReview(f, f.attemptId, f.candidateId);
+		expect(linked.review.checkout.preObservationId).toBeNull();
+	});
+
+	it("F08: closing a sibling assignment and unregistering its worktree leaves its evidence usable, with the repository unverified", async () => {
+		const f = await reviewerFixture({ builder: true, sibling: true });
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		let e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		for (const p of ["pre-transport", "post-transport", "after-run"])
+			expect(pointOf(e, p)).toMatchObject({ binding: "matches", repository: "verified" });
+		expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "closed").ok).toBe(true);
+		expect(f.coord.unregisterWorktree(f.worktreeId as string, currentRevision(f)).ok).toBe(true);
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		for (const p of ["pre-transport", "post-transport", "after-run"])
+			expect(pointOf(e, p)).toMatchObject({ binding: "repository-unverified", repository: "unavailable" });
+		expect(e.gaps.some((g) => g.endsWith("-binding-mismatch"))).toBe(false);
+		expect(e.gaps).toContain("repository-identity-unavailable");
+		// The records are still this dispatch's evidence: the intervals are compared.
+		expect(e.controllerObserved.duringRun).toBe("no-difference-observed");
+		// A registration made after the dispatch (the same path again) is not the historical one: still unavailable, never verified.
+		const tasksRead = f.tasks.read();
+		if (!tasksRead.ok) throw new Error("tasks unreadable");
+		const proj = tasksRead.file.projects.find((p) => p.id === f.projectId);
+		if (proj === undefined) throw new Error("no project");
+		const validated = await new DevelopCoordinationGitV0().validateSiblingWorktree(proj, f.worktree);
+		if (!validated.ok) throw new Error(validated.detail);
+		expect(
+			f.coord.registerWorktree({
+				expectedFileRevision: currentRevision(f),
+				projectId: f.projectId,
+				worktreePath: validated.worktree.worktreePath,
+				commonDir: validated.worktree.commonDir,
+				gitDir: validated.worktree.gitDir,
+				label: "again",
+			}).ok,
+		).toBe(true);
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({
+			binding: "repository-unverified",
+			repository: "unavailable",
+		});
+		// The limit, disclosed rather than hidden: one consistent rewrite of every record's repository claim is not detectable without an
+		// independent record of the repository, and stays `repository-unverified` (never `matches`).
+		for (const point of ["pre-transport", "post-transport", "after-run"] as const)
+			tamper(f, f.attemptId, point, (r) => {
+				r.expectedCommonDir = "/forged/.git";
+			});
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		for (const p of ["pre-transport", "post-transport", "after-run"])
+			expect(pointOf(e, p)).toMatchObject({ binding: "repository-unverified", repository: "unavailable" });
+		expect(e.gaps).toContain("repository-identity-unavailable");
+	});
+
+	it("F08: a sibling reviewer's evidence links to a review while the registration stands, and is disclosed (not linked) after", async () => {
+		const f = await reviewerFixture({ sibling: true });
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		const before = recordReview(f, f.attemptId, f.candidateId);
+		expect(before.review.checkout.preObservationId).toMatch(/^endo\.obs\./);
+		expect(before.review.checkout.postObservationId).toMatch(/^endo\.obs\./);
+		expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "closed").ok).toBe(true);
+		expect(f.coord.unregisterWorktree(f.worktreeId as string, currentRevision(f)).ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")).toMatchObject({
+			binding: "repository-unverified",
+			repository: "unavailable",
+			workspace: "path-only",
+			target: "at-candidate-clean",
+		});
+		// The review recorded while it was verifiable keeps its references; a new one does not claim verified evidence, and says why.
+		const stored = new DevelopCoordinationReviewsStoreV0(f.root).readProject(f.projectId);
+		if (!stored.ok) throw new Error(stored.reason);
+		expect(stored.reviews.find((r) => r.reviewId === before.review.reviewId)?.checkout.preObservationId).toBe(
+			before.review.checkout.preObservationId,
+		);
+		const after = recordReview(f, f.attemptId, f.candidateId);
+		expect(after.review.checkout).toMatchObject({ preObservationId: null, postObservationId: null });
+		expect(after.stderr).toContain("registration is gone");
+	});
+
+	it("F08: tampering after the worktree is unregistered is still caught where an independent reference remains", async () => {
+		const f = await reviewerFixture({ builder: true, sibling: true });
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "closed").ok).toBe(true);
+		expect(f.coord.unregisterWorktree(f.worktreeId as string, currentRevision(f)).ok).toBe(true);
+		// Target, declared access and directory are still checked against the assignment and the authorisation.
+		tamper(f, f.attemptId, "pre-transport", (r) => {
+			r.target = { kind: "protected-candidate", taskId: f.taskId, candidateId: f.candidateId };
+		});
+		tamper(f, f.attemptId, "post-transport", (r) => {
+			r.access.declared = "read-only-intended";
+		});
+		// A repository claim that disagrees with the dispatch's other records is a mismatch, even with no registration to check it against.
+		tamper(f, f.attemptId, "after-run", (r) => {
+			r.expectedCommonDir = "/forged/.git";
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		for (const p of ["pre-transport", "post-transport", "after-run"]) expect(pointOf(e, p)?.binding).toBe("mismatch");
+		expect(e.controllerObserved.duringRun).not.toBe("no-difference-observed");
+	});
+
+	it("T01: a positive observation bound runs the race: the observer is called once, the wait is bounded, and a late rejection is harmless", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("no authorisation");
+		const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+		rmSync(join(store.directory, `${f.attemptId}.post-transport.json`), { force: true });
+		let calls = 0;
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const started = Date.now();
+			const recorded = await recordEndoAdapterObservationV0({
+				root: f.root,
+				store,
+				observer: {
+					version: "0.0.0-test",
+					take: () => {
+						calls += 1;
+						return new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 600));
+					},
+				},
+				point: "post-transport",
+				trigger: "transport-returned",
+				harnessReported: "read-only",
+				timeoutMs: 150,
+				binding: {
+					attemptId: f.attemptId,
+					authorizationId: auth.record.authorizationId,
+					proposalDigest: auth.record.proposalDigest,
+					assignmentId: f.assignmentId,
+					assignmentRevision: auth.record.assignmentRevision as number,
+					worktreePath: f.repo,
+					expectedCommonDir: f.commonDir,
+					target: null,
+					declared: "read-only-intended",
+				},
+			});
+			const waited = Date.now() - started;
+			expect(calls).toBe(1);
+			expect(waited).toBeGreaterThanOrEqual(140);
+			expect(waited).toBeLessThan(550);
+			expect(recorded.written).toBe("created");
+			expect(recorded.observation.result).toEqual({ state: "unavailable", reason: "timed-out" });
+			await new Promise((r) => setTimeout(r, 700));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
+	it("T01: through the dispatcher, a slow pre-transport read is cut at its positive bound and the dispatch is still sent", async () => {
+		const f = await reviewerFixture();
+		let calls = 0;
+		const slow: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: async (directory) => {
+				calls += 1;
+				if (calls === 1) await new Promise((r) => setTimeout(r, 4_000));
+				return OBSERVER.take(directory);
+			},
+		};
+		const started = Date.now();
+		// 6.2 s of authority, less the 5 s margin: about a second for the pre-transport read.
+		const out = await dispatch(f, { observe: slow, approvalTtlMs: 6_200 });
+		const took = Date.now() - started;
+		expect(out.status).toBe("accepted");
+		expect(calls).toBe(2);
+		expect(took).toBeLessThan(3_500);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.state).toEqual({ state: "unavailable", reason: "timed-out" });
+		expect(pointOf(e, "post-transport")?.state?.state).toBe("observed");
+	}, 15_000);
+
+	it("T01: a spent bound (zero or less) never starts the observer and records a timeout", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("no authorisation");
+		const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+		for (const timeoutMs of [0, -250]) {
+			rmSync(join(store.directory, `${f.attemptId}.post-transport.json`), { force: true });
+			let calls = 0;
+			const recorded = await recordEndoAdapterObservationV0({
+				root: f.root,
+				store,
+				observer: {
+					version: "0.0.0-test",
+					take: async (directory) => {
+						calls += 1;
+						return OBSERVER.take(directory);
+					},
+				},
+				point: "post-transport",
+				trigger: "transport-returned",
+				harnessReported: "read-only",
+				timeoutMs,
+				binding: {
+					attemptId: f.attemptId,
+					authorizationId: auth.record.authorizationId,
+					proposalDigest: auth.record.proposalDigest,
+					assignmentId: f.assignmentId,
+					assignmentRevision: auth.record.assignmentRevision as number,
+					worktreePath: f.repo,
+					expectedCommonDir: f.commonDir,
+					target: null,
+					declared: "read-only-intended",
+				},
+			});
+			expect(calls).toBe(0);
+			expect(recorded.observation.result).toEqual({ state: "unavailable", reason: "timed-out" });
+		}
+	});
+
+	it("an abort record naming another assignment than the authorisation is misbound", async () => {
+		const f = await reviewerFixture();
+		const out = await dispatch(f, {
+			beforeTransportWrite: () => {
+				expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "revoked").ok).toBe(true);
+			},
+		});
+		expect(out.status).toBe("aborted-before-transport");
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).transport).toEqual({
+			state: "aborted-before-transport",
+		});
+		const auths = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root);
+		const abortFile = join(auths.directory, `${f.attemptId}.aborted.json`);
+		const abort = JSON.parse(readFileSync(abortFile, "utf8"));
+		rmSync(abortFile);
+		expect(auths.writeAbort({ ...abort, assignmentId: `endo.assignment.${"0".repeat(32)}` })).toBe("created");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.transport).toEqual({ state: "damaged", reason: "misbound" });
+		expect(e.gaps).toContain("transport-record-damaged");
 	});
 });

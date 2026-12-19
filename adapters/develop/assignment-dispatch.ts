@@ -55,8 +55,7 @@ import { endoApprovalPhraseV0 } from "./approval-phrase.ts";
 import { DevelopCoordinationGitV0 } from "./coordination.ts";
 import {
 	type EndoDispatchObserverV0,
-	endoAssignmentTargetV0,
-	endoExpectedCommonDirV0,
+	endoAdapterRecordReferenceV0,
 	endoHarnessAccessReportV0,
 	recordEndoAdapterObservationV0,
 } from "./dispatch-observations.ts";
@@ -806,7 +805,9 @@ export async function dispatchEndoAssignmentAttemptV0(
 	let observationBinding: Binding | null = null;
 	if (options.observe !== undefined && observedAbortState === null && postCommitRead.ok) {
 		const current = postCommitRead.file.assignments.find((a) => a.assignmentId === plan.assignmentId);
-		if (current !== undefined)
+		if (current !== undefined) {
+			// R2: the same reference the evidence reading and `endo review record` check the records against.
+			const reference = endoAdapterRecordReferenceV0(postCommitRead.file, current, authorization);
 			observationBinding = {
 				attemptId: plan.attemptId,
 				authorizationId: authorization.authorizationId,
@@ -815,10 +816,11 @@ export async function dispatchEndoAssignmentAttemptV0(
 				// The revision the operator approved and the authorisation names (commitment then advances the assignment's own revision).
 				assignmentRevision: plan.assignmentRevision,
 				worktreePath: plan.worktreePath,
-				expectedCommonDir: endoExpectedCommonDirV0(postCommitRead.file, current),
-				target: endoAssignmentTargetV0(postCommitRead.file, current),
-				declared: current.workspace.accessIntent,
+				expectedCommonDir: reference.repository.state === "verified" ? reference.repository.commonDir : null,
+				target: reference.target,
+				declared: reference.declared,
 			};
+		}
 	}
 	const observeAt = async (
 		point: "pre-transport" | "post-transport",

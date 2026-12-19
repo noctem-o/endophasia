@@ -11,6 +11,7 @@
 // names for that assignment. A missing, damaged or unavailable observation is reported as such and never read as "unchanged".
 
 import { randomBytes } from "node:crypto";
+import type { EndoDevelopAdapterAuthorizationV0 } from "../../protocol/develop-adapter-authorization.ts";
 import {
 	ENDO_ADAPTER_OBSERVATION_POINTS_V0,
 	ENDO_ADAPTER_OBSERVATION_SHAPES_V0,
@@ -122,15 +123,38 @@ export async function recordEndoAdapterObservationV0(args: {
 	readonly trigger: EndoAdapterObservationTriggerV0;
 	readonly harnessReported: EndoAdapterHarnessAccessReportV0;
 	readonly store?: DevelopAdapterObservationsStoreV0;
+	/**
+	 * The longest this call waits for the observer, on top of the observer's own bound: past it the observation is recorded as
+	 * `timed-out`. At zero or below Git is not run at all. The dispatcher passes what is left of the authority window.
+	 */
+	readonly timeoutMs?: number;
 }): Promise<EndoAdapterObservationRecordingV0> {
 	const recordedBy = ENDO_ADAPTER_OBSERVATION_SHAPES_V0[args.point][args.trigger];
 	if (recordedBy === undefined) throw new TypeError(`trigger ${args.trigger} is not admitted at ${args.point}`);
-	let taken: DevelopTakenObservationV0;
-	try {
-		taken = await args.observer.take(args.binding.worktreePath);
-	} catch {
+	const unavailable = (reason: "git-failed" | "timed-out"): DevelopTakenObservationV0 => {
 		const at = Date.now();
-		taken = { startedAtMs: at, endedAtMs: at, result: { state: "unavailable", reason: "git-failed" } };
+		return { startedAtMs: at, endedAtMs: at, result: { state: "unavailable", reason } };
+	};
+	let taken: DevelopTakenObservationV0;
+	if (args.timeoutMs !== undefined && args.timeoutMs <= 0) taken = unavailable("timed-out");
+	else {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const take = args.observer.take(args.binding.worktreePath);
+			taken =
+				args.timeoutMs === undefined
+					? await take
+					: await Promise.race([
+							take,
+							new Promise<DevelopTakenObservationV0>((resolve) => {
+								timer = setTimeout(() => resolve(unavailable("timed-out")), args.timeoutMs);
+							}),
+						]);
+		} catch {
+			taken = unavailable("git-failed");
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+		}
 	}
 	const observation: EndoDevelopAdapterObservationV0 = {
 		schemaVersion: ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0,
@@ -264,7 +288,7 @@ export type EndoTargetRelationV0 =
 	| "unknown";
 
 /**
- * The tree at pre-transport against the tree at a later point. `no-difference-observed` is exactly that: two snapshots read the same. It
+ * The tree at one point against the tree at a later one. `no-difference-observed` is exactly that: two snapshots read the same. It
  * never means nothing was written in between.
  */
 export type EndoBetweenV0 =
@@ -283,7 +307,10 @@ export interface EndoAdapterPointViewV0 {
 	trigger: EndoAdapterObservationTriggerV0 | null;
 	recordedBy: "controller" | "operator-cli" | null;
 	startedAtMs: number | null;
-	/** The record's binding to the authorisation (id, proposal, assignment): `mismatch` makes it unusable as this dispatch's evidence. */
+	/**
+	 * The record's binding to the authorisation (attempt, id, proposal, assignment and revision, worktree) and, when the coordination file
+	 * is readable, to the assignment's fixed target, repository and access intent: `mismatch` makes it unusable as this dispatch's evidence.
+	 */
 	binding: "matches" | "mismatch" | "unchecked";
 	state:
 		| null
@@ -322,7 +349,10 @@ export interface EndoAdapterDispatchEvidenceV0 {
 				recordedAtMs: number;
 		  };
 	transport:
-		| { state: "absent" | "damaged" }
+		| { state: "absent" }
+		/** `unreadable`: a file at a record's name is not usable; `conflicting`: both an abort and an outcome are recorded; `misbound`: one
+		 * names another authorisation. */
+		| { state: "damaged"; reason: "unreadable" | "conflicting" | "misbound" }
 		| { state: "aborted-before-transport" }
 		| { state: "recorded"; status: "accepted" | "refused" | "unknown"; consequenceObserved: false };
 	/** 1. What the operator declared, read from the coordination file now. */
@@ -341,14 +371,20 @@ export interface EndoAdapterDispatchEvidenceV0 {
 		duringRun: EndoBetweenV0;
 		/** pre-transport against post-transport (the harness write's interval). */
 		duringTransport: EndoBetweenV0;
+		/** post-transport against after-run (what changed after the send returned, even when pre-transport is not usable). */
+		afterTransport: EndoBetweenV0;
 	};
 	/** 3. An operating-system restriction on writes: never established by this slice. */
 	osEnforced: { readOnly: "not-established"; basis: string };
-	/** 4. What the harness's own runtime reported of its sandbox, per point where it was sampled. */
+	/**
+	 * 4. What the harness's own runtime reported of its sandbox, per point where it was sampled. For Codex this is the effective policy
+	 * Codex reported when the thread started, re-read at each point: Codex is not asked again, and a later settings change is not seen.
+	 */
 	harnessReported: { readOnly: "reported-at-every-sample" | "not-reported" | "reported-writable" | "not-sampled" };
 	/** 5. What agents said: advisory reviews naming this attempt. Never a receipt, never acceptance. */
 	agentReported: {
-		state: "read" | "unreadable";
+		/** `not-read`: no project to read reviews from (no usable authorisation or assignment). Never "no reviews". */
+		state: "read" | "unreadable" | "not-read";
 		reviews: {
 			reviewId: string;
 			verdict: string;
@@ -367,7 +403,7 @@ export interface EndoAdapterDispatchEvidenceV0 {
 
 const NOT_ESTABLISHED: readonly string[] = Object.freeze([
 	"That the reviewer could not write: no operating-system boundary on writes was observed by Endophasia. A declared read-only intent is the operator's statement, and a harness's sandbox report is the harness's statement.",
-	"That nothing was written between two observations that read the same: a file written and removed, a commit made and reset, or a write outside the worktree (another directory, the Git directory's reflogs and objects, the home directory) is not seen.",
+	"That nothing was written between two observations that read the same: a file written and removed, a commit made and reset, or a write outside the worktree (another directory, the Git directory's reflogs and objects, the home directory), or a write to a path Git ignores inside the worktree (or to the ignore rules themselves) is not seen.",
 	"Who wrote any byte: an observation names no writer. The operator, an editor, a hook or another agent can change the same worktree.",
 	"That the run had ended at an `operator-command` after-run point: the operator chose when to observe.",
 	"That the reviewer read the candidate, or that any finding, verdict or claimed check in a review is true.",
@@ -389,16 +425,72 @@ function stateView(result: EndoObservationResultV0): EndoAdapterPointViewV0["sta
 	};
 }
 
-function workspaceOf(record: EndoDevelopAdapterObservationV0): EndoWorkspaceIdentityV0 {
+/**
+ * What a record is checked against: the authorisation (write-once, the operator's approval) and, when the operator's coordination file is
+ * readable, the assignment's fixed fields there (its target candidate, its repository and its access intent are set when it is created and
+ * never rewritten; candidates are never rewritten once declared). A record's own copies of these are claims, never the reference.
+ */
+interface EndoRecordReferenceV0 {
+	readonly target: EndoAdapterObservationTargetV0 | null;
+	readonly expectedCommonDir: string | null;
+	readonly declared: EndoAssignmentV0["workspace"]["accessIntent"];
+}
+
+/**
+ * Whether an observation record names this authorisation: its id, its proposal, its assignment and approved revision, and the worktree
+ * path it authorised. Shared by the evidence reading and `endo review record --attempt`.
+ */
+export function endoAdapterObservationBoundToV0(
+	record: EndoDevelopAdapterObservationV0,
+	authorization: Pick<
+		EndoDevelopAdapterAuthorizationV0,
+		"attemptId" | "authorizationId" | "proposalDigest" | "assignmentId" | "assignmentRevision" | "worktreePath"
+	>,
+): boolean {
+	return (
+		record.attemptId === authorization.attemptId &&
+		record.authorizationId === authorization.authorizationId &&
+		record.proposalDigest === authorization.proposalDigest &&
+		record.assignmentId === authorization.assignmentId &&
+		record.assignmentRevision === authorization.assignmentRevision &&
+		record.directory === authorization.worktreePath
+	);
+}
+
+function sameTarget(a: EndoAdapterObservationTargetV0 | null, b: EndoAdapterObservationTargetV0 | null): boolean {
+	if (a === null || b === null) return a === b;
+	if (a.kind !== b.kind || a.taskId !== b.taskId || a.candidateId !== b.candidateId) return false;
+	if (a.kind === "git-commit" && b.kind === "git-commit")
+		return a.commonDir === b.commonDir && a.commitSha === b.commitSha && a.treeSha === b.treeSha;
+	return true;
+}
+
+/** Whether a record's own copies of the assignment's fixed fields agree with the reference. */
+function agreesWith(record: EndoDevelopAdapterObservationV0, reference: EndoRecordReferenceV0): boolean {
+	return (
+		sameTarget(record.target, reference.target) &&
+		record.expectedCommonDir === reference.expectedCommonDir &&
+		record.access.declared === reference.declared
+	);
+}
+
+function workspaceOf(
+	record: EndoDevelopAdapterObservationV0,
+	reference: EndoRecordReferenceV0 | null,
+): EndoWorkspaceIdentityV0 {
 	const r = record.result;
 	if (r.state !== "observed") return "unknown";
 	if (r.repository.worktree !== record.directory) return "differs";
-	if (record.expectedCommonDir !== null && r.repository.commonDir !== record.expectedCommonDir) return "differs";
+	const expected = reference === null ? record.expectedCommonDir : reference.expectedCommonDir;
+	if (expected !== null && r.repository.commonDir !== expected) return "differs";
 	return "matches";
 }
 
-function targetOf(record: EndoDevelopAdapterObservationV0): EndoTargetRelationV0 {
-	const t = record.target;
+function targetOf(
+	record: EndoDevelopAdapterObservationV0,
+	reference: EndoRecordReferenceV0 | null,
+): EndoTargetRelationV0 {
+	const t = reference === null ? record.target : reference.target;
 	if (t === null) return "no-target";
 	if (t.kind !== "git-commit") return "not-a-git-candidate";
 	const r = record.result;
@@ -411,20 +503,33 @@ function targetOf(record: EndoDevelopAdapterObservationV0): EndoTargetRelationV0
 }
 
 /**
- * Two observed states of one worktree compared without Git: a different HEAD (commit or tree), a different set of status entries, different
- * areas at a path, or different content read at a path is a change of the observed state. A path whose content was not read on either side,
- * a truncated list, or index entries Git hides (assume-unchanged, skip-worktree, submodules) leaves that part unknown.
+ * Two observed states of one worktree compared without Git. Every definite difference is looked for first, and any one makes the result
+ * `changed`: a different HEAD (commit, tree or branch); a path listed on a side whose list is whole (not truncated) and absent from the
+ * other side's list; different areas at a path listed on two whole lists; different content read at a path listed on both. A truncated
+ * list is a subset of what Git showed, so a path missing from it proves nothing. Only when no difference is found do a truncated list,
+ * index entries Git hides (assume-unchanged, skip-worktree), a submodule or an unread path leave the result `unknown`; never `same`.
  */
-function compareStates(x: EndoObservedStateV0, y: EndoObservedStateV0): "changed" | "same" | "unknown" {
-	if (x.revision.commit !== y.revision.commit || x.revision.tree !== y.revision.tree) return "changed";
-	if (x.truncated || y.truncated || x.flaggedEntries || y.flaggedEntries || x.submodule || y.submodule)
-		return "unknown";
-	if (x.changes.length !== y.changes.length) return "changed";
-	let unknown = false;
-	for (let i = 0; i < x.changes.length; i += 1) {
-		const c = x.changes[i] as EndoObservedStateV0["changes"][number];
-		const d = y.changes[i] as EndoObservedStateV0["changes"][number];
-		if (c.path !== d.path || c.areas.join() !== d.areas.join()) return "changed";
+export function endoCompareObservedStatesV0(
+	x: EndoObservedStateV0,
+	y: EndoObservedStateV0,
+): "changed" | "same" | "unknown" {
+	if (
+		x.revision.commit !== y.revision.commit ||
+		x.revision.tree !== y.revision.tree ||
+		x.revision.branch !== y.revision.branch
+	)
+		return "changed";
+	const xs = new Map(x.changes.map((c) => [c.path, c]));
+	const ys = new Map(y.changes.map((c) => [c.path, c]));
+	// A path one side listed that the other side's whole list does not have.
+	if (!y.truncated && x.changes.some((c) => !ys.has(c.path))) return "changed";
+	if (!x.truncated && y.changes.some((c) => !xs.has(c.path))) return "changed";
+	let unknown = x.truncated || y.truncated || x.flaggedEntries || y.flaggedEntries || x.submodule || y.submodule;
+	for (const c of x.changes) {
+		const d = ys.get(c.path);
+		if (d === undefined) continue;
+		// Areas are compared only between whole lists: a list cut by the bound may hold a path with only some of its areas.
+		if (!x.truncated && !y.truncated && c.areas.join() !== d.areas.join()) return "changed";
 		if (c.content.kind === "not-read" || d.content.kind === "not-read") {
 			unknown = true;
 			continue;
@@ -441,7 +546,7 @@ function between(a: EndoDevelopAdapterObservationV0 | null, b: EndoDevelopAdapte
 	if (x.state !== "observed" || y.state !== "observed") return "not-comparable-missing";
 	if (x.repository.worktree !== y.repository.worktree || x.repository.commonDir !== y.repository.commonDir)
 		return "different-worktree";
-	const compared = compareStates(x, y);
+	const compared = endoCompareObservedStatesV0(x, y);
 	return compared === "changed"
 		? "changed"
 		: compared === "unknown"
@@ -481,19 +586,67 @@ export function readEndoAdapterDispatchEvidenceV0(
 	if (auth.state === "absent") gaps.push("authorization-absent");
 	if (auth.state === "problem") gaps.push("authorization-damaged");
 
+	// The transport's end: an abort record or an outcome record, never both, each naming this authorisation. Anything else is damaged.
+	const authId = auth.state === "present" ? auth.record.authorizationId : null;
 	const transport: EndoAdapterDispatchEvidenceV0["transport"] =
-		auths.abort.state === "present"
-			? { state: "aborted-before-transport" }
-			: auths.outcome.state === "present"
-				? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
-				: { state: auths.outcome.state === "problem" || auths.abort.state === "problem" ? "damaged" : "absent" };
+		auths.abort.state === "problem" || auths.outcome.state === "problem"
+			? { state: "damaged", reason: "unreadable" }
+			: auths.abort.state === "present" && auths.outcome.state === "present"
+				? { state: "damaged", reason: "conflicting" }
+				: (auths.abort.state === "present" && authId !== null && auths.abort.record.authorizationId !== authId) ||
+						(auths.outcome.state === "present" &&
+							authId !== null &&
+							auths.outcome.record.authorizationId !== authId)
+					? { state: "damaged", reason: "misbound" }
+					: auths.abort.state === "present"
+						? { state: "aborted-before-transport" }
+						: auths.outcome.state === "present"
+							? { state: "recorded", status: auths.outcome.record.status, consequenceObserved: false }
+							: { state: "absent" };
 	if (transport.state === "recorded" && transport.status !== "accepted") gaps.push(`transport-${transport.status}`);
 	if (transport.state === "absent" && auth.state === "present") gaps.push("transport-outcome-absent");
 	if (transport.state === "damaged") gaps.push("transport-record-damaged");
 
-	// The observation records, each checked against the authorisation it claims.
+	// Declarations now, from the operator's coordination file; the assignment's fixed fields there are the reference for the records.
+	let operatorDeclared: EndoAdapterDispatchEvidenceV0["operatorDeclared"] = null;
+	let candidateNow: EndoAdapterDispatchEvidenceV0["candidateNow"] = "unknown";
+	let reference: EndoRecordReferenceV0 | null = null;
+	const coord = new DevelopCoordinationStoreV0(root).read();
+	const assignmentId = auth.state === "present" ? auth.record.assignmentId : null;
+	const assignment =
+		coord.ok && assignmentId !== null
+			? coord.file.assignments.find((x) => x.assignmentId === assignmentId)
+			: undefined;
+	if (assignment !== undefined && coord.ok) {
+		operatorDeclared = {
+			role: assignment.participant.role,
+			accessIntent: assignment.workspace.accessIntent,
+			worktreePath: assignment.workspace.worktreePath,
+			targetCandidate: assignment.targetCandidate,
+			assignmentState: assignment.state,
+			assignmentRevision: assignment.revision,
+		};
+		reference = {
+			target: endoAssignmentTargetV0(coord.file, assignment),
+			expectedCommonDir: endoExpectedCommonDirV0(coord.file, assignment),
+			declared: assignment.workspace.accessIntent,
+		};
+		const pinned = assignment.targetCandidate;
+		if (pinned === null) candidateNow = "no-target";
+		else {
+			const entry = coord.file.taskCandidates.find(
+				(t) => t.projectId === assignment.projectId && t.taskId === pinned.taskId,
+			);
+			candidateNow = entry?.currentCandidateId === pinned.candidateId ? "current" : "not-current";
+		}
+	} else if (assignmentId !== null) gaps.push("assignment-unreadable");
+	if (candidateNow === "not-current") gaps.push("candidate-not-current");
+
+	// The observation records, each checked against the authorisation it claims and, when readable, against the assignment's fixed
+	// fields. A record that disagrees with either is not this dispatch's evidence: it is shown, never compared or counted.
 	const reads = DevelopAdapterObservationsStoreV0.forRoot(root).read(attemptId);
 	const usable: Partial<Record<EndoAdapterObservationPointV0, EndoDevelopAdapterObservationV0>> = {};
+	let inconsistent = false;
 	const points: EndoAdapterPointViewV0[] = ENDO_ADAPTER_OBSERVATION_POINTS_V0.map((point) => {
 		const read: EndoAdapterObservationReadV0 = reads[point];
 		if (read.state !== "present")
@@ -512,14 +665,12 @@ export function readEndoAdapterDispatchEvidenceV0(
 				harnessReported: null,
 			};
 		const r = read.record;
+		const agrees = reference === null || agreesWith(r, reference);
+		if (!agrees) inconsistent = true;
 		const binding =
 			auth.state !== "present"
 				? "unchecked"
-				: r.authorizationId === auth.record.authorizationId &&
-						r.proposalDigest === auth.record.proposalDigest &&
-						r.assignmentId === auth.record.assignmentId &&
-						r.assignmentRevision === auth.record.assignmentRevision &&
-						r.directory === auth.record.worktreePath
+				: endoAdapterObservationBoundToV0(r, auth.record) && agrees
 					? "matches"
 					: "mismatch";
 		if (binding === "matches") usable[point] = r;
@@ -533,11 +684,12 @@ export function readEndoAdapterDispatchEvidenceV0(
 			startedAtMs: r.startedAtMs,
 			binding,
 			state: stateView(r.result),
-			workspace: workspaceOf(r),
-			target: targetOf(r),
+			workspace: workspaceOf(r, reference),
+			target: targetOf(r, reference),
 			harnessReported: r.access.harnessReported,
 		};
 	});
+	if (inconsistent) gaps.push("target-binding-inconsistent");
 	for (const p of points) {
 		if (p.record === "absent") gaps.push(`${p.point}-not-observed`);
 		else if (p.record === "damaged") gaps.push(`${p.point}-damaged`);
@@ -548,57 +700,38 @@ export function readEndoAdapterDispatchEvidenceV0(
 	for (const p of points)
 		if (p.binding === "matches" && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
 	const pre = usable["pre-transport"] ?? null;
-	const preView = points.find((p) => p.point === "pre-transport") as EndoAdapterPointViewV0;
-	if (pre !== null && preView.target !== "no-target" && preView.target !== "at-candidate-clean")
-		gaps.push("pre-transport-not-at-candidate");
+	const post = usable["post-transport"] ?? null;
 	const afterRun = usable["after-run"] ?? null;
+	const preView = points.find((p) => p.point === "pre-transport") as EndoAdapterPointViewV0;
+	// Only an observed tree of a Git candidate can be "not at the candidate"; unavailable and protected candidates say so elsewhere.
+	if (
+		pre !== null &&
+		pre.result.state === "observed" &&
+		preView.target !== "no-target" &&
+		preView.target !== "not-a-git-candidate" &&
+		preView.target !== "at-candidate-clean"
+	)
+		gaps.push("pre-transport-not-at-candidate");
 	if (afterRun?.trigger === "operator-command") gaps.push("after-run-timing-not-established");
 	const duringRun = between(pre, afterRun);
-	const duringTransport = between(pre, usable["post-transport"] ?? null);
-	if (duringRun === "changed" || duringTransport === "changed") gaps.push("worktree-changed-after-dispatch");
-	if (duringRun === "different-worktree" || duringTransport === "different-worktree")
-		gaps.push("worktree-identity-changed-after-dispatch");
-	if (duringRun === "not-comparable-incomplete") gaps.push("run-interval-not-comparable");
+	const duringTransport = between(pre, post);
+	const afterTransport = between(post, afterRun);
+	const intervals = [duringRun, duringTransport, afterTransport];
+	if (intervals.includes("changed")) gaps.push("worktree-changed-after-dispatch");
+	if (intervals.includes("different-worktree")) gaps.push("worktree-identity-changed-after-dispatch");
+	// The run's interval: pre-transport to after-run, or post-transport to after-run when pre-transport is not usable.
+	if (
+		duringRun === "not-comparable-incomplete" ||
+		(duringRun === "not-comparable-missing" && afterTransport === "not-comparable-incomplete")
+	)
+		gaps.push("run-interval-not-comparable");
+	if (duringTransport === "not-comparable-incomplete") gaps.push("transport-interval-not-comparable");
 
-	// Declarations now, from the operator's coordination file.
-	let operatorDeclared: EndoAdapterDispatchEvidenceV0["operatorDeclared"] = null;
-	let candidateNow: EndoAdapterDispatchEvidenceV0["candidateNow"] = "unknown";
-	let projectId: string | null = null;
-	let taskId: string | null = null;
-	const coord = new DevelopCoordinationStoreV0(root).read();
-	const assignmentId = auth.state === "present" ? auth.record.assignmentId : null;
-	const assignment =
-		coord.ok && assignmentId !== null
-			? coord.file.assignments.find((x) => x.assignmentId === assignmentId)
-			: undefined;
-	if (assignment !== undefined && coord.ok) {
-		projectId = assignment.projectId;
-		taskId = assignment.taskId;
-		operatorDeclared = {
-			role: assignment.participant.role,
-			accessIntent: assignment.workspace.accessIntent,
-			worktreePath: assignment.workspace.worktreePath,
-			targetCandidate: assignment.targetCandidate,
-			assignmentState: assignment.state,
-			assignmentRevision: assignment.revision,
-		};
-		const pinned = assignment.targetCandidate;
-		if (pinned === null) candidateNow = "no-target";
-		else {
-			const entry = coord.file.taskCandidates.find(
-				(t) => t.projectId === assignment.projectId && t.taskId === pinned.taskId,
-			);
-			candidateNow = entry?.currentCandidateId === pinned.candidateId ? "current" : "not-current";
-		}
-		// A record that names another candidate than the assignment pins now was made for another binding.
-		const pinnedId = pinned?.candidateId ?? null;
-		if (Object.values(usable).some((r) => (r.target?.candidateId ?? null) !== pinnedId))
-			gaps.push("target-binding-inconsistent");
-	} else if (assignmentId !== null) gaps.push("assignment-unreadable");
-	if (candidateNow === "not-current") gaps.push("candidate-not-current");
-
-	// 3 and 4: enforcement and the harness's own report.
-	const declaredReadOnly = operatorDeclared?.accessIntent === "read-only-intended";
+	// 3 and 4: enforcement and the harness's own report. A read-only declaration is taken from the coordination file or, when that is
+	// unreadable, from the usable records, so an unreadable file never drops these gaps.
+	const declaredReadOnly =
+		operatorDeclared?.accessIntent === "read-only-intended" ||
+		Object.values(usable).some((r) => r.access.declared === "read-only-intended");
 	const samples = Object.values(usable)
 		.map((r) => r.access.harnessReported)
 		.filter((h) => h !== "not-sampled");
@@ -616,11 +749,13 @@ export function readEndoAdapterDispatchEvidenceV0(
 		else if (harness !== "reported-at-every-sample") gaps.push("harness-read-only-not-reported");
 	}
 
-	// 5. Agent reports, advisory.
-	const agentReported: EndoAdapterDispatchEvidenceV0["agentReported"] = { state: "read", reviews: [] };
+	// 5. Agent reports, advisory. The project and task are the authorisation's (write-once), else the assignment's.
+	const projectId = auth.state === "present" ? auth.record.projectId : (assignment?.projectId ?? null);
+	const taskId = auth.state === "present" ? auth.record.taskId : (assignment?.taskId ?? null);
+	const agentReported: EndoAdapterDispatchEvidenceV0["agentReported"] = { state: "not-read", reviews: [] };
 	if (projectId !== null) {
 		const reviews = new DevelopCoordinationReviewsStoreV0(root).readProject(projectId);
-		if (!reviews.ok || reviews.problems.length > 0 || reviews.truncated) agentReported.state = "unreadable";
+		agentReported.state = !reviews.ok || reviews.problems.length > 0 || reviews.truncated ? "unreadable" : "read";
 		if (reviews.ok)
 			for (const r of reviews.reviews)
 				if (r.attemptId === attemptId)
@@ -634,6 +769,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 					});
 	}
 	if (agentReported.state === "unreadable") gaps.push("reviews-unreadable");
+	if (agentReported.state === "not-read") gaps.push("reviews-not-read");
 
 	// 6. The operator's decision.
 	let operatorAcceptance: EndoAdapterDispatchEvidenceV0["operatorAcceptance"] = { taskStatus: null, accepted: null };
@@ -651,7 +787,7 @@ export function readEndoAdapterDispatchEvidenceV0(
 		authorization,
 		transport,
 		operatorDeclared,
-		controllerObserved: { points, duringRun, duringTransport },
+		controllerObserved: { points, duringRun, duringTransport, afterTransport },
 		osEnforced: {
 			readOnly: "not-established",
 			basis: "No operating-system write boundary around this session was observed; none is recorded.",

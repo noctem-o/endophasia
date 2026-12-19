@@ -722,3 +722,435 @@ describe.skipIf(!haveGit)("REVIEW-PILOT-001A: controller-observed reviewer evide
 		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).controllerObserved.duringRun).toBe("changed");
 	});
 });
+
+// ---- the independent audit's findings (RP001A-F01..F07), each written to fail on aec5e1c733 ------------------------------------------
+
+const CLI = fileURLToPath(new URL("../cli/index.ts", import.meta.url));
+const endoCli = (base: string, args: string[]) =>
+	spawnSync(process.execPath, [CLI, ...args], { cwd: base, encoding: "utf8", env: { ...process.env, HOME: base } });
+
+/** A state of the fixture's worktree, built by hand (with its digest), for records written through a scripted observer. */
+function handState(
+	f: Fixture,
+	over: Partial<Pick<EndoObservedStateV0, "flaggedEntries" | "submodule" | "truncated" | "changes">> & {
+		commit?: string;
+		tree?: string;
+		branch?: string | null;
+	} = {},
+): EndoObservedStateV0 {
+	const base = {
+		state: "observed" as const,
+		repository: { worktree: f.repo, commonDir: f.commonDir, linked: false },
+		revision: { commit: over.commit ?? f.commitSha, tree: over.tree ?? f.treeSha, branch: over.branch ?? null },
+		flaggedEntries: over.flaggedEntries ?? false,
+		submodule: over.submodule ?? false,
+		changes: over.changes ?? [],
+		truncated: over.truncated ?? false,
+	};
+	const complete =
+		!base.truncated &&
+		!base.flaggedEntries &&
+		!base.submodule &&
+		base.changes.every((c) => c.content.kind !== "not-read");
+	return { ...base, complete, digest: sha256HexV0(endoObservedStateDigestTextV0(base)) };
+}
+
+const untracked = (path: string, oid = "c".repeat(40)): EndoObservedStateV0["changes"][number] => ({
+	path,
+	areas: ["untracked"],
+	content: { kind: "file", mode: "100644", oid },
+});
+
+/** Write one record of the fixture's (already dispatched) attempt through a scripted observer, bound as the dispatcher binds it. */
+async function writePoint(
+	f: Fixture,
+	point: "pre-transport" | "post-transport" | "after-run",
+	result: EndoObservedStateV0 | { state: "unavailable"; reason: "timed-out" },
+	over: { target?: EndoDevelopAdapterObservationV0["target"]; expectedCommonDir?: string | null } = {},
+) {
+	const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+	if (auth.state !== "present") throw new Error("no authorisation");
+	const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+	rmSync(join(store.directory, `${f.attemptId}.${point}.json`), { force: true });
+	const recorded = await recordEndoAdapterObservationV0({
+		root: f.root,
+		store,
+		observer: { version: "0.0.0-test", take: async () => ({ startedAtMs: 1, endedAtMs: 2, result }) },
+		point,
+		trigger:
+			point === "pre-transport"
+				? "dispatch-committed"
+				: point === "post-transport"
+					? "transport-returned"
+					: "operator-command",
+		harnessReported: point === "after-run" ? "not-sampled" : "read-only",
+		binding: {
+			attemptId: f.attemptId,
+			authorizationId: auth.record.authorizationId,
+			proposalDigest: auth.record.proposalDigest,
+			assignmentId: f.assignmentId,
+			assignmentRevision: auth.record.assignmentRevision as number,
+			worktreePath: f.repo,
+			expectedCommonDir: over.expectedCommonDir === undefined ? f.commonDir : over.expectedCommonDir,
+			target:
+				over.target === undefined
+					? {
+							kind: "git-commit",
+							taskId: f.taskId,
+							candidateId: f.candidateId,
+							commonDir: f.commonDir,
+							commitSha: f.commitSha,
+							treeSha: f.treeSha,
+						}
+					: over.target,
+			declared: "read-only-intended",
+		},
+	});
+	if (recorded.written !== "created") throw new Error(`not written: ${recorded.written}`);
+	return recorded.observation;
+}
+
+describe.skipIf(!haveGit)("REVIEW-PILOT-001A audit remediation", () => {
+	it("F01: a file written in a repository with a submodule or hidden index entries is a change, not 'incomplete'", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		for (const flag of [{ submodule: true }, { flaggedEntries: true }]) {
+			await writePoint(f, "pre-transport", handState(f, flag));
+			await writePoint(f, "after-run", handState(f, { ...flag, changes: [untracked("REVIEWER-WROTE.md")] }));
+			let e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+			expect(e.controllerObserved.duringRun).toBe("changed");
+			expect(e.gaps).toContain("worktree-changed-after-dispatch");
+			// Two identical snapshots of such a repository are still never "no difference".
+			await writePoint(f, "after-run", handState(f, flag));
+			e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+			expect(e.controllerObserved.duringRun).toBe("not-comparable-incomplete");
+			expect(e.gaps).toContain("run-interval-not-comparable");
+		}
+	});
+
+	it("F01: more than 1,000 files created during the review truncate the list and still read as a change (real Git)", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		for (let i = 0; i < 1005; i += 1) writeFileSync(join(f.repo, `flood-${String(i).padStart(4, "0")}.txt`), "x\n");
+		expect((await afterRun(f)).ok).toBe(true);
+		const after = DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "after-run");
+		if (after.state !== "present" || after.record.result.state !== "observed") throw new Error("no after-run");
+		expect(after.record.result.truncated).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringRun).toBe("changed");
+		expect(e.gaps).toContain("worktree-changed-after-dispatch");
+	});
+
+	it("F01: a path missing from a truncated list proves nothing; one missing from a whole list is a change", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		// pre lists b (whole list); after-run is truncated and lists only a: b may have been cut, so not a change...
+		await writePoint(f, "pre-transport", handState(f, { changes: [untracked("b.txt")] }));
+		await writePoint(f, "after-run", handState(f, { truncated: true, changes: [untracked("a.txt")] }));
+		// ...but a is listed after and absent from pre's whole list: a change.
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).controllerObserved.duringRun).toBe("changed");
+		await writePoint(f, "after-run", handState(f, { truncated: true, changes: [untracked("b.txt")] }));
+		expect(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).controllerObserved.duringRun).toBe(
+			"not-comparable-incomplete",
+		);
+	});
+
+	it("F05: a branch switched at the same commit is a change (real Git)", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		git(f.repo, "checkout", "-q", "-b", "rogue-branch");
+		expect((await afterRun(f)).ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringRun).toBe("changed");
+		expect(e.gaps).toContain("worktree-changed-after-dispatch");
+	});
+
+	it("F05: with pre-transport unavailable, a write between the send and after-run is still reported; no false not-at-candidate gap", async () => {
+		const f = await reviewerFixture();
+		let calls = 0;
+		const firstTimesOut: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: (directory) => {
+				calls += 1;
+				return calls === 1
+					? takeEndoStateObservationV0({ observeState: () => new Promise(() => {}) }, directory, { timeoutMs: 20 })
+					: OBSERVER.take(directory);
+			},
+		};
+		expect((await dispatch(f, { observe: firstTimesOut })).status).toBe("accepted");
+		writeFileSync(join(f.repo, "LATE-WRITE.md"), "late\n");
+		expect((await afterRun(f)).ok).toBe(true);
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.state).toEqual({ state: "unavailable", reason: "timed-out" });
+		expect(e.controllerObserved.afterTransport).toBe("changed");
+		expect(e.gaps).toContain("worktree-changed-after-dispatch");
+		expect(e.gaps).toContain("pre-transport-unavailable");
+		expect(e.gaps).not.toContain("pre-transport-not-at-candidate");
+	});
+
+	it("F05: an incomplete transport interval is a gap even before after-run", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		await writePoint(f, "pre-transport", handState(f, { submodule: true }));
+		await writePoint(f, "post-transport", handState(f, { submodule: true }));
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.controllerObserved.duringTransport).toBe("not-comparable-incomplete");
+		expect(e.gaps).toContain("transport-interval-not-comparable");
+	});
+
+	it("F03: a record carrying the right ids and candidate id but another commit, repository or expected repository is set apart", async () => {
+		const f = await reviewerFixture();
+		await dispatch(f, { observe: undefined });
+		const fake = "d".repeat(40);
+		const forged = {
+			kind: "git-commit" as const,
+			taskId: f.taskId,
+			candidateId: f.candidateId,
+			commonDir: join(f.base, "other.git"),
+			commitSha: fake,
+			treeSha: fake,
+		};
+		await writePoint(f, "pre-transport", handState(f, { commit: fake, tree: fake }), {
+			target: forged,
+			expectedCommonDir: null,
+		});
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		const pre = pointOf(e, "pre-transport");
+		expect(pre?.binding).toBe("mismatch");
+		expect(pre?.target).not.toBe("at-candidate-clean");
+		expect(e.gaps).toEqual(expect.arrayContaining(["target-binding-inconsistent", "pre-transport-binding-mismatch"]));
+		// Only the expected repository forged: still set apart.
+		await writePoint(f, "pre-transport", handState(f), { expectedCommonDir: null });
+		expect(pointOf(readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId), "pre-transport")?.binding).toBe(
+			"mismatch",
+		);
+	});
+
+	it("F06: an unreadable, conflicting or misbound abort/outcome pair is damaged, never a clean transport state", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		const auths = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root);
+		const abortFile = join(auths.directory, `${f.attemptId}.aborted.json`);
+		const outcomeFile = join(auths.directory, `${f.attemptId}.outcome.json`);
+		const outcome = JSON.parse(readFileSync(outcomeFile, "utf8"));
+		const transportOf = () => readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		writeFileSync(abortFile, "{not json");
+		let e = transportOf();
+		expect(e.transport).toEqual({ state: "damaged", reason: "unreadable" });
+		expect(e.gaps).toContain("transport-record-damaged");
+		rmSync(abortFile);
+		expect(
+			auths.writeAbort({
+				schemaVersion: "endo.develop-adapter-abort.v0",
+				attemptId: f.attemptId,
+				authorizationId: outcome.authorizationId,
+				recordedAtMs: 1,
+				reason: "dispatch-aborted-post-reservation",
+				assignmentId: f.assignmentId,
+				observedAssignmentState: "revoked",
+				recordedBy: "controller",
+			} as never),
+		).toBe("created");
+		e = transportOf();
+		expect(e.transport).toEqual({ state: "damaged", reason: "conflicting" });
+		rmSync(abortFile);
+		rmSync(outcomeFile);
+		expect(
+			auths.writeOutcome({ ...outcome, authorizationId: "endo.evidence.adapter-auth.000000000000000000000000" }),
+		).toBe("created");
+		e = transportOf();
+		expect(e.transport).toEqual({ state: "damaged", reason: "misbound" });
+		expect(e.gaps).toContain("transport-record-damaged");
+	});
+
+	it("F06: an unreadable coordination file keeps the read-only gaps and still finds the reviews and the task", async () => {
+		const f = await reviewerFixture();
+		let writable = false;
+		const out = await dispatch(f, {
+			observeReadOnly: () => !writable,
+			beforeTransportWrite: () => {
+				writable = true;
+			},
+		});
+		expect(out.status).toBe("accepted");
+		const rec = new DevelopCoordinationReviewsStoreV0(f.root).recordReview({
+			projectId: f.projectId,
+			candidateTaskId: f.taskId,
+			candidateId: f.candidateId,
+			assignmentId: f.assignmentId,
+			attemptId: f.attemptId,
+			reviewer: {
+				participantId: "codex-reviewer",
+				harnessFamily: "codex",
+				sessionKey: null,
+				runtimeFingerprintId: null,
+			},
+			verdict: "changes-requested",
+			summary: "found something",
+			findings: [],
+			agentClaimedChecks: null,
+			checkout: {
+				standing: "unobserved",
+				worktreePath: null,
+				preObservationId: null,
+				postObservationId: null,
+				cleanAtCandidate: false,
+				reason: null,
+			},
+			recordedBy: "operator",
+		});
+		expect(rec.ok).toBe(true);
+		writeFileSync(f.coord.path, "{not json");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.harnessReported.readOnly).toBe("reported-writable");
+		expect(e.gaps).toEqual(
+			expect.arrayContaining(["assignment-unreadable", "read-only-not-os-enforced", "harness-reported-writable"]),
+		);
+		expect(e.agentReported.state).toBe("read");
+		expect(e.agentReported.reviews.map((r) => r.verdict)).toEqual(["changes-requested"]);
+		expect(e.operatorAcceptance.taskStatus).toBe("open");
+	});
+
+	it("F06: with no authorisation the reviews are 'not read', never an empty list that was read", async () => {
+		const f = await reviewerFixture();
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(e.agentReported.state).toBe("not-read");
+		expect(e.gaps).toEqual(expect.arrayContaining(["authorization-absent", "reviews-not-read"]));
+	});
+
+	it("F04: an assignment revoked before the send aborts without running Git or writing pre-transport", async () => {
+		const f = await reviewerFixture();
+		let gitRuns = 0;
+		const counting: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: (directory) => {
+				gitRuns += 1;
+				return OBSERVER.take(directory);
+			},
+		};
+		const out = await dispatch(f, {
+			observe: counting,
+			beforeTransportWrite: () => {
+				const read = f.coord.read();
+				const a = read.ok ? read.file.assignments.find((x) => x.assignmentId === f.assignmentId) : undefined;
+				const ended = f.coord.endAssignment(f.assignmentId, a?.revision ?? 0, "revoked");
+				if (!ended.ok) throw new Error(ended.code);
+			},
+		});
+		expect(out).toMatchObject({
+			status: "aborted-before-transport",
+			observations: { preTransport: "not-reached", postTransport: "not-reached" },
+		});
+		expect(gitRuns).toBe(0);
+		expect(DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "pre-transport").state).toBe(
+			"absent",
+		);
+	});
+
+	it("F04: a revocation during the pre-transport Git read still aborts before the send", async () => {
+		const f = await reviewerFixture();
+		const revoking: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: async (directory) => {
+				const read = f.coord.read();
+				const a = read.ok ? read.file.assignments.find((x) => x.assignmentId === f.assignmentId) : undefined;
+				f.coord.endAssignment(f.assignmentId, a?.revision ?? 0, "revoked");
+				return OBSERVER.take(directory);
+			},
+		};
+		const out = await dispatch(f, { observe: revoking });
+		expect(out).toMatchObject({
+			status: "aborted-before-transport",
+			observations: { preTransport: "created", postTransport: "not-reached" },
+		});
+	});
+
+	it("F04: a slow pre-transport observation is cut short by the authority window instead of expiring the committed dispatch", async () => {
+		const f = await reviewerFixture();
+		const slow: EndoDispatchObserverV0 = {
+			version: "0.0.0-test",
+			take: async (directory) => {
+				await new Promise((r) => setTimeout(r, 2_000));
+				return OBSERVER.take(directory);
+			},
+		};
+		const out = await dispatch(f, { observe: slow, approvalTtlMs: 1_500 });
+		expect(out.status).toBe("accepted");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "pre-transport")?.state).toEqual({ state: "unavailable", reason: "timed-out" });
+	});
+
+	it("F02: `endo review record --attempt` references only observations bound to the authorisation and naming the reviewed candidate", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f)).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		const record = (candidateId: string, extra: string[] = []) => {
+			const r = endoCli(f.base, [
+				"review",
+				"record",
+				"--root",
+				f.root,
+				"--project",
+				f.projectId,
+				"--candidate-task",
+				f.taskId,
+				"--candidate",
+				candidateId,
+				"--participant",
+				"codex-reviewer",
+				"--verdict",
+				"approve-advisory",
+				"--summary",
+				"s",
+				"--attempt",
+				f.attemptId,
+				...extra,
+			]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			return { review: JSON.parse(r.stdout).review, stderr: r.stderr };
+		};
+		// Bound and naming this candidate: referenced.
+		const linked = record(f.candidateId, ["--worktree", f.repo, "--assignment", f.assignmentId]);
+		expect(linked.review.checkout.preObservationId).toMatch(/^endo\.obs\.[0-9a-f]{32}$/);
+		expect(linked.review.checkout.postObservationId).toMatch(/^endo\.obs\.[0-9a-f]{32}$/);
+		// Another candidate of the same task: nothing referenced, and stderr says why.
+		writeFileSync(join(f.repo, "NEXT.md"), "next\n");
+		git(f.repo, "add", "NEXT.md");
+		git(f.repo, "commit", "-q", "-m", "next");
+		const read = f.coord.read();
+		if (!read.ok) throw new Error("coordination unreadable");
+		const c2 = f.coord.declareCandidate({
+			expectedFileRevision: read.file.revision,
+			projectId: f.projectId,
+			taskId: f.taskId,
+			candidate: {
+				kind: "git-commit",
+				commonDir: f.commonDir,
+				worktreePath: f.repo,
+				commitSha: git(f.repo, "rev-parse", "HEAD"),
+				treeSha: git(f.repo, "rev-parse", "HEAD^{tree}"),
+				attemptId: null,
+			},
+		});
+		if (!c2.ok) throw new Error(c2.code);
+		const other = record(c2.value.candidateId);
+		expect(other.review.checkout).toMatchObject({ preObservationId: null, postObservationId: null });
+		expect(other.stderr).toContain("No dispatch observation is referenced");
+		// A record tampered to name another directory (ids and proposal kept) is not referenced.
+		const store = DevelopAdapterObservationsStoreV0.forRoot(f.root);
+		const preFile = join(store.directory, `${f.attemptId}.pre-transport.json`);
+		const pre = JSON.parse(readFileSync(preFile, "utf8"));
+		rmSync(preFile);
+		writeFileSync(preFile, JSON.stringify({ ...pre, directory: join(f.base, "wrong-worktree") }));
+		const tampered = record(f.candidateId);
+		expect(tampered.review.checkout.preObservationId).toBeNull();
+		expect(tampered.review.checkout.postObservationId).toMatch(/^endo\.obs\./);
+	});
+
+	it("F07: the store refuses a point that is not one of the three, at run time", async () => {
+		const f = await reviewerFixture();
+		expect(
+			DevelopAdapterObservationsStoreV0.forRoot(f.root).readPoint(f.attemptId, "../escape" as "after-run"),
+		).toEqual({ state: "problem", reason: "invalid" });
+	});
+});

@@ -57,6 +57,9 @@ export class DevelopAdapterObservationsStoreV0 {
 
 	readPoint(attemptId: string, point: EndoAdapterObservationPointV0): EndoAdapterObservationReadV0 {
 		if (!ENDO_ATTEMPT_ID_PATTERN_V0.test(attemptId)) return { state: "problem", reason: "invalid" };
+		// The point is a file-name part: checked at run time too, not only by its type.
+		if (!(ENDO_ADAPTER_OBSERVATION_POINTS_V0 as readonly string[]).includes(point))
+			return { state: "problem", reason: "invalid" };
 		const dirs = checkDirectoriesSyncV0([this.#develop, this.#dir]);
 		if (dirs === "missing") return { state: "absent" };
 		if (dirs !== "ok") return { state: "problem", reason: dirs };

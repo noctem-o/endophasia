@@ -15,9 +15,11 @@
 
 import { DevelopCoordinationGitV0, resolveProtectedCandidateV0 } from "../adapters/develop/coordination.ts";
 import {
+	endoAdapterObservationBoundToV0,
 	readEndoAdapterDispatchEvidenceV0,
 	recordEndoAfterRunObservationV0,
 } from "../adapters/develop/dispatch-observations.ts";
+import { ENDO_ATTEMPT_ID_PATTERN_V0 } from "../protocol/develop-attempts.ts";
 import {
 	ENDO_ACCESS_INTENTS_V0,
 	ENDO_DEPENDENCY_CONDITIONS_V0,
@@ -398,6 +400,7 @@ async function assignObserve(argv: readonly string[]): Promise<void> {
 	const usage = "usage: endo assign observe [<root> | --root dir] --attempt <id>";
 	const { root, flags } = flagsOf(argv, ["--attempt"], usage);
 	const attemptId = need(flags, "--attempt", usage);
+	if (!ENDO_ATTEMPT_ID_PATTERN_V0.test(attemptId)) refuse("bad-request", "--attempt is not an attempt id");
 	const result = await recordEndoAfterRunObservationV0({
 		root,
 		attemptId,
@@ -434,22 +437,35 @@ function assignEvidence(argv: readonly string[]): void {
 	const usage = "usage: endo assign evidence [<root> | --root dir] --attempt <id>";
 	const { root, flags } = flagsOf(argv, ["--attempt"], usage);
 	const attemptId = need(flags, "--attempt", usage);
+	if (!ENDO_ATTEMPT_ID_PATTERN_V0.test(attemptId)) refuse("bad-request", "--attempt is not an attempt id");
 	const evidence = readEndoAdapterDispatchEvidenceV0(root, attemptId);
 	print({ evidence });
 	const points = evidence.controllerObserved.points
-		.map(
-			(p) => `${p.point}: ${p.record}${p.state?.state === "unavailable" ? ` (unavailable: ${p.state.reason})` : ""}`,
-		)
+		.map((p) => {
+			const notes = [
+				p.state?.state === "unavailable" ? `unavailable: ${p.state.reason}` : null,
+				p.record === "recorded" && p.binding !== "matches"
+					? `binding ${p.binding}: not this dispatch's evidence`
+					: null,
+				p.workspace === "differs" ? "another worktree" : null,
+			].filter((n) => n !== null);
+			return `${p.point}: ${p.record}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
+		})
 		.join("; ");
+	const observed = evidence.controllerObserved;
+	const agents =
+		evidence.agentReported.state === "read"
+			? `${evidence.agentReported.reviews.length} advisory review(s)`
+			: `reviews ${evidence.agentReported.state === "unreadable" ? "UNREADABLE" : "NOT READ"} (${evidence.agentReported.reviews.length} read)`;
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,
 			`  [declared]   ${evidence.operatorDeclared === null ? "unknown" : `${evidence.operatorDeclared.role}, ${evidence.operatorDeclared.accessIntent}`}`,
 			`  [observed]   ${points}`,
-			`               between dispatch and after-run: ${evidence.controllerObserved.duringRun}`,
+			`               before send to after-run: ${observed.duringRun}; across the send: ${observed.duringTransport}; after the send to after-run: ${observed.afterTransport}`,
 			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
 			`  [harness]    ${evidence.harnessReported.readOnly}`,
-			`  [agents]     ${evidence.agentReported.reviews.length} advisory review(s): agent-reported, never a receipt`,
+			`  [agents]     ${agents}: agent-reported, never a receipt`,
 			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
 			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,
 			"",
@@ -800,12 +816,14 @@ async function reviewRecord(argv: readonly string[]): Promise<void> {
 	};
 
 	const worktreeFlag = flags.get("--worktree");
+	let reviewWorktree: string | null = null;
 	if (worktreeFlag !== undefined) {
 		const coordRead = new DevelopCoordinationStoreV0(root).read();
 		const registered = coordRead.ok ? (coordRead.file.registeredWorktrees ?? []) : [];
 		const git = new DevelopCoordinationGitV0();
 		const place = await git.resolveWorkspace(project, worktreeFlag, registered);
 		if (!place.ok) return refuse(place.code, place.detail);
+		reviewWorktree = place.worktreePath;
 		const obs = await git.workspace(place.worktreePath);
 		const candidate = coordRead.ok
 			? coordRead.file.taskCandidates
@@ -831,22 +849,37 @@ async function reviewRecord(argv: readonly string[]): Promise<void> {
 	}
 
 	// REVIEW-PILOT-001A: a review naming an attempt that was dispatched through the governed dispatcher references the controller's
-	// observations of that dispatch (pre-transport, and after-run when recorded), when each is usable and bound to that attempt's
-	// authorisation. A reference only: the review stays advisory, and its checkout standing is the review-time observation's, as before.
+	// observations of that dispatch (pre-transport, and after-run when recorded). Only when the attempt's authorisation is this project's
+	// and agrees with what this review names (its assignment, its worktree, its candidate), and only an observation bound to that
+	// authorisation and naming that candidate; otherwise no reference is made, and stderr says why. A reference only: the review stays
+	// advisory, and its checkout standing is the review-time observation's, as before.
 	const reviewAttemptId = flags.get("--attempt");
+	let unlinked: string | null = null;
 	if (reviewAttemptId !== undefined) {
 		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(root).read(reviewAttemptId).authorization;
-		if (auth.state === "present") {
+		const assignmentFlag = flags.get("--assignment");
+		if (auth.state !== "present") unlinked = "the attempt has no usable adapter authorisation";
+		else if (auth.record.projectId !== project.id) unlinked = "the attempt was authorised for another project";
+		else if (assignmentFlag !== undefined && auth.record.assignmentId !== assignmentFlag)
+			unlinked = "the attempt was authorised for another assignment";
+		else if (reviewWorktree !== null && auth.record.worktreePath !== reviewWorktree)
+			unlinked = "the attempt was authorised for another worktree";
+		else {
+			const a = auth.record;
 			const observations = DevelopAdapterObservationsStoreV0.forRoot(root);
 			const bound = (point: "pre-transport" | "after-run"): string | null => {
 				const read = observations.readPoint(reviewAttemptId, point);
 				return read.state === "present" &&
-					read.record.authorizationId === auth.record.authorizationId &&
-					read.record.proposalDigest === auth.record.proposalDigest
+					endoAdapterObservationBoundToV0(read.record, a) &&
+					read.record.target !== null &&
+					read.record.target.taskId === candidateTaskId &&
+					read.record.target.candidateId === candidateId
 					? read.record.id
 					: null;
 			};
 			checkout = { ...checkout, preObservationId: bound("pre-transport"), postObservationId: bound("after-run") };
+			if (checkout.preObservationId === null && checkout.postObservationId === null)
+				unlinked = "no observation of the attempt is bound to its authorisation and names this candidate";
 		}
 	}
 
@@ -875,7 +908,9 @@ async function reviewRecord(argv: readonly string[]): Promise<void> {
 	if (!written.ok) return refuse(written.code, written.detail);
 	print({ review: written.review });
 	process.stderr.write(
-		`recorded advisory review ${written.review.reviewId} (standing: advisory-agent-review; basis: agent-reported) for candidate ${candidateId}.\nAn advisory review is NOT a host check receipt and NOT operator acceptance.\n`,
+		`recorded advisory review ${written.review.reviewId} (standing: advisory-agent-review; basis: agent-reported) for candidate ${candidateId}.\n${
+			unlinked === null ? "" : `No dispatch observation is referenced: ${unlinked}.\n`
+		}An advisory review is NOT a host check receipt and NOT operator acceptance.\n`,
 	);
 }
 

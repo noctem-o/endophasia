@@ -1,7 +1,8 @@
 # REVIEW-PILOT-001A: governed reviewer isolation and controller-observed evidence
 
-*   **Status:** Implemented on a draft branch stacked on #228 (`develop/endo-dispatch-001`). Not merged. Engineering validation only:
-    no independent review, no live provider run.
+*   **Status:** Implemented on a draft branch stacked on #228 (`develop/endo-dispatch-001`). Not merged. Independently audited once
+    (findings RP001A-F01 to F07 remediated, R02 to R04 disclosed below); the remediation itself has not been re-audited. No live
+    provider run.
 *   **Date:** 2026-12-19
 *   **Scope:** controller-observed Git evidence around governed adapter dispatch; a reading that keeps six kinds of statement apart.
     No new privilege, mount, sandbox or authority. No change to who may dispatch, approve or accept.
@@ -44,7 +45,7 @@ record and no reading can claim enforcement until a later schema adds one togeth
 
 | Point | When | Recorder | Trigger |
 | :-- | :-- | :-- | :-- |
-| `pre-transport` | after the dispatch is committed (route claimed, authorisation written, coordination lock released), before the pre-transport revocation check and the harness write | the dispatching terminal (`controller`) | `dispatch-committed` |
+| `pre-transport` | after the dispatch is committed (route claimed, authorisation written, coordination lock released) and the pre-transport revocation check passed, before that check runs again and the harness write | the dispatching terminal (`controller`) | `dispatch-committed` |
 | `post-transport` | after the harness write returned or threw, and after the outcome record is written. The turn may already be running. | `controller` | `transport-returned` / `transport-threw` |
 | `after-run` | when the operator runs `endo assign observe --attempt <id>` | `operator-cli` | `operator-command` |
 
@@ -84,25 +85,46 @@ can claim one. The reading always adds `after-run-timing-not-established` for an
 | 1 | `operatorDeclared` | the coordination file, now | that it held |
 | 2 | `controllerObserved` | the three records, each checked against the authorisation (`binding: matches / mismatch / unchecked`) | authorship; that nothing happened between two points |
 | 3 | `osEnforced` | nothing: always `not-established` | — |
-| 4 | `harnessReported` | the records' samples of the harness's own report | enforcement observed by Endophasia |
+| 4 | `harnessReported` | the records' samples of the harness's own report. For Codex that is the effective policy Codex reported at `thread/start`, re-read at each point: Codex is not asked again, and a later `thread/settings/updated` is not seen | enforcement observed by Endophasia; a fresh reading of Codex's policy |
 | 5 | `agentReported` | advisory reviews naming this attempt, with their fixed `advisory-agent-review` / `agent-reported` standing | a receipt, a check, acceptance |
 | 6 | `operatorAcceptance` | the task's status, now | anything a review or observation did |
 
 Derived per point: `workspace` (`matches`, `differs`: Git resolved the directory to another worktree or repository, which is how a
 path swapped for a symlink shows; `unknown`), `target` (`at-candidate-clean`, `at-candidate-with-changes`, `at-candidate-incomplete`,
-`other-commit`, `other-repository`, `not-a-git-candidate`, `no-target`, `unknown`). Between points: `changed`, `no-difference-observed`,
-`different-worktree`, `not-comparable-incomplete`, `not-comparable-missing`. A moved HEAD, a different set of status entries, different
-areas at a path or different content read at a path is a change; an unread path, a truncated list or hidden index entries leave it
-`not-comparable-incomplete`, never `no-difference-observed`. A missing, damaged, unavailable or misbound record is never compared.
+`other-commit`, `other-repository`, `not-a-git-candidate`, `no-target`, `unknown`), both against the assignment's fixed target and
+repository in the coordination file when it is readable, not the record's own copies. Between points, three intervals (`duringRun`:
+pre-transport to after-run; `duringTransport`: pre- to post-transport; `afterTransport`: post-transport to after-run, so a write after the
+send is still seen when pre-transport is unusable): `changed`, `no-difference-observed`, `different-worktree`,
+`not-comparable-incomplete`, `not-comparable-missing`.
+
+Every definite difference is looked for first: a moved HEAD (commit, tree or branch); a path listed on one side and absent from the other
+side's *whole* list; different areas at a path on two whole lists; different content read at a path listed on both. Any one is `changed`,
+whatever else is incomplete, so a submodule, hidden index entries or a flood of new files (a list cut at 1,000 paths) cannot hide a write
+that the lists do show. A truncated list is a subset of what Git showed, so a path missing from it proves nothing. Only when no difference
+is found do a truncated list, hidden index entries, a submodule or an unread path leave the interval `not-comparable-incomplete`; never
+`no-difference-observed`.
+
+A record is this dispatch's evidence (`binding: matches`) only when it names the authorisation (attempt, id, proposal, assignment and
+approved revision, worktree path) and, when the coordination file is readable, agrees with the assignment's fixed fields there (target
+candidate with its commit, tree and repository; expected repository; access intent). Anything else is `mismatch`, listed with
+`target-binding-inconsistent` when the coordination fields disagree, and never compared or counted. A missing, damaged or unavailable
+record is never compared either.
+
+The transport's end is one abort record or one outcome record naming the authorisation. An unreadable file at either name, both present,
+or either naming another authorisation reads as `transport: damaged` (`unreadable`, `conflicting`, `misbound`) with
+`transport-record-damaged`, never as a clean state. When the coordination file is unreadable, the read-only gaps still follow from the
+records' declared intent, and reviews and the task are found through the authorisation's project and task; with no authorisation at all,
+reviews are `not-read` (`reviews-not-read`), never an empty list.
 
 `gaps[]` lists, in a fixed order, what is missing or contrary. `notEstablished[]` is always printed and says what no record here shows:
 that the reviewer could not write; that nothing was written between two identical snapshots (a file written and removed, a commit made
-and reset, a write outside the worktree); who wrote any byte; that the run had ended at an operator-command point; that any review
+and reset, a write outside the worktree, a write to a path Git ignores or to the ignore rules); who wrote any byte; that the run had ended at an operator-command point; that any review
 finding is true; that each record was written only by its named writer; acceptance.
 
 `endo review record --attempt <id>` now fills the review's long-standing `checkout.preObservationId` / `postObservationId` with the
-dispatch's `pre-transport` and `after-run` ids, when each is present and bound to that attempt's authorisation. A reference only: the
-review's standing is unchanged.
+dispatch's `pre-transport` and `after-run` ids, only when the attempt's authorisation is this project's and agrees with what the review
+names (`--assignment`, `--worktree`), and only an observation bound to that authorisation (the same check as the reading) whose target is
+the reviewed candidate. Otherwise nothing is referenced and stderr says why. A reference only: the review's standing is unchanged.
 
 ## Guarantees demonstrated (engineering validation, this host)
 
@@ -119,6 +141,16 @@ review's standing is unchanged.
 | Interrupted transport, a controller killed before the first point, a timed-out Git, an unwritable store: each stays unknown/damaged, never success | C8 (four cases) |
 | A record claiming OS enforcement, a misnamed record and a misbound record are refused or set apart | C9 |
 | An advisory review claiming host-verified passing tests stays agent-reported; neither a review nor an observation placed in `develop/receipts/` reads as a receipt | C10 |
+| A write in a repository with a submodule or hidden index entries, or 1,005 new files (a truncated list), is a change; a branch switch at the same commit is a change | audit F01, F05 (real Git for the flood and the branch) |
+| A write after the send is reported when pre-transport timed out, without a false not-at-candidate gap; an incomplete transport interval is a gap | audit F05 |
+| A record with the right ids but another candidate commit, repository or expected repository is set apart | audit F03 |
+| Unreadable, conflicting or misbound abort/outcome records read as damaged; an unreadable coordination file keeps the read-only gaps and still finds reviews and the task | audit F06 |
+| A revoked assignment aborts without running Git; a revocation during the Git read still aborts; a slow Git read does not expire the committed dispatch | audit F04 |
+| `endo review record --attempt` references only bound observations of the reviewed candidate (another candidate, a tampered directory: none) | audit F02 (real CLI) |
+
+Each audit test was run against the unremediated source (`aec5e1c733`) first: 14 of the 15 failed there. The one that passed (a revocation
+during the Git read) was already caught by the old order and now guards the new one. The audit's surviving mutation (dropping the binding
+check in `review record`) now fails the F02 test.
 
 Nothing here is operating-system enforcement, and no test treats it as such.
 
@@ -128,8 +160,11 @@ Nothing here is operating-system enforcement, and no test treats it as such.
     `observeReadOnly`/`accessEnforcement` plan fields and its `builder-commit` fake scenario; it changes none of #228's refusals.
 *   **Dispatcher:** one optional option (`observe`) and one new member on the `transport` and `aborted-before-transport` outcomes
     (`observations`). Without `observe`, behaviour and records are #228's exactly. Planning, approval, commitment, abort and outcome
-    records are untouched; the pre-transport observation sits between #228's `beforeTransportWrite` hook and its revocation check, which
-    widens window W2 by one bounded Git read (≤ 30 s).
+    records are untouched. #228's pre-transport revocation check now runs before the pre-transport observation (a revoked, changed or
+    unreadable assignment aborts without running Git: `observations.preTransport: "not-reached"`) and again after it, before the harness
+    write. The observation is built from the coordination file that check just read, and its wait is bounded by what is left of the
+    authority window less a 5 s margin for the send (`ENDO_PRE_TRANSPORT_SEND_MARGIN_MS_V0`), so a slow Git read is recorded as
+    `timed-out` instead of expiring a committed dispatch. W2 is still widened by that one bounded read (≤ 30 s).
 *   **Terminals:** Pi (`cli/workbench.ts`) and Codex (`cli/codex.ts`) pass the hardened Git observer. The JSON summary line gains
     `observations`; the accepted/unknown sentence gains one sentence.
 *   **Merge order:** #228 first. If #228 changes before merging, this branch must be rebased on it, not the other way round.
@@ -143,4 +178,7 @@ Nothing here is operating-system enforcement, and no test treats it as such.
 | An automatic `after-run` point when the harness reports the turn ended | **Deferred.** Needs the terminal to match the turn to the dispatch's `turnId` (Codex) or run (Pi). A new trigger is added to the protocol only with that code. |
 | Transient-write detection (inotify/fanotify during the run) | **Deferred.** A watcher could report events, but its silence would prove nothing (overflow, setup races, writes outside the tree); it would need the same "detector, not boundary" wording. |
 | Gating the send on the pre-transport observation | **Deferred.** Needs an abort reason about the worktree, not the assignment. |
+| Re-checking the task, prerequisite candidates and the harness's report after the pre-transport read | **Not done.** The second check is #228's: the assignment's state and revision only. A task marked done or a prerequisite superseded during the (≤ 30 s) read is not caught before the send. |
+| Cancelling a timed-out Git read | **Not done.** The observation stops waiting, but the observer's Git subprocesses (each bounded at 10 s) are not killed and may run on during the send. Needs an abort signal through the revision observer. |
+| A fresh Codex policy reading | **Not done.** The Codex "harness report" is the `thread/start` effective policy re-read; `thread/settings/updated` is discarded. |
 | Same-uid forgery of any record | **Unchanged.** All these files are writable by the account the agent runs as (H0 BLOCKED). |

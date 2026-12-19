@@ -340,6 +340,33 @@ keeps.
 *   **Wording.** The CLI says "session-level (not attributable to this turn)", not "not this turn's", since an unestablished or unbound
     thread is unknown, not foreign.
 
+## 001B-R4: evidence invariants, and Astra's R3 acceptance audit
+
+Astra found the R2 findings partial again (R3-F01..F04). The four share a cause: each round fixed one path by which an acceptance claim
+or a positive attribution could be manufactured or lost, while another path stayed open. This round first states the invariants the
+evidence reader keeps, and then tests them together as well as case by case. They are local to the native escalation evidence
+(`adapters/develop/native-escalation-evidence.ts`), the outcome contract (`adapters/develop/dispatch-observations.ts`) and the Codex
+adapter's identity parsing. They are not a new architecture, and they grant nothing: evidence is read only to report.
+
+*   **I1, positive attribution.** A request is attributed to this turn only when its identity is established independently (the
+    authorisation, and a recorded transport outcome that started the turn) and every known identity coordinate agrees with it: the
+    instance, the raw thread the request named, the raw session thread on the record, the event's session coordinate, the raw turn,
+    and the event's run coordinate.
+*   **I2, no manufactured agreement.** Display sanitising and canonical coordinates never make two opaque identifiers equal. Raw
+    identifiers are compared exactly; a value sanitising would change is no identity; a canonical coordinate that more than one raw
+    identifier maps to does not name one.
+*   **I3, acceptance claims are accounted for.** Every decision record that may concern this dispatch stays accounted for through
+    interpretation, joining, filtering and presentation: on a listed request, kept on its own, or excluded for a stated reason (recorded
+    before the window, or proven to concern another instance or another known turn). Every resolution record falls into exactly one
+    of these, and the counts are reported.
+*   **I4, disputes stay disputed.** Decision records about one request that disagree leave the request disputed, whatever their order.
+    No supersession rule is defined, so none resolves a dispute.
+*   **I5, missing or contradictory evidence establishes nothing.** It may only lower a claim (to session level, uncertain, disputed or
+    unreadable), never raise one.
+*   **I6, completeness.** The history is `complete` only when no relevant contradiction, dispute, malformed record or record that could
+    not be placed remains.
+*   **I7, no authority.** The reader opens the store read-only and its results gate nothing they did not gate before.
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

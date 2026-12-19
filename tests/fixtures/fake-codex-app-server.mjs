@@ -56,6 +56,9 @@ const send = (obj) => {
 	if (obj !== null && typeof obj === "object" && "id" in obj && typeof obj.method === "string" && obj.params) {
 		// 001B-R3 (R2-1): the session's own thread, space-padded: a display-sanitised form would trim it into an owned identity.
 		if (scenarios.has("request-thread-padded")) obj = { ...obj, params: { ...obj.params, threadId: ` ${threadId} ` } };
+		// 001B-R4 (R3-F01): the request's turn, space-padded: a trimmed turn would read as the dispatched one.
+		if (scenarios.has("request-turn-padded") && typeof obj.params.turnId === "string")
+			obj = { ...obj, params: { ...obj.params, turnId: ` ${obj.params.turnId} ` } };
 		if (scenarios.has("request-thread-omitted")) {
 			const { threadId: _t, conversationId: _c, ...rest } = obj.params;
 			obj = { ...obj, params: rest };
@@ -257,7 +260,8 @@ function handleMessage(msg) {
 		send({
 			id,
 			result: {
-				thread,
+				// 001B-R4 (R3-F01): a thread id that sanitising would trim; it must not become the session's identity.
+				thread: scenarios.has("thread-id-padded") ? { ...thread, id: ` ${threadId} ` } : thread,
 				model: thread.model,
 				modelProvider: "openai",
 				serviceTier: null,
@@ -406,7 +410,8 @@ function handleMessage(msg) {
 			);
 			return;
 		}
-		send({ id, result: { turn } });
+		// 001B-R4 (R3-F01): a turn id that sanitising would trim; it must not become the dispatched turn.
+		send({ id, result: { turn: scenarios.has("turn-id-padded") ? { ...turn, id: ` ${turn.id} ` } : turn } });
 		send({ method: "turn/started", params: { threadId, turn } });
 
 		if (scenarios.has("foreign-thread-event")) {

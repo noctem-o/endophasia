@@ -412,14 +412,20 @@ Where each invariant is kept:
     are UUIDs. A session started with an inexact thread or turn id is now refused or unknown instead of trimmed.
 *   **Verification.** Astra's reproductions are behavioural tests, committed failing before the fix. A bounded, deterministic property
     test (`tests/review-pilot-001b-invariants.test.ts`) adds the following. Three fixed seeds generate 700 scenarios each over
-    bindings, dispatched turns, duplicate and cross-instance requests, decisions of eight kinds (including malformed and notice-coded
-    ones), coordinates that agree, contradict or are absent, and window-boundary times. Each scenario is checked for I1, I3, I4 (by
+    bindings, dispatched turns, duplicate and cross-instance requests, decisions of ten kinds (including malformed, notice-coded and
+    wrong-source ones), coordinates that agree, contradict or are absent, and window-boundary times. Each scenario is checked for I1, I3, I4 (by
     reversing the decisions' order), I6 and I7 (every tenth store is digested before and after the read). Four exhaustive grids follow.
-    Every ordered pair of decision kinds is tried under each binding (192). Every combination of one request's identity coordinates
+    Every ordered pair of decision kinds is tried under each binding (300). Every combination of one request's identity coordinates
     is tried (7,776), each this turn's exactly when all agree. Every lone acceptance's coordinates and time are tried (1,944), each
     kept exactly when not proven unrelated. All 672 combinations of an outcome's fields are tried against the writers' table. It is
     evidence over those cases, not a proof. Not explored: unreadable event times, more than two requests or three decisions per
     scenario, other native methods, and legacy-only stores whose attachment stream is missing.
+*   **Mutation.** 35 targeted mutants of the R4 mechanisms were run in a disposable checkout. 28 were detected at first; five survivors
+    led to controls (a window decision answering a later proven-unrelated request; a decision from the notice's source; an accept with
+    a code; request and decision event coordinates compared; the lossy marker compared). The last two compare claim or record
+    threads by canonical coordinate instead of by raw identifier. They are **equivalent**: the comparison is reached only with an
+    authorised coordinate in the exact alphabet, which the coordinate function maps one-to-one, and a hash-form authorisation is
+    unbound before it. The raw comparison is kept because it states I2 directly.
 
 
 ## Independent audit requirements

@@ -66,7 +66,9 @@ type DecisionKindV0 =
 	| "notice"
 	| "notice-accepted"
 	| "notice-wrong-source"
-	| "missing-resolution";
+	| "missing-resolution"
+	| "refuse-wrong-source"
+	| "accept-with-code";
 const DECISION_KINDS: readonly DecisionKindV0[] = [
 	"accept",
 	"refuse",
@@ -76,6 +78,8 @@ const DECISION_KINDS: readonly DecisionKindV0[] = [
 	"notice-accepted",
 	"notice-wrong-source",
 	"missing-resolution",
+	"refuse-wrong-source",
+	"accept-with-code",
 ];
 
 interface DecisionSpecV0 {
@@ -258,6 +262,16 @@ function decisionFields(kind: DecisionKindV0): {
 			return { fields: { resolution: "cancelled", code: "server-resolved" }, source: "authority-decision" };
 		case "missing-resolution":
 			return { fields: { code: "reviewer-session-refused", reply: "sent" }, source: "authority-decision" };
+		case "refuse-wrong-source":
+			return {
+				fields: { resolution: "declined", code: "reviewer-session-refused", reply: "sent" },
+				source: "runtime-fact",
+			};
+		case "accept-with-code":
+			return {
+				fields: { resolution: "accepted", scope: "once", code: "operator-declined", reply: "sent" },
+				source: "authority-decision",
+			};
 	}
 }
 
@@ -416,11 +430,16 @@ function requestContradictsAuthorisation(s: ScenarioV0, q: RequestSpecV0): boole
 
 /** A decision record no writer writes: its kind's shape, or an event coordinate disagreeing with its own payload. */
 const malformedKind = (k: DecisionKindV0) =>
-	k === "notice-accepted" || k === "notice-wrong-source" || k === "missing-resolution";
+	k === "notice-accepted" ||
+	k === "notice-wrong-source" ||
+	k === "missing-resolution" ||
+	k === "refuse-wrong-source" ||
+	k === "accept-with-code";
 function decisionSelfContradicts(d: DecisionSpecV0): boolean {
 	return d.eventSession !== "record" || d.run === "other" || (d.run === "absent" && d.turn !== null);
 }
-const claimsAcceptance = (d: DecisionSpecV0) => d.kind === "accept" || d.kind === "notice-accepted";
+const claimsAcceptance = (d: DecisionSpecV0) =>
+	d.kind === "accept" || d.kind === "notice-accepted" || d.kind === "accept-with-code";
 
 /** A later record whose own coordinates prove it is not this dispatch's: another instance, or this one and another known turn. */
 function provenUnrelatedLate(
@@ -630,7 +649,9 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 					expect(r.requests, `pair ${auth} ${first}/${second}`).toMatchObject([
 						{
 							resolution: expected,
-							acceptanceClaimed: nonNotice.some((k) => k === "accept" || k === "notice-accepted"),
+							acceptanceClaimed: nonNotice.some(
+								(k) => k === "accept" || k === "notice-accepted" || k === "accept-with-code",
+							),
 							attribution: auth === "local" ? "this-turn" : "session",
 						},
 					]);

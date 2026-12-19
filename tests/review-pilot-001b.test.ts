@@ -2818,3 +2818,71 @@ describe("REVIEW-PILOT-001B-R4 R3-F04: a steer or interrupt names its turn, and 
 		expect(e.gaps).not.toContain("transport-accepted-without-prompt-start");
 	});
 });
+
+describe("REVIEW-PILOT-001B-R4: controls added after mutants survived", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+
+	it("a decision in the window that answers a later, proven-unrelated request is still kept (R4-M16)", () => {
+		// Recorded out of order on purpose: the decision is in the window, so the later request's coordinates do not exclude it.
+		const other = nativeRequest({ instanceId: "b", turnId: "t", requestId: "r" });
+		const { r, gaps } = readR4([
+			{ kind: "requested", atMs: 4_500, payload: other },
+			{ kind: "resolved", atMs: 3_000, payload: nativeResolution(other, { resolution: "accepted", reply: "sent" }) },
+		]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ resolution: "accepted", cause: "request-not-listed", relevance: "window" },
+		]);
+		expect(gaps).toContain("native-escalation-accepted");
+	});
+
+	it("a decision from the notice's source, or an acceptance with a code, is malformed (R4-M26, R4-M27)", () => {
+		for (const [what, payload, source] of [
+			[
+				"a refusal recorded as a runtime fact",
+				nativeResolution(q, { resolution: "declined", reply: "sent" }),
+				"runtime-fact",
+			],
+			["an acceptance with a code", { ...accept, code: "operator-declined" }, "authority-decision"],
+		] as const) {
+			const { r } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: q },
+				{ kind: "resolved", atMs: 3_000, payload, source },
+			]);
+			expect(r.requests, what).toMatchObject([{ resolution: "decision-unreadable" }]);
+			expect(r.interpretation, what).toMatchObject({ state: "incomplete", malformedResolutions: 1 });
+		}
+	});
+
+	it("a decision does not join a request whose own event coordinates disagree with the decision's (R4-M29)", () => {
+		for (const extra of [{ eventThreadId: FOREIGN_THREAD }, { eventTurnId: "other" }]) {
+			const { r, gaps } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: q, ...extra },
+				{ kind: "resolved", atMs: 3_000, payload: accept },
+			]);
+			expect(r.requests, JSON.stringify(extra)).toMatchObject([
+				{ attribution: "session", resolution: "none-recorded" },
+			]);
+			expect(r.interpretation.unmatchedDecisions).toMatchObject([
+				{ cause: "identity-conflict", resolution: "accepted" },
+			]);
+			expect(gaps).toContain("native-escalation-accepted");
+		}
+	});
+
+	it("a request whose turn could not be kept and a decision whose turn was simply absent do not join (R4-M31)", () => {
+		const lossy = { ...q, turnId: null, turnIdLossy: true };
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: lossy },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, turnId: null } },
+		]);
+		expect(r.requests).toMatchObject([{ turn: "inexact", resolution: "none-recorded" }]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([{ cause: "identity-conflict" }]);
+		// Control: the same marker on both, as the adapter writes them from one parsed request, joins.
+		const joined = readR4([
+			{ kind: "requested", atMs: 2_500, payload: lossy },
+			{ kind: "resolved", atMs: 3_000, payload: { ...accept, turnId: null, turnIdLossy: true } },
+		]);
+		expect(joined.r.requests).toMatchObject([{ turn: "inexact", resolution: "operator-accepted" }]);
+	});
+});

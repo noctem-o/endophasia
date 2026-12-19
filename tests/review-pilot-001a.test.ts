@@ -1525,3 +1525,89 @@ describe("REVIEW-PILOT-001A-R2: residual F02, F08, T01 and the abort binding", (
 		expect(e.gaps).toContain("transport-record-damaged");
 	});
 });
+
+// ---- REVIEW-PILOT-001A-R3: RP001A-R2-F09, written to fail on 14fe631fec ------------------------------------------------------------
+
+/** The real observer, except that the post-transport read shows another worktree (as a path swapped to another checkout would). */
+function elsewhereAtPostTransport(): EndoDispatchObserverV0 {
+	let calls = 0;
+	return {
+		version: "0.0.0-test",
+		take: async (directory) => {
+			calls += 1;
+			const taken = await OBSERVER.take(directory);
+			if (calls !== 2 || taken.result.state !== "observed") return taken;
+			const { complete, digest: _digest, ...base } = taken.result;
+			const moved = { ...base, repository: { ...base.repository, worktree: `${directory}-elsewhere` } };
+			return {
+				...taken,
+				result: { ...moved, complete, digest: sha256HexV0(endoObservedStateDigestTextV0(moved)) },
+			};
+		},
+	};
+}
+
+describe("REVIEW-PILOT-001A-R3: a known workspace difference stays a gap on every usable observation (F09)", () => {
+	it("F09: after the sibling's assignment closes and its worktree is unregistered", async () => {
+		const f = await reviewerFixture({ builder: true, sibling: true });
+		expect((await dispatch(f, { observe: elsewhereAtPostTransport() })).status).toBe("accepted");
+		let e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")).toMatchObject({ binding: "matches", workspace: "differs" });
+		expect(e.gaps).toContain("post-transport-workspace-differs");
+		expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "closed").ok).toBe(true);
+		expect(f.coord.unregisterWorktree(f.worktreeId as string, currentRevision(f)).ok).toBe(true);
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")).toMatchObject({ binding: "repository-unverified", workspace: "differs" });
+		expect(e.gaps).toContain("post-transport-workspace-differs");
+		expect(e.gaps).toContain("repository-identity-unavailable");
+		expect(e.gaps).not.toContain("pre-transport-workspace-differs");
+	});
+
+	it("F09: after the coordination file becomes unreadable", async () => {
+		const f = await reviewerFixture();
+		expect((await dispatch(f, { observe: elsewhereAtPostTransport() })).status).toBe("accepted");
+		writeFileSync(f.coord.path, "{not json");
+		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")).toMatchObject({ binding: "assignment-unverified", workspace: "differs" });
+		expect(e.gaps).toContain("post-transport-workspace-differs");
+		expect(e.gaps).toContain("assignment-unreadable");
+		expect(e.gaps).not.toContain("pre-transport-workspace-differs");
+	});
+
+	it("F09: a misbound, damaged or set-apart observation never contributes a workspace difference", async () => {
+		const f = await reviewerFixture({ builder: true, sibling: true });
+		expect((await dispatch(f, { observe: elsewhereAtPostTransport() })).status).toBe("accepted");
+		expect((await afterRun(f)).ok).toBe(true);
+		// Misbound: the record names another authorisation.
+		tamper(f, f.attemptId, "post-transport", (r) => {
+			r.authorizationId = "endo.evidence.adapter-auth.000000000000000000000000";
+		});
+		let e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")).toMatchObject({ binding: "mismatch", workspace: "differs" });
+		expect(e.gaps).toContain("post-transport-binding-mismatch");
+		expect(e.gaps).not.toContain("post-transport-workspace-differs");
+		// Set apart by the cross-record repository check once the registration is gone (bound, but disagreeing).
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("no authorisation");
+		tamper(f, f.attemptId, "post-transport", (r) => {
+			r.authorizationId = auth.record.authorizationId;
+			r.expectedCommonDir = "/forged/.git";
+		});
+		expect(f.coord.endAssignment(f.assignmentId, assignmentRevision(f), "closed").ok).toBe(true);
+		expect(f.coord.unregisterWorktree(f.worktreeId as string, currentRevision(f)).ok).toBe(true);
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")).toMatchObject({ binding: "mismatch", workspace: "differs" });
+		expect(e.gaps).toContain("target-binding-inconsistent");
+		expect(e.gaps).not.toContain("post-transport-workspace-differs");
+		// Damaged: an unreadable record has no workspace at all.
+		const file = join(
+			DevelopAdapterObservationsStoreV0.forRoot(f.root).directory,
+			`${f.attemptId}.post-transport.json`,
+		);
+		rmSync(file);
+		writeFileSync(file, "{not json");
+		e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(pointOf(e, "post-transport")?.record).toBe("damaged");
+		expect(e.gaps).not.toContain("post-transport-workspace-differs");
+	});
+});

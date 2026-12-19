@@ -215,6 +215,7 @@ differs from the authorisation's. Before R2 only the first was compared.
 | After unregistering, a tampered target, declared access or a disagreeing repository claim is still set apart; a consistent repository rewrite stays unverified | re-audit F08 |
 | A positive observation bound races the observer: called once, wait bounded, late rejection harmless; through the dispatcher a slow read is cut and the dispatch still sent; a spent bound never starts the observer | re-audit T01 |
 | An abort record naming another assignment is misbound | re-audit item 4 |
+| A workspace difference stays a gap on every usable observation (`matches`, `repository-unverified`, `assignment-unverified`), and never on a misbound, damaged or set-apart one | R2 acceptance audit F09 |
 
 Each audit test was run against the unremediated source (`aec5e1c733`) first: 14 of the 15 failed there. The one that passed (a revocation
 during the Git read) was already caught by the old order and now guards the new one. The audit's surviving mutation (dropping the binding

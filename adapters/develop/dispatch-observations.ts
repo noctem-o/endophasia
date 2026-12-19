@@ -824,8 +824,10 @@ export function readEndoAdapterDispatchEvidenceV0(
 		else if (p.binding === "unchecked") gaps.push(`${p.point}-binding-unchecked`);
 		else if (p.state?.state === "unavailable") gaps.push(`${p.point}-unavailable`);
 	}
+	// Every usable observation (`matches`, `repository-unverified`, `assignment-unverified`) reports its workspace difference; a misbound,
+	// damaged or set-apart one never does (RP001A-R2-F09).
 	for (const p of points)
-		if (p.binding === "matches" && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
+		if (usable[p.point] !== undefined && p.workspace === "differs") gaps.push(`${p.point}-workspace-differs`);
 	const pre = usable["pre-transport"] ?? null;
 	const post = usable["post-transport"] ?? null;
 	const afterRun = usable["after-run"] ?? null;

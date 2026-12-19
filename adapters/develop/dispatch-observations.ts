@@ -11,7 +11,10 @@
 // names for that assignment. A missing, damaged or unavailable observation is reported as such and never read as "unchanged".
 
 import { randomBytes } from "node:crypto";
-import type { EndoDevelopAdapterAuthorizationV0 } from "../../protocol/develop-adapter-authorization.ts";
+import type {
+	EndoDevelopAdapterAuthorizationV0,
+	EndoDevelopAdapterOutcomeV0,
+} from "../../protocol/develop-adapter-authorization.ts";
 import {
 	ENDO_ADAPTER_OBSERVATION_POINTS_V0,
 	ENDO_ADAPTER_OBSERVATION_SHAPES_V0,
@@ -759,6 +762,36 @@ function between(a: EndoDevelopAdapterObservationV0 | null, b: EndoDevelopAdapte
  * The evidence of one adapter dispatch, read now. Read-only: it runs no Git and writes nothing. Records are read one after another, not
  * under a lock; `readAtMs` is when the reading began.
  */
+/**
+ * 001B-R2 (A2) / 001B-R3 (R2-2): whether an outcome record is one its writer can write, and whether it starts a turn. The writer is
+ * `dispatchEndoAssignmentAttemptV0` (unchanged since E2, `2263b63067`): an accepted outcome carries the adapter's disposition, turn and
+ * receipt, no refusal code and no reason; a refused one only a refusal code (and perhaps a reason); an unknown one none of them.
+ *
+ * Codex adds its own adapter's acceptances, the only ones it has written since it was introduced (`b28292b6f3`): `turn-started`
+ * with a turn (a prompt), `steered` (a steer) and `interrupt-accepted` (a stop), all without a receipt. Only `turn-started` starts the
+ * turn this dispatch is about: a steer or an interrupt names a turn that was already running. This is the explicit compatibility policy:
+ * every Codex outcome written since then fits it, so none is rejected for its age. Pi is held to the generic rules only.
+ */
+export function endoAdapterOutcomeContractV0(o: EndoDevelopAdapterOutcomeV0): {
+	consistent: boolean;
+	startsTurn: boolean;
+} {
+	const generic =
+		o.status === "accepted"
+			? o.disposition !== null && o.refusalCode === null && o.reason === null
+			: o.status === "refused"
+				? o.turnId === null && o.disposition === null && o.receiptId === null && o.refusalCode !== null
+				: o.turnId === null && o.disposition === null && o.receiptId === null && o.refusalCode === null;
+	if (!generic) return { consistent: false, startsTurn: false };
+	if (o.harnessFamily !== "codex" || o.status !== "accepted") return { consistent: true, startsTurn: false };
+	const codex =
+		o.receiptId === null &&
+		(o.disposition === "turn-started"
+			? o.turnId !== null
+			: o.disposition === "steered" || o.disposition === "interrupt-accepted");
+	return { consistent: codex, startsTurn: codex && o.disposition === "turn-started" };
+}
+
 export function readEndoAdapterDispatchEvidenceV0(
 	root: string,
 	attemptId: string,
@@ -798,14 +831,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 			auths.outcome.record.source !== auth.record.source ||
 			auths.outcome.record.sessionKey !== auth.record.sessionKey ||
 			auths.outcome.record.instanceId !== auth.record.instanceId);
-	const outcomeInconsistent = (() => {
-		if (auths.outcome.state !== "present") return false;
-		const o = auths.outcome.record;
-		if (o.status === "accepted") return o.disposition === null || o.refusalCode !== null;
-		if (o.status === "refused")
-			return o.turnId !== null || o.disposition !== null || o.receiptId !== null || o.refusalCode === null;
-		return o.turnId !== null || o.disposition !== null || o.receiptId !== null || o.refusalCode !== null;
-	})();
+	const contract = auths.outcome.state === "present" ? endoAdapterOutcomeContractV0(auths.outcome.record) : null;
+	const outcomeInconsistent = contract !== null && !contract.consistent;
 	const transport: EndoAdapterDispatchEvidenceV0["transport"] =
 		auths.abort.state === "problem" || auths.outcome.state === "problem"
 			? { state: "damaged", reason: "unreadable" }
@@ -830,6 +857,9 @@ export function readEndoAdapterDispatchEvidenceV0(
 	if (transport.state === "recorded" && transport.status !== "accepted") gaps.push(`transport-${transport.status}`);
 	if (transport.state === "absent" && auth.state === "present") gaps.push("transport-outcome-absent");
 	if (transport.state === "damaged") gaps.push("transport-record-damaged");
+	// 001B-R3 (R2-2): an acceptance the writer can write, but not a prompt start (a Codex interrupt or steer): it names no new turn.
+	if (transport.state === "recorded" && transport.status === "accepted" && contract !== null && !contract.startsTurn)
+		gaps.push("transport-accepted-without-prompt-start");
 
 	// Declarations now, from the operator's coordination file; the assignment's fixed fields there are the reference for the records.
 	let operatorDeclared: EndoAdapterDispatchEvidenceV0["operatorDeclared"] = null;
@@ -1042,6 +1072,8 @@ export function readEndoAdapterDispatchEvidenceV0(
 		// a later request naming the authorised instance and the dispatched turn is still read.
 		const toMs = afterRun?.startedAtMs ?? readAtMs;
 		const read = readEndoNativeEscalationRequestsV0({
+			// 001B-R3 (R2-1): the authorised session, from the authorisation, is the reference for every request's thread.
+			session: { source: auth.record.source, sessionKey: auth.record.sessionKey },
 			root,
 			attachmentId: auth.record.attachmentId,
 			instanceId: auth.record.instanceId,
@@ -1049,7 +1081,10 @@ export function readEndoAdapterDispatchEvidenceV0(
 			// conflicting outcome names no turn of this attempt.
 			// 001B-R2 (A2): and only from an accepted one, consistent with the authorisation and with itself.
 			turnId:
-				transport.state === "recorded" && transport.status === "accepted" && auths.outcome.state === "present"
+				transport.state === "recorded" &&
+				transport.status === "accepted" &&
+				auths.outcome.state === "present" &&
+				contract?.startsTurn === true
 					? auths.outcome.record.turnId
 					: null,
 			fromMs: auth.record.recordedAtMs,

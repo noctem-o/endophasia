@@ -45,6 +45,11 @@
   matches its authorisation's harness, source, session and instance and is self-consistent; late requests are counted and printed by
   attribution; malformed native records and decisions with no request make the history `incomplete` (gaps, CLI HISTORY INCOMPLETE);
   an incomplete clean-looking checkout is inconclusive (`pre-transport-candidate-inconclusive`), not a mismatch.
+  **001B-R3 (Astra's R2 acceptance audit):** a request's thread is owned only when it, its record and its event agree with the
+  authorised session (else `contradicted` or `unbound`), and lossy thread identifiers are never identities; an accepted outcome must
+  match its writer's contract (Codex: prompt start, steer or interrupt, no receipt; no reason), and only a prompt start names the turn;
+  decisions join only a consistent request, and a missing resolution is unreadable, not cancelled; a late decision on the authorised
+  instance is kept as uncertain when it cannot be proven unrelated.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

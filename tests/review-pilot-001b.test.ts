@@ -51,6 +51,7 @@ import { GitRevisionObserverV0 } from "../adapters/git/revision-observer.ts";
 import { endoCodexReadOnlyObserverV0, endoTerminalDispatchObserverV0 } from "../cli/assignment-dispatch-terminal.ts";
 import { codexSessionCommand } from "../cli/codex.ts";
 import { endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
+import { ENDO_DEVELOP_ADAPTER_OUTCOME_SCHEMA_V0 } from "../protocol/develop-adapter-authorization.ts";
 import {
 	type EndoDevelopAdapterObservationV0,
 	validateEndoDevelopAdapterObservationV0,
@@ -2092,7 +2093,12 @@ describe("REVIEW-PILOT-001B-R3 R2-1: a thread is owned only when the request, th
 	it("a thread identifier that display sanitising would change is not an identity: parsed as lossy, never the owned thread", () => {
 		const parse = (threadId: unknown) =>
 			parseCodexServerRequestV0({
-				request: { id: 1, method: "item/permissions/requestApproval", params: { threadId, turnId: "t" } },
+				request: {
+					id: 1,
+					instanceId: "i",
+					method: "item/permissions/requestApproval",
+					params: { threadId, turnId: "t" },
+				},
 				source: "codex-live",
 				sessionKey: "k",
 			});
@@ -2178,7 +2184,7 @@ describe("REVIEW-PILOT-001B-R3 R2-2: an accepted outcome is checked against what
 
 	it("the contract is the writer's: Codex prompt starts derive a turn, Pi's own acknowledgements are not held to Codex's rules", () => {
 		const base = {
-			schemaVersion: "endo.develop.adapter-outcome.v0",
+			schemaVersion: ENDO_DEVELOP_ADAPTER_OUTCOME_SCHEMA_V0,
 			attemptId: "a",
 			authorizationId: "z",
 			recordedAtMs: 1,
@@ -2319,7 +2325,7 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 		const { r, gaps } = read([
 			{ kind: "requested", atMs: 1_000, payload: q },
 			{ kind: "resolved", atMs: 3_100, payload: nativeResolution(q, { resolution: "declined", reply: "sent" }) },
-			// A record from before the request thread was kept, resolved by one that keeps it, and by one that does not.
+			// A record from before the request thread was kept, resolved by a record of the same age.
 			{ kind: "requested", atMs: 3_000, payload: historical },
 			{
 				kind: "resolved",
@@ -2346,7 +2352,7 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 			unmatchedDecisions: [],
 		});
 		expect(r.requests.map((x) => [x.requestId, x.resolution])).toEqual([
-			["h", "declined-other"],
+			["h", "policy-refused"],
 			["c", "cancelled"],
 		]);
 		expect(gaps).not.toContain("native-evidence-semantically-incomplete");

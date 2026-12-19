@@ -102,6 +102,7 @@ import {
 import {
 	CODEX_INTERACTIVE_APPROVAL_KINDS_V0,
 	CODEX_KNOWN_APPROVAL_KINDS_V0,
+	codexRequestThreadFieldsV0,
 	encodeCodexNativeApprovalReplyV0,
 	type ParsedCodexServerRequestV0,
 	parseCodexServerRequestV0,
@@ -1413,7 +1414,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			{
 				instanceId: this.#instanceId,
 				threadId: this.#threadId,
-				requestThreadId: pending.parsed.threadId,
+				...codexRequestThreadFieldsV0(pending.parsed),
 				turnId: pending.parsed.turnId,
 				itemId: pending.parsed.itemId,
 				requestId: authoritativeRequest.requestId,
@@ -1582,7 +1583,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 						resolution: "cancelled",
 						requestId: parsed.requestId,
 						code: "binding-mismatch",
-						reason: `Server request thread (${parsed.threadId ?? "missing"}) does not match owned thread (${this.#threadId ?? "none"}).`,
+						reason: `Server request thread (${parsed.threadIdLossy ? "not exact" : (parsed.threadId ?? "missing")}) does not match owned thread (${this.#threadId ?? "none"}).`,
 						grantsEndophasiaAuthority: false,
 					};
 			const reply = encodeCodexNativeApprovalReplyV0(parsed, outcome);
@@ -1595,7 +1596,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				const shared = {
 					instanceId: this.#instanceId,
 					threadId: this.#threadId,
-					requestThreadId: parsed.threadId,
+					...codexRequestThreadFieldsV0(parsed),
 					turnId: parsed.turnId,
 					itemId: parsed.itemId,
 					requestId: parsed.requestId,
@@ -1641,7 +1642,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 				threadId: this.#threadId,
 				// 001B-R2 (A1): the thread the request itself named, null when it named none (a non-interactive request without a thread
 				// reaches this path); never the session's own thread in its place.
-				requestThreadId: parsed.threadId,
+				...codexRequestThreadFieldsV0(parsed),
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -1698,7 +1699,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 			const shared = {
 				instanceId: req.instanceId,
 				threadId: this.#threadId,
-				requestThreadId: parsed.threadId,
+				...codexRequestThreadFieldsV0(parsed),
 				turnId: parsed.turnId,
 				itemId: parsed.itemId,
 				requestId: parsed.requestId,
@@ -2055,7 +2056,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 							{
 								instanceId: this.#instanceId,
 								threadId: this.#threadId,
-								requestThreadId: entry.parsed.threadId,
+								...codexRequestThreadFieldsV0(entry.parsed),
 								turnId: entry.parsed.turnId,
 								itemId: entry.parsed.itemId,
 								requestId: reqId,
@@ -2827,7 +2828,7 @@ export class CodexDevelopAdapterV0 implements EndoDevelopLiveAdapterV0 {
 					{
 						instanceId: this.#instanceId,
 						threadId: this.#threadId,
-						requestThreadId: entry.parsed.threadId,
+						...codexRequestThreadFieldsV0(entry.parsed),
 						turnId: entry.parsed.turnId,
 						itemId: entry.parsed.itemId,
 						requestId: reqId,

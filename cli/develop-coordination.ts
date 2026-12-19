@@ -482,11 +482,19 @@ function assignEvidence(argv: readonly string[]): void {
 					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
 				}${notSent === 0 ? "" : `; ${notSent} REPLY NOT SENT (the decision was made, Codex was not told)`}${
 					lateThisTurn === 0 ? "" : `; ${lateThisTurn} on this turn AFTER the ${lateEnd}`
-				}${lateSession === 0 ? "" : `; ${lateSession} session-level (not this turn's) AFTER the ${lateEnd}`}${
+				}${lateSession === 0 ? "" : `; ${lateSession} session-level (not attributable to this turn) AFTER the ${lateEnd}`}${
 					// 001B-R2 (A4): a verified stream whose history could not all be interpreted.
 					interp.state !== "incomplete"
 						? ""
-						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) with no request${
+						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) not joined to one request${
+								interp.contradictedRequests === 0
+									? ""
+									: `, ${interp.contradictedRequests} request(s) whose thread contradicts the authorisation`
+							}${
+								interp.unmatchedDecisions.some((d) => d.relevance === "uncertain-late")
+									? ", one or more LATE and possibly this attempt's"
+									: ""
+							}${
 								interp.unmatchedDecisions.some((d) => d.resolution === "accepted")
 									? ", one or more ACCEPTED"
 									: ""

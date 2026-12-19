@@ -268,14 +268,19 @@ by a test committed before its fix; the remediation keeps the reviewer authority
     named (`requestThreadId`, `null` when it named none), apart from the session's own thread. A non-interactive request without a
     thread (permissions, unsupported methods) reached the normal path, which recorded only the session's thread, and the reader then
     used the session's thread in its place: such a request read as `owned`, `this-turn`. Now `owned` needs both threads known and
-    equal; a record without `requestThreadId` (written before this fix) is `unestablished`, never owned, with the gap
-    `native-request-thread-unestablished`. The refusal itself is unchanged: it never depended on the thread.
+    equal; a record without `requestThreadId` is `unestablished`, never owned, with the gap `native-request-thread-unestablished`.
+    *(Qualified in 001B-R3:)* the wrong-thread and stale-connection records already carried the field before this fix; only records
+    lacking it (the normal path's, and the server-notice and disconnect resolutions, before R2) are unestablished. "Both threads equal"
+    was not enough either: R3 compares them with the authorised session. The refusal itself is unchanged: it never depended on the
+    thread.
 *   **A2 (P1), contradictory transport records.** An outcome supplies the dispatched turn only when it names the authorisation's
     harness, source, session key and instance (otherwise `damaged` / `misbound`), and is consistent with itself as the one writer
     (unchanged since E2) writes it: accepted carries a disposition and no refusal code; refused carries a refusal code and no turn,
     disposition or receipt; unknown carries none of them (otherwise `damaged` / `inconsistent`), and only an `accepted` one names a
-    turn. A damaged record is kept, with `transport-record-damaged`; its requests stay listed as session-level evidence. This is a
-    check in the evidence reading, not in the record validator, so no historical record becomes unreadable.
+    turn. A damaged record is kept, with `transport-record-damaged`. *(Qualified in 001B-R3:)* its requests stay listed as
+    session-level evidence inside the window; with no trustworthy turn, later requests cannot be bound to the turn, so they are counted
+    as not listed, and (R2-4) later decisions that may be this attempt's are kept as unattributed. This is a check in the evidence
+    reading, not in the record validator, so no historical record becomes unreadable. R3 completes the accepted-outcome contract.
 *   **A3 (P2), late requests in the CLI.** `beyondWindow` counts the listed late rows by attribution (`listedThisTurn`,
     `listedSession`) beside `notListed`; `endo assign evidence` prints "N on this turn AFTER ..." and "M session-level (not this
     turn's) AFTER ..." separately, from those counts.
@@ -295,6 +300,45 @@ by a test committed before its fix; the remediation keeps the reviewer authority
     construction (the intake guard's own disjunct). **Correction:** the rebuilt original mutant O7 suppresses canonical recording in
     the wrong-thread branch; it establishes that wrong-thread evidence is recorded, not independent coverage of the pre-callback
     refusal guard, which the second control now covers.
+
+## 001B-R3: remediation of Astra's R2 acceptance audit
+
+Astra closed A3 and A5 and found A1, A2 and A4 partial, with four findings (R2-1..R2-4), each reproduced by a test committed before its
+fix. The reviewer authority model is unchanged; every change is in how records are read, plus the exact thread identity the adapter
+keeps.
+
+*   **R2-1 (P1), thread identity is checked against the authorisation.** A request is `owned` only when the thread it named, the session
+    thread its record carries, and the event's own session coordinate all name the authorised persistent session, which comes from the
+    authorisation's session key (`<source>:persistent:endo.session.codex.<thread>`), not from the record. No field is chosen because it
+    agrees: a request that claims the authorised thread while the record or the event names another session, or a record of the
+    authorised instance carrying another session, is `contradicted` (gap `native-request-thread-contradicted`, and the history is
+    `incomplete`). With no persistent session in the authorisation, every request is `unbound` (gap `native-request-thread-unbound`).
+    Identity is kept apart from display sanitising: the parser keeps a thread identifier exactly, and one that sanitising would change
+    (padding, control or bidi characters, over 256 characters) is no identity: the request's thread is `null` and the records carry
+    `requestThreadIdLossy: true`, read as `unestablished`. Such a request is refused as before; an interactive one now takes the
+    wrong-thread path.
+*   **R2-2 (P1), the accepted-outcome contract is the writer's.** `endoAdapterOutcomeContractV0` states it. Generic, from the one writer
+    (unchanged since `2263b63067`): accepted carries a disposition, no refusal code and no reason; refused a refusal code and no turn,
+    disposition or receipt; unknown none of them. Codex, from its adapter (unchanged since `b28292b6f3`): an accepted outcome is
+    `turn-started` with a turn, `steered`, or `interrupt-accepted`, never with a receipt. Anything else is `damaged` / `inconsistent`.
+    Only `turn-started` starts the turn the native evidence is attributed to; a writer-compatible steer or interrupt stays `recorded` /
+    `accepted`, names no turn, and adds `transport-accepted-without-prompt-start`. Compatibility policy: every outcome these writers
+    have produced fits, so no legitimate historical record is rejected; Pi is held to the generic rules only (its receipts and its own
+    acknowledgements are untouched).
+*   **R2-3 (P2), joins and missing decisions.** Cross-window lookup is kept, but a decision joins a request only when they share a
+    known instance and request id, every coordinate both know agrees (turn, session thread, method, request thread and its lossy
+    marker; a field an older record lacks is not a disagreement), and exactly one request qualifies. Otherwise a decision is kept, with
+    no turn, and a `cause`: `no-request`, `identity-unusable` (no instance), `identity-conflict` or `ambiguous`. Gaps
+    `native-decision-without-request` or `native-decision-contradicts-request`, plus `native-escalation-accepted` for an acceptance, so
+    a contradictory join can no longer hide one. A decision without a resolution the adapter writes is `decision-unreadable` (never
+    `cancelled`), counted as malformed, and the request's resolution is not recorded. Server notices still never count as decisions.
+*   **R2-4 (P2), late relevance.** A later record is proven unrelated only by a known other instance, or by this instance with a known
+    turn other than a known dispatched turn. A missing coordinate on either side, including a dispatched turn that is not known,
+    proves nothing: the decision is kept as `uncertain-late`, with no turn (gap `native-decision-relevance-uncertain`). Matching ones
+    are `matching-late`. This is intentionally broader than turn-level attribution: it can warn about a session-level decision that
+    was not this attempt's, and says so.
+*   **Wording.** The CLI says "session-level (not attributable to this turn)", not "not this turn's", since an unestablished or unbound
+    thread is unknown, not foreign.
 
 ## Independent audit requirements
 

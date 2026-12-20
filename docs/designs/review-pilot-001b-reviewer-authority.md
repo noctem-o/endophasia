@@ -551,6 +551,245 @@ Where it is kept:
     *   **Still equivalent from R4:** R4-M09 and R4-M10 (canonical-coordinate thread comparison).
     *   **Still equivalent from R3:** R2-M05′.
 
+## 001B-R6: an exclusion rests on a written, sole, earlier request; a conflict of its own request keeps it
+
+Astra's R5 audit (of `7e3b13ec9c`, findings F01-F04) reproduced two production CLI failures. An earlier request that no writer
+could have written still excluded a later acceptance: a request with the wrong source, missing fields, or one appended after the
+decision. A late acceptance that conflicted with its own request (same instance and request id, another turn) read as proven
+unrelated, and the history read as complete. The audit also found that request ids were validated as if they were turns, and that
+the operator could not tell individual claims apart. R6 corrects all four. The witness model is unchanged in shape, with no new
+persistence: each witness and kept record gains its place in the read.
+
+### F01 (P1): an earlier request establishes an exchange only if its writer wrote it, it is the only one, and it came first
+
+A request recorded before the window excludes a decision (`earlier-exchange`) only when every one of these holds:
+
+*   **Writer-written request.** Its source is `runtime-fact`. Every field its writer writes is present, with the writer's type: a
+    usable instance, a request id in the writer's encoding (F03), `threadId` null or usable, `turnId` null or usable (null only
+    with its lossy marker when it carries one), `itemId` null or usable, `nativeMethod` and `approvalKind` strings,
+    `proposesBroadening` a boolean. Its event coordinates agree with its payload. The `requestThreadId` rules are R5's.
+*   **Writer-written decision.** The R4/R5 shapes, and the same field rules, with `authority-decision` as its source. An acceptance
+    is written only on the owned-thread path. So it also needs a usable session thread, no lossy request-thread marker, and a
+    request thread, when kept, equal to its session thread.
+*   **Established exchange (R5).** The turn is not marked lossy, and every copied field is equal, presence included.
+*   **Sole.** It is the only request of its key (usable instance and request id). No request with the same request id has an
+    unknown or unusable instance, since that may be this one.
+*   **Verified.** Both records are within the verified prefix of their stream.
+*   **Order.** The request was appended before the decision, and before the first native record whose time is in or after the
+    window.
+*   **Time.** The request's time precedes the window and is not after the decision's.
+
+**Chronology.** Append order is trustworthy within a stream: the store appends in write order, under a lock. Across a migration,
+the sealed legacy log precedes the attachment stream, because migration seals the legacy log before any attachment record is written.
+`found.events` is read in that order, so each record's index in it is its append position. Nothing in the native stream records
+the authorisation itself. So no ordering relation can place a record before the window; only a record's time can, and the
+`recorded-before-window` exclusion stays time-based (I4: decision order changes nothing). Append order is used where it can only
+**remove** certainty:
+
+*   a request appended after any native record whose time is in or after the window has an earlier time that order contradicts;
+*   a request appended after its decision cannot have been the decision's request.
+
+In either case the decision is kept as `exchange-unestablished`. Timestamps alone never establish an exchange.
+
+### F02 (P1): a late acceptance that conflicts with its own request is kept
+
+A later decision is excluded as `proven-unrelated` only when:
+
+*   it is writer-written, with every field, as in F01, including the acceptance thread rule;
+*   it is self-consistent, with a usable instance (and a usable turn where the turn is the proof), as in R5;
+*   **nothing recorded of its own request contradicts it**: no request of the same usable instance and request id that it could not
+    answer, and no other decision of that key that names another turn, item, thread, method, kind or session.
+
+Otherwise it is kept as `uncertain-late`, with cause `identity-conflict`. Its gaps are `native-escalation-accepted` and
+`native-decision-contradicts-request`, and the history is incomplete. Two records of one request that disagree cannot both be right,
+and either may be this dispatch's.
+
+A well-formed, independent record stays excluded: another instance, or another turn of the authorised instance with no record of
+the same key on this turn. Records under the same request id on another instance are another request (the key includes the
+instance), so they conflict with nothing here. The check runs in both decision orders: the pre-pass collects every decision of a
+key, wherever it is in the stream.
+
+### F03 (P2): request ids by the writer's encoding
+
+A request id is `codex-req:<type>:<raw>` followed by `:<sequence>`. Records written before `4328f4b7ee` (16 December 2026) have
+no sequence. The RPC client admits:
+
+*   a string id of 1-256 UTF-16 code units, with any content (newlines, controls and bidi included);
+*   or a safe integer.
+
+The sequence starts at 1. So a valid encoded id runs to 256 + 26 code units and can contain any character. The 256 limit is now
+exported from the client (`CODEX_RPC_STRING_ID_MAX_V0`), and `codexRequestIdIdentityV0` (`adapters/codex/native-approvals.ts`)
+accepts exactly these encodings:
+
+*   `codex-req:string:<1-256 units>` or `codex-req:number:<safe integer, canonical, not -0>`;
+*   then optionally `:<sequence>`, a positive safe integer with no leading zero.
+
+Any other value without the prefix is held to the exact-identity rule, as before. Turns and instances keep `codexExactIdentityV0`
+(at most 256, no controls, unpadded).
+
+**Collision.** An unsequenced `codex-req:string:a:1` and `codex-req:string:a` with sequence 1 encode alike. Both are accepted, and two
+such requests under one instance are `ambiguous`, never joined. Join keys are now `JSON.stringify([instance, requestId])`, so an
+id containing the old separator joins nothing else.
+
+### F04 (P2): every claim can be found, and the operator sees each one
+
+*   **Occurrence.** Witnesses (`acceptanceWitnesses`) and kept records (`unmatchedDecisions`) carry `occurrence: { stream,
+    position }`. `stream` is `legacy` or `attachment`, and `position` is the record's index in that stream's append order. The
+    same event id can occur in the sealed legacy log and in the attachment stream. Such a store is not read as complete, but its
+    claims are still witnessed, and the occurrence identifies a record where the id cannot. An uncertain witness and its kept record share one occurrence.
+*   **The operator's reading** (`endo develop coordination evidence`, on stderr) adds a `[claims]` section whenever there is at least
+    one acceptance claim:
+
+    ```
+      [claims]     3 acceptance claim(s): 0 established, 1 disputed, 0 unreadable, 1 uncertain, 1 excluded
+                   claim 0 at legacy:18 (record endo.event..., request "e"): excluded (earlier-exchange)
+                   claim 1 at legacy:20 (record endo.event..., request "s"): disputed, on request 0 (this-turn)
+                   claim 3 at legacy:22 (record endo.event..., request "other"): uncertain (identity-unusable, uncertain-late)
+                   every claim in full: evidence.nativeEscalation.interpretation.acceptanceWitnesses, in the JSON on stdout
+    ```
+
+    Request ids are shown escaped (JSON, with C1 controls, line and paragraph separators and bidi controls as `\u` escapes), so an id
+    cannot forge a line. At most 50 claims are listed, followed by a count of the rest. The earlier phrases are unchanged, so
+    an added or resolved claim always changes the reading.
+
+### Revised exclusion algorithm
+
+Records are read from the legacy stream and then the attachment stream, each in append order. Each record's index in that sequence
+is its append position.
+
+1.  Find `firstInWindow`: the index of the first native request or resolution record whose time is in or after the window.
+2.  Index every request by key (usable instance, encoded request id), with its index and whether its writer wrote it (F01). Index
+    every decision by key.
+3.  Then, for each resolution record in order:
+    1.  It is `valid` if its writer could have written it (shape, every field, the acceptance thread rule).
+    2.  Its placement: `before-window` by time; `proven-unrelated` if late, `valid`, self-consistent, with a usable instance other
+        than the authorised one or a usable turn other than the dispatched one; otherwise `window`, `matching-late`,
+        `uncertain-late` or `time-unreadable`.
+    3.  On a unique, listed request, it joins that request's row, which decides established, disputed or unreadable. Nothing on a
+        row is excluded.
+    4.  If it is Codex's notice, it is counted as a notice.
+    5.  If it is `before-window`, it is excluded `recorded-before-window`.
+    6.  If it is `proven-unrelated` and no request or other decision of its key contradicts it, it is excluded `proven-unrelated`.
+        If one does, it is kept, `identity-conflict`, `uncertain-late`.
+    7.  If it answers a unique, unlisted request, it is excluded `earlier-exchange` only if that request is `before-window` and
+        sole, and the two establish the exchange (F01). Otherwise it is kept, as `exchange-unestablished` when the request is
+        before the window or proven unrelated, and as `request-not-listed` when not.
+    8.  Otherwise it is kept: `identity-unusable`, `no-request`, `identity-conflict` or `ambiguous`.
+
+Every kept record raises its gaps, and a kept acceptance makes the history incomplete.
+
+### Compatibility
+
+*   **Historical records are still read as before.** Every field F01 requires has been written since `b28292b6f3` (25 November 2026):
+    the request's instance, thread, turn, item, request id, method, kind and broadening flag; the decision's copied fields. Fields
+    added later stay optional by their absence: `requestThreadId`, `turnIdLossy`, `reply`, and the request-id sequence. So a
+    historical exchange written by those writers still establishes, and historical exclusions still hold. No private store was
+    replayed.
+*   **Records that now read differently:** each fails closed. They are retained, never excluded:
+    *   an earlier request with another source, a missing or mistyped field, or one appended after its decision or after a record
+        of the window;
+    *   an earlier request with a twin of unknown instance;
+    *   a late decision that conflicts with its own request;
+    *   a late acceptance whose request thread is not its session thread.
+
+    One change goes the other way. A request id over 256 characters, or with a newline or bidi character in its raw part, was
+    unusable before. If the writer encoded it, it now joins its records, and such an exchange is read like any other.
+*   **Type additions:** `occurrence` on witnesses and kept records (`EndoNativeRecordOccurrenceV0`), and `stream` and `position` on
+    the read stream's events. `CODEX_RPC_STRING_ID_MAX_V0` and `codexRequestIdIdentityV0` are exported. Nothing is persisted
+    differently.
+*   **Earlier test expectations that changed** (all disclosed in the commits):
+    *   R5's five-claim history now appends its earlier request first. Its expectations are unchanged: as first written, the
+        earlier request was appended after a request of the window, which F01's order rule now refuses.
+    *   The R4 property test's `normal()` comparison of two reads strips `occurrence`. Records are written in different orders, so
+        positions legitimately differ.
+    *   The R5 exclusion grid writes all its requests before its decisions.
+    *   The oracle is strengthened (below).
+*   **One expectation of Astra's that R6 does not meet.** Astra's extra BOUND probe expected a late acceptance on turn `u` to be
+    excluded. That acceptance shares its key (`a`, `r`) with three decisions on turn `t` in the window. Under F02 it conflicts
+    with its own request's records, so it is kept `identity-conflict` and the history is incomplete. This follows the
+    assignment's F02 rule. Its test (`R6 F02`, "Astra's stricter probes") asserts the retention.
+
+### Oracle and property coverage
+
+The oracle in `tests/review-pilot-001b-invariants.test.ts` is rewritten for R6, independently of the reader's helpers:
+
+*   it has its own usable-identifier and request-id grammars;
+*   `fieldsWritten` covers both records, including the acceptance thread rule;
+*   `earlierExchange` checks source, fields, sole and twin, time, order before the decision and before the first in-window record,
+    lossy turn, and copied fields;
+*   `provenUnrelated` includes the F02 same-request conflict check.
+
+`checkWitnesses` now also:
+
+*   binds each witness's record id to the id written at its position, and its occurrence to that position;
+*   requires distinct occurrences;
+*   matches each uncertain witness to exactly one kept record with the same occurrence;
+*   binds rows by instance and attribution, and requires the uncertain count to equal the kept acceptances.
+
+The R6 property test generates histories over these varying dimensions:
+
+*   shuffled append orders;
+*   flaws of source, fields and type;
+*   twins;
+*   writer-encoded request ids.
+
+That is 1,500 cases on three seeds. Over them, the earlier request was rejected 117 times for its fields, 116 for chronology, 52 for
+order, 20 for uniqueness and 9 for its source. 22 conflicts were kept.
+
+Three exhaustive grids add:
+
+*   96 exchange cases (variant × first record × interposed record × twin);
+*   20 conflict cases (10 companions × 2 orders);
+*   63 request ids, through the real parser.
+
+The R4 and R5 property suites and grids still run, with the new binding. Non-vacuity is asserted, and `ENDO_R6_STATS` writes the
+statistics.
+
+### Mutations
+
+These ran in disposable detached checkouts outside `/tmp`, at `a408dbcc30`, and the checkouts were removed afterwards. Each
+mutant was applied, run and restored.
+
+**R6, 43 new mutants**, aimed at each corrected property:
+*   **F01:** the earlier request's source and fields; the request's source; the broadening flag; the item, thread, method and kind
+    fields; append order; chronology (from the window's start, and none); the time comparison; twins of unknown instance; other
+    requests of the key; verification; the decision's fields.
+*   **F02:** the conflict check (removed, or only for requests, or only for decisions, or including the record itself); a conflicting
+    decision excluded anyway; the acceptance thread rule (removed, lossy marker, differing thread); late request ids unchecked.
+*   **F03:** join keys and proofs by the exact-identity rule; the raw limit one short, one long, and zero; sequence 0; leading zeros;
+    `-0`; unsafe integers; sequenced and unsequenced ids refused; keys by concatenation.
+*   **F04:** occurrence position and stream; a row witness's occurrence; the CLI section, its list, escaping, counts and reasons.
+
+**Results.**
+*   **36 detected** at `a408dbcc30`.
+*   **Three survivors were not equivalent**, and are detected by the controls in `2b04a6b12e`:
+    *   **R6-M05:** a record's thread field not required. The acceptance thread rule had hidden it, so a refusal is the control.
+    *   **R6-M13:** verification not required.
+    *   **R6-M35:** join keys by concatenation.
+*   **Four are equivalent**, each guard kept as defence in depth:
+    *   **R6-M07** (append order before the decision): a decision that reaches the exchange check has a time in or after the window
+        (it is not before it, and stored times are validated ISO-8601 UTC, so finite). `firstInWindow` is therefore at or before
+        its position, and `q.index < firstInWindow` implies `q.index < d.index`.
+    *   **R6-M09** (request time not after the decision's): the request's time is before the window and the decision's is not.
+    *   **R6-M18** (the conflict check includes the record itself): a record never contradicts itself.
+    *   **R6-M21** (an acceptance may carry a lossy request thread): a lossy request thread is null, and never equals the usable
+        session thread an acceptance must have.
+
+**Earlier sets, re-run at `a408dbcc30`.** A mutant whose line R6 rewrote is re-aimed (⁗) at the R6 code.
+*   **R5 (48):** 33 detected.
+    *   **R5-M01** (a raw instance as proof) and **R5-M04** (contradicted coordinates as proof) are now equivalent: proof needs a
+        writer-written record, and `fieldsWritten` requires a usable instance and agreeing coordinates.
+    *   **13 re-aimed (⁗):** 8 detected. **R5-M11⁗, M15⁗ and M16⁗** stay equivalent, for R5's reasons. **R4-M16⁗ and
+        R5-M41⁗** (a later request excluding) are now equivalent by chronology: a later request is itself a record at or after
+        the window, so `q.index < firstInWindow` refuses it.
+*   **R4 (35):** 25 detected. **R4-M09 and M10** stay equivalent. **R4-M15** (a contradicted turn proving unrelated) is now
+    equivalent: `knownTurnOf` is reached only after writer validity, which requires an agreeing run coordinate and a null or
+    usable turn. The 7 that no longer apply have re-aimed forms (′ in the R5 set, and ⁗).
+*   **The R4-era re-aimed set (27):** 22 detected; its 5 rewritten ones (‴) are all detected.
+*   **001B-R3:** 11/11 applied detected. **001B-R2:** 9/9 applied detected.
+*   **R3's re-aimed set:** 5 detected. **R2-M05′ stays equivalent.** F02-M03′ is re-aimed (⁗) and detected.
+*   **001B-R:** 18/18 applied detected. **#232's original set:** 7/7. **#231's set:** 11/11.
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

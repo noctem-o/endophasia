@@ -64,6 +64,14 @@
   different turns or items are disputed. An acceptance needs a writer scope, and a present reply must be one a writer writes. Every
   acceptance claim has a witness (`acceptanceWitnesses`, `acceptanceAccount`), and the CLI counts excluded acceptances apart. A
   request without a usable instance is of an `unknown` instance. The R5 property test checks each claim individually.
+  **001B-R6 (Astra's R5 acceptance audit):** an earlier request excludes a decision only if its writer wrote it (a runtime fact
+  with every field it writes), it is the only request of its id that could be the decision's, both are verified, and it was
+  appended before the decision and before any record of the window. Order can contradict a time, never confirm one, so
+  recorded-before-window stays time-based. A late decision proves itself unrelated only if it is writer-valid in every field
+  (an acceptance on its owned thread) and no request or other decision of its own request contradicts it; otherwise it is kept as
+  `identity-conflict`. Request ids are checked against the writer's encoding (raw string ids up to the RPC client's 256 code units,
+  any content; safe integers; an optional sequence), not the turn rule. Witnesses and kept records carry their stream and
+  position, and `coordination evidence` lists every acceptance claim with its disposition under `[claims]`.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

@@ -1037,7 +1037,8 @@ const nativeRequest = (o: {
 	itemId: "item-synthetic",
 	requestId: o.requestId,
 	nativeMethod: "item/commandExecution/requestApproval",
-	approvalKind: "command",
+	// 001B-R7: the kind the parser gives this method (`native-approvals.ts`); the fixture said "command", which no writer writes.
+	approvalKind: "command-execution",
 	proposesBroadening: false,
 });
 
@@ -4128,5 +4129,436 @@ describe("REVIEW-PILOT-001B-R6: controls added after mutants survived", () => {
 		expect(r.interpretation.unmatchedDecisions).toMatchObject([
 			{ requestId: "bcodex-req:number:1", instanceId: "a", cause: "no-request" },
 		]);
+	});
+});
+
+// ---- 001B-R7: the reading against Astra's ratified semantic contract (ENDOPHASIA-EPISTEMIC-001B v1.0) ----------------------------------
+//
+// Small synthetic histories, each as a writer records it unless the test says otherwise: one instance `a`, the authorised session's
+// thread, the dispatched turn `t`, the window 2000 to 4000. Five questions are kept apart: which records are verified (provenance),
+// whether each could have been written (validity), what else of its request challenges it (consistency), what positive evidence a
+// conclusion has (justification), and what the operator is told (disposition).
+
+const R7_REQUEST: SyntheticNativeV0["payload"] = {
+	instanceId: "a",
+	threadId: FAKE_THREAD,
+	requestThreadId: FAKE_THREAD,
+	turnId: "t",
+	itemId: "item",
+	requestId: "codex-req:number:42:1",
+	nativeMethod: "item/commandExecution/requestApproval",
+	approvalKind: "command-execution",
+	proposesBroadening: false,
+};
+const r7Request = (
+	o: SyntheticNativeV0["payload"] = {},
+	drop: readonly string[] = [],
+): SyntheticNativeV0["payload"] => {
+	const p: SyntheticNativeV0["payload"] = { ...R7_REQUEST, ...o };
+	for (const k of drop) delete p[k];
+	return p;
+};
+const r7Decision = (
+	resolution: "accepted" | "declined" | "cancelled",
+	o: SyntheticNativeV0["payload"] = {},
+	drop: readonly string[] = [],
+): SyntheticNativeV0["payload"] => {
+	const { proposesBroadening: _, ...base } = R7_REQUEST;
+	const p: SyntheticNativeV0["payload"] = {
+		...base,
+		resolution,
+		...(resolution === "accepted" ? { scope: "once" } : { code: "reviewer-session-refused" }),
+		reply: "sent",
+		...o,
+	};
+	for (const k of drop) delete p[k];
+	return p;
+};
+const R7_RESIDUAL = ["disputed", "unreadable", "uncertain"];
+const R7_REFUSAL_ROWS = ["policy-refused", "operator-declined", "declined-other", "cancelled"];
+/** A store whose discovery cannot complete (an attachment directory no attachment could have), as the frozen bridge damages it. */
+const r7Undiscoverable = (root: string) =>
+	mkdirSync(join(root, "events", "attachments", "not a valid attachment"), { recursive: true });
+const r7Read = (items: SyntheticNativeV0[], o: { damage?: true; turnId?: string | null } = {}) => {
+	const root = migratedStore();
+	appendNative(root, "codex.reviewer", items);
+	if (o.damage === true) r7Undiscoverable(root);
+	const r = readEndoNativeEscalationRequestsV0({
+		root,
+		attachmentId: "codex.reviewer",
+		instanceId: "a",
+		turnId: o.turnId === undefined ? "t" : o.turnId,
+		session: BOUND,
+		fromMs: 2_000,
+		toMs: 4_000,
+	});
+	expect(r.stream).toBe(o.damage === true ? "incomplete" : "read");
+	return { r, gaps: endoNativeEscalationGapsV0(evidenceOf(r)) };
+};
+/** A claim kept, unresolved: no exclusion, no decision attribution, the history incomplete, and the acceptance said. */
+const r7Kept = ({ r, gaps }: ReturnType<typeof r7Read>, label: string) => {
+	const [w, ...more] = r.interpretation.acceptanceWitnesses;
+	expect(more, label).toEqual([]);
+	expect(R7_RESIDUAL, `${label}: ${JSON.stringify(w)}`).toContain(w?.disposition);
+	expect(w?.exclusion, label).toBeNull();
+	expect(w?.attribution, label).toBe("none");
+	expect(w?.reasons.length ?? 0, label).toBeGreaterThan(0);
+	expect(r.interpretation.state, label).toBe("incomplete");
+	expect(gaps, label).toContain("native-evidence-semantically-incomplete");
+	expect(gaps, label).toContain("native-escalation-accepted");
+	expect(
+		r.requests.filter((q) => q.resolution === "operator-accepted"),
+		label,
+	).toEqual([]);
+	return w;
+};
+
+describe("REVIEW-PILOT-001B-R7: the R6 adverse histories are kept, never excluded or established", () => {
+	it("a backdated acceptance beside a refusal of its own request is not excluded as recorded before the window (R6/backdated)", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 3_000, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("declined") },
+			{ kind: "resolved", atMs: 1_500, payload: r7Decision("accepted", { turnId: "u" }) },
+		]);
+		r7Kept(read, "backdated");
+		expect(read.r.interpretation.decisionAccount.beforeWindow).toBe(0);
+		expect(R7_REFUSAL_ROWS).not.toContain(read.r.requests[0]?.resolution);
+	});
+
+	it("an earlier request with a contrary refusal is no earlier exchange for a later acceptance (R6/priorConflict)", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 1_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 1_600, payload: r7Decision("declined", { turnId: "u" }) },
+			{ kind: "resolved", atMs: 4_100, payload: r7Decision("accepted") },
+		]);
+		r7Kept(read, "priorConflict");
+		expect(read.r.interpretation.decisionAccount).toMatchObject({ beforeWindow: 0, provenUnrelated: 0 });
+	});
+
+	for (const [label, at] of [
+		["in the window", 2_500],
+		["before it", 1_500],
+	] as const)
+		it(`a command method with a file-change kind establishes and excludes nothing, the request ${label} (R6/invalidKind)`, () => {
+			const read = r7Read([
+				{ kind: "requested", atMs: at, payload: r7Request({ approvalKind: "file-change" }) },
+				{
+					kind: "resolved",
+					atMs: at === 2_500 ? 3_000 : 4_100,
+					payload: r7Decision("accepted", { approvalKind: "file-change" }),
+				},
+			]);
+			r7Kept(read, "invalidKind");
+			// The request is no request its writer could have written: it is listed, at session level only, and counted.
+			for (const q of read.r.requests) expect(q.attribution).toBe("session");
+		});
+
+	for (const [label, qAt, dAt] of [
+		["in the window", 2_500, 3_000],
+		["after an earlier request", 1_500, 4_100],
+	] as const)
+		it(`an acceptance without the session thread its writer always writes is kept, ${label} (R6/missingThread)`, () => {
+			r7Kept(
+				r7Read([
+					{ kind: "requested", atMs: qAt, payload: r7Request() },
+					{
+						kind: "resolved",
+						atMs: dAt,
+						payload: r7Decision("accepted", {}, ["threadId", "requestThreadId"]),
+						eventThreadId: null,
+					},
+				]),
+				"missingThread",
+			);
+		});
+
+	it("a refusal beside a contrary later acceptance is a recorded claim, never the settled outcome (R6/late)", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 3_000, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("declined") },
+			{ kind: "resolved", atMs: 4_100, payload: r7Decision("accepted", { turnId: "other" }) },
+		]);
+		r7Kept(read, "late");
+		expect(read.r.requests).toHaveLength(1);
+		expect(R7_REFUSAL_ROWS).not.toContain(read.r.requests[0]?.resolution);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R7: legitimate conclusions stand", () => {
+	const only = ({ r }: ReturnType<typeof r7Read>) => {
+		const [w, ...more] = r.interpretation.acceptanceWitnesses;
+		expect(more).toEqual([]);
+		expect(w?.reasons).toEqual([]);
+		return w;
+	};
+
+	it("a clean earlier pair is an earlier exchange", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 1_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+		]);
+		expect(only(read)).toMatchObject({ disposition: "excluded", exclusion: "earlier-exchange", attribution: "none" });
+		expect(read.r.interpretation.state).toBe("complete");
+	});
+
+	it("a historical pair (no request thread, no reply, no sequence) is an earlier exchange", () => {
+		const read = r7Read([
+			{
+				kind: "requested",
+				atMs: 1_500,
+				payload: r7Request({ requestId: "codex-req:number:42" }, ["requestThreadId"]),
+			},
+			{
+				kind: "resolved",
+				atMs: 3_000,
+				payload: r7Decision("accepted", { requestId: "codex-req:number:42" }, ["requestThreadId", "reply"]),
+			},
+		]);
+		expect(only(read)).toMatchObject({ disposition: "excluded", exclusion: "earlier-exchange" });
+	});
+
+	it("a clean acceptance recorded before the window is excluded by its time", () => {
+		const read = r7Read([{ kind: "resolved", atMs: 1_999, payload: r7Decision("accepted") }]);
+		expect(only(read)).toMatchObject({ disposition: "excluded", exclusion: "recorded-before-window" });
+	});
+
+	it("a later acceptance of this instance and another known turn is proven unrelated", () => {
+		const read = r7Read([{ kind: "resolved", atMs: 4_100, payload: r7Decision("accepted", { turnId: "u" }) }]);
+		expect(only(read)).toMatchObject({ disposition: "excluded", exclusion: "proven-unrelated" });
+	});
+
+	it("a later acceptance of another known instance is proven unrelated", () => {
+		const read = r7Read([{ kind: "resolved", atMs: 4_100, payload: r7Decision("accepted", { instanceId: "b" }) }]);
+		expect(only(read)).toMatchObject({ disposition: "excluded", exclusion: "proven-unrelated" });
+	});
+
+	it("a genuine refusal is the request's settled outcome", () => {
+		const { r, gaps } = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("declined") },
+		]);
+		expect(r.requests).toMatchObject([
+			{ resolution: "policy-refused", code: "reviewer-session-refused", attribution: "this-turn", reply: "sent" },
+		]);
+		expect(r.interpretation.state).toBe("complete");
+		expect(gaps).not.toContain("native-evidence-semantically-incomplete");
+	});
+
+	it("a clean pair in the window is this turn's established acceptance", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+		]);
+		expect(only(read)).toMatchObject({ disposition: "established", row: 0, attribution: "this-turn" });
+		expect(read.r.requests).toMatchObject([{ resolution: "operator-accepted", attribution: "this-turn" }]);
+		expect(read.r.interpretation.state).toBe("complete");
+	});
+
+	it("an identical acceptance recorded twice keeps two witnesses, both established", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+			{ kind: "resolved", atMs: 3_100, payload: r7Decision("accepted") },
+		]);
+		expect(read.r.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "established", row: 0 },
+			{ disposition: "established", row: 0 },
+		]);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R7: every definitive conclusion meets every stage", () => {
+	it("recorded times that reverse the response keep the claim, with its matching request visible", () => {
+		const read = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 2_100, payload: r7Decision("accepted") },
+		]);
+		const w = r7Kept(read, "reversed time");
+		expect(w?.reasons).toContain("reversed-time");
+		expect(w?.associations).toEqual([{ stream: "attachment", position: 0 }]);
+		// The request's own identity is still this turn's; only the decision is unresolved.
+		expect(read.r.requests).toMatchObject([{ attribution: "this-turn" }]);
+	});
+
+	it("an acceptance appended before its request is kept, whatever its time", () => {
+		const w = r7Kept(
+			r7Read([
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+				{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			]),
+			"append order",
+		);
+		expect(w?.reasons).toContain("append-order");
+	});
+
+	it("an earlier request appended after a record in the window supports no exclusion by time", () => {
+		const w = r7Kept(
+			r7Read([
+				{ kind: "requested", atMs: 2_500, payload: r7Request({ requestId: "codex-req:number:7:2" }) },
+				{ kind: "requested", atMs: 1_500, payload: r7Request() },
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+			]),
+			"boundary order",
+		);
+		expect(w?.reasons).toContain("boundary-order");
+	});
+
+	for (const [label, items] of [
+		[
+			"an earlier exchange",
+			[
+				{ kind: "requested", atMs: 1_500, payload: r7Request() },
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+			],
+		],
+		["a time before the window", [{ kind: "resolved", atMs: 1_999, payload: r7Decision("accepted") }]],
+		["another known turn", [{ kind: "resolved", atMs: 4_100, payload: r7Decision("accepted", { turnId: "u" }) }]],
+		[
+			"this turn's acceptance",
+			[
+				{ kind: "requested", atMs: 2_500, payload: r7Request() },
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+			],
+		],
+	] as const)
+		it(`incomplete coverage supports neither exclusion nor establishment: ${label}`, () => {
+			const w = r7Kept(r7Read(items as unknown as SyntheticNativeV0[], { damage: true }), label);
+			expect(w?.reasons).toContain("incomplete-coverage");
+		});
+
+	for (const [label, qAt] of [
+		["in the window", 2_500],
+		["before it", 1_500],
+	] as const)
+		it(`a null-turn acceptance of the old shape, without independent writer provenance, is kept, the request ${label}`, () => {
+			const old = { requestId: "codex-req:number:42", turnId: null };
+			const w = r7Kept(
+				r7Read([
+					{ kind: "requested", atMs: qAt, payload: r7Request(old, ["requestThreadId"]) },
+					{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted", old, ["requestThreadId", "reply"]) },
+				]),
+				label,
+			);
+			expect(w?.reasons).toContain("writer-undated");
+		});
+
+	for (const scope of ["session", "policy-amendment"])
+		it(`a Codex acceptance with scope ${scope}, which no Codex writer sends, is kept`, () => {
+			const w = r7Kept(
+				r7Read([
+					{ kind: "requested", atMs: 2_500, payload: r7Request() },
+					{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted", { scope }) },
+				]),
+				scope,
+			);
+			expect(w?.reasons).toContain("writer-shape");
+		});
+
+	it("Codex's notice beside an acceptance of the same request leaves the outcome unsettled", () => {
+		const w = r7Kept(
+			r7Read([
+				{ kind: "requested", atMs: 2_500, payload: r7Request() },
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+				{
+					kind: "resolved",
+					atMs: 3_100,
+					payload: r7Decision("cancelled", { code: "server-resolved" }, ["reply"]),
+					source: "runtime-fact",
+				},
+			]),
+			"notice",
+		);
+		expect(w?.reasons).toContain("outcome-conflict");
+	});
+
+	it("one sequence-qualified request id on two turns of one instance establishes neither exchange", () => {
+		const { r } = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 2_600, payload: r7Decision("accepted") },
+			{ kind: "requested", atMs: 3_000, payload: r7Request({ turnId: "u" }) },
+			{ kind: "resolved", atMs: 3_100, payload: r7Decision("accepted", { turnId: "u" }) },
+		]);
+		expect(r.interpretation.acceptanceWitnesses.map((w) => w.disposition)).not.toContain("established");
+		expect(r.interpretation.acceptanceWitnesses.map((w) => w.attribution)).toEqual(["none", "none"]);
+		expect(r.interpretation.state).toBe("incomplete");
+	});
+
+	it("a lone request no writer could have written is listed at session level and makes the history incomplete", () => {
+		const { r, gaps } = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request({ approvalKind: "file-change" }) },
+		]);
+		expect(r.requests).toMatchObject([{ attribution: "session", resolution: "none-recorded" }]);
+		expect(r.interpretation.state).toBe("incomplete");
+		expect(gaps).toContain("native-evidence-semantically-incomplete");
+	});
+
+	it("an unresolved claim on a this-turn request keeps the request's attribution on the row and none of its own", () => {
+		const { r } = r7Read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+			{ kind: "resolved", atMs: 3_100, payload: r7Decision("declined") },
+		]);
+		expect(r.requests).toMatchObject([{ attribution: "this-turn", resolution: "disputed", acceptanceClaimed: true }]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "disputed", row: 0, attribution: "none" },
+		]);
+		expect(r.interpretation.acceptanceWitnesses[0]?.reasons).toContain("outcome-conflict");
+	});
+});
+
+describe("REVIEW-PILOT-001B-R7: the operator's reading of the adverse histories, through the CLI", () => {
+	const q = (instanceId: string, turnId: string) => r7Request({ instanceId, turnId });
+	const decision = (instanceId: string, turnId: string, ...a: Parameters<typeof r7Decision>) => ({
+		...r7Decision(...a),
+		instanceId,
+		...(a[1]?.turnId === undefined ? { turnId } : {}),
+	});
+
+	it("a backdated acceptance beside a refusal is kept and said; the refusal is not the request's settled outcome", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const end = await afterRunNow(f);
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("missing authorisation");
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: end - 1, payload: q(instanceId, turnId) },
+			{ kind: "resolved", atMs: end - 1, payload: decision(instanceId, turnId, "declined") },
+			{
+				kind: "resolved",
+				atMs: auth.record.recordedAtMs - 5,
+				payload: decision(instanceId, turnId, "accepted", { turnId: "other-turn" }),
+			},
+		]);
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toMatch(
+			/\[claims\] +1 acceptance claim\(s\): 0 established, [01] disputed, [01] unreadable, [01] uncertain, 0 excluded/,
+		);
+		expect(words).not.toMatch(/\d+ policy-refused/);
+		expect(words).toMatch(/HISTORY INCOMPLETE/);
+		const ev = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		expect(ev.gaps).toContain("native-escalation-accepted");
+		expect(ev.nativeEscalation.interpretation.acceptanceWitnesses).toMatchObject([
+			{ attribution: "none", exclusion: null },
+		]);
+	});
+
+	it("an acceptance without its session thread, answering an earlier request, is kept and said", async () => {
+		const { f, turnId, instanceId } = await dispatchedAndClosed();
+		const end = await afterRunNow(f);
+		const auth = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root).read(f.attemptId).authorization;
+		if (auth.state !== "present") throw new Error("missing authorisation");
+		appendNative(f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: auth.record.recordedAtMs - 5, payload: q(instanceId, turnId) },
+			{
+				kind: "resolved",
+				atMs: end + 1,
+				payload: decision(instanceId, turnId, "accepted", {}, ["threadId", "requestThreadId"]),
+				eventThreadId: null,
+			},
+		]);
+		const words = evidenceWords(f.root, f.attemptId);
+		expect(words).toMatch(
+			/\[claims\] +1 acceptance claim\(s\): 0 established, \d disputed, \d unreadable, \d uncertain, 0 excluded/,
+		);
+		expect(words).not.toMatch(/EXCLUDED \(1 earlier-exchange\)/);
 	});
 });

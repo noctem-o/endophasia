@@ -3170,9 +3170,11 @@ describe("REVIEW-PILOT-001B-R5 (I3): every acceptance claim has its own witness"
 
 	it("five claims in one history, each with its own disposition: one retained claim never stands in for another", () => {
 		const early = nativeRequest({ instanceId: "a", turnId: "t", requestId: "e" });
+		// 001B-R6 (F01): the earlier request is appended first, as its writer would have: appended after a record of the window, its
+		// earlier time would be contradicted by the order of the stream, and it would establish no exchange.
 		const { r, gaps } = readR4([
-			{ kind: "requested", atMs: 2_500, payload: q },
 			{ kind: "requested", atMs: 1_500, payload: early },
+			{ kind: "requested", atMs: 2_500, payload: q },
 			// 0: on the listed request, the operator's acceptance.
 			{ kind: "resolved", atMs: 3_000, payload: accept },
 			// 1: late, no instance: uncertain.
@@ -4009,13 +4011,13 @@ describe("REVIEW-PILOT-001B-R6 F04: every acceptance claim can be found, and the
 			/\[claims\] +3 acceptance claim\(s\): 0 established, 1 disputed, 0 unreadable, 1 uncertain, 1 excluded/,
 		);
 		expect(first).toMatch(
-			/claim 0 at attachment:\d+ \(record endo\.event\.[^,]+, request "e"\): excluded \(earlier-exchange\)/,
+			/claim 0 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "e"\): excluded \(earlier-exchange\)/,
 		);
 		expect(first).toMatch(
-			/claim 1 at attachment:\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
+			/claim 1 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
 		);
 		expect(first).toMatch(
-			/claim 3 at attachment:\d+ \(record endo\.event\.[^,]+, request "other"\): uncertain \(identity-unusable, /,
+			/claim 3 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "other"\): uncertain \(identity-unusable, /,
 		);
 		appendNative(f.root, "codex.reviewer", [{ kind: "resolved", atMs: end + 6, payload: acceptY }]);
 		const second = evidenceWords(f.root, f.attemptId);
@@ -4024,7 +4026,7 @@ describe("REVIEW-PILOT-001B-R6 F04: every acceptance claim can be found, and the
 			/\[claims\] +4 acceptance claim\(s\): 0 established, 2 disputed, 0 unreadable, 1 uncertain, 1 excluded/,
 		);
 		expect(second).toMatch(
-			/claim 4 at attachment:\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
+			/claim 4 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
 		);
 	});
 

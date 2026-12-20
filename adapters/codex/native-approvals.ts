@@ -21,7 +21,7 @@ import type {
 	EndoDevelopNativeApprovalOutcomeV0,
 	EndoDevelopNativeApprovalRequestV0,
 } from "../../protocol/develop-adapter.ts";
-import type { CodexJsonRpcIdV0, CodexServerRequestV0 } from "./app-server-client.ts";
+import { CODEX_RPC_STRING_ID_MAX_V0, type CodexJsonRpcIdV0, type CodexServerRequestV0 } from "./app-server-client.ts";
 
 /** Known native approval kinds that `CodexDevelopAdapterV0` recognizes (only command-execution & file-change allow one-time accept in v0). */
 export const CODEX_INTERACTIVE_APPROVAL_KINDS_V0 = [
@@ -127,6 +127,38 @@ export function codexRequestIdentityFieldsV0(parsed: {
 
 export function codexServerRequestIdStringV0(id: CodexJsonRpcIdV0): string {
 	return `codex-req:${typeof id}:${String(id)}`;
+}
+
+const CODEX_REQUEST_ID_PREFIX = "codex-req:";
+const SAFE_INTEGER_TEXT = /^-?(?:0|[1-9][0-9]*)$/;
+const SEQUENCE_TEXT = /^[1-9][0-9]*$/;
+const safeIntegerText = (text: string, pattern: RegExp): boolean =>
+	pattern.test(text) && text !== "-0" && Number.isSafeInteger(Number(text));
+/** One id the RPC client admits, as `codexServerRequestIdStringV0` writes it after the prefix. */
+const encodedRpcId = (text: string): boolean => {
+	if (text.startsWith("string:")) {
+		const raw = text.length - "string:".length;
+		return raw >= 1 && raw <= CODEX_RPC_STRING_ID_MAX_V0;
+	}
+	return text.startsWith("number:") && safeIntegerText(text.slice("number:".length), SAFE_INTEGER_TEXT);
+};
+
+/**
+ * 001B-R6 (F03): a native request id as an identity, by the writer's own encoding, apart from the thread, turn and instance rule
+ * (`codexExactIdentityV0`). The adapter writes `codex-req:<string|number>:<id>` for an id the RPC client admits (a string of 1 to
+ * `CODEX_RPC_STRING_ID_MAX_V0` code units, any content, or a safe integer), and since `4328f4b7ee` `:<sequence>` (from 1) after it;
+ * earlier records have no sequence. Such an id is kept exactly whatever it contains (a newline, padding), since it is compared and
+ * never displayed raw. An id outside that namespace is held to the exact-identity rule. Null when it is none of these.
+ */
+export function codexRequestIdIdentityV0(value: unknown): string | null {
+	if (typeof value !== "string" || value.length === 0) return null;
+	if (!value.startsWith(CODEX_REQUEST_ID_PREFIX)) return codexExactIdentityV0(value).value;
+	const body = value.slice(CODEX_REQUEST_ID_PREFIX.length);
+	if (encodedRpcId(body)) return value;
+	const cut = body.lastIndexOf(":");
+	return cut > 0 && safeIntegerText(body.slice(cut + 1), SEQUENCE_TEXT) && encodedRpcId(body.slice(0, cut))
+		? value
+		: null;
 }
 
 /**

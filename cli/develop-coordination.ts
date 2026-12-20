@@ -13,6 +13,7 @@
  * of a live session. These commands are not exposed to the Coordinator, whose only tool reads status.
  */
 
+import { escapeCodexCommandForDisplayV0 } from "../adapters/codex/native-approvals.ts";
 import { DevelopCoordinationGitV0, resolveProtectedCandidateV0 } from "../adapters/develop/coordination.ts";
 import {
 	endoAdapterRecordReferenceV0,
@@ -527,6 +528,40 @@ function assignEvidence(argv: readonly string[]): void {
 						? ""
 						: `; stream ${native.stream.toUpperCase()} (${native.streamReasons.join(", ")}): the list may be missing requests`
 				}; a refusal does not show nothing was written`;
+	// 001B-R6 (F04): every acceptance claim by disposition, and each claim on its own line (its place in the read, its record, its
+	// request, and what became of it), so that no claim is added or resolved without the reading changing. A request id may hold any
+	// character the RPC client admits, so it is shown escaped.
+	const claimsRead = interp.acceptanceWitnesses ?? [];
+	const claimAccount = interp.acceptanceAccount;
+	const SHOWN_CLAIMS = 50;
+	const claimLines =
+		native.stream === "not-read" || claimsRead.length === 0 || claimAccount === undefined
+			? []
+			: [
+					`  [claims]     ${claimAccount.claims} acceptance claim(s): ${claimAccount.established} established, ${claimAccount.disputed} disputed, ${claimAccount.unreadable} unreadable, ${claimAccount.uncertain} uncertain, ${claimAccount.excluded} excluded`,
+					...claimsRead.slice(0, SHOWN_CLAIMS).map((w) => {
+						const kept = interp.unmatchedDecisions.find(
+							(u) =>
+								u.record === w.record &&
+								u.occurrence?.stream === w.occurrence.stream &&
+								u.occurrence?.position === w.occurrence.position,
+						);
+						const detail =
+							w.disposition === "excluded"
+								? ` (${w.exclusion})`
+								: w.disposition === "uncertain"
+									? kept === undefined
+										? ""
+										: ` (${kept.cause}, ${kept.relevance})`
+									: `, on request ${w.row} (${w.attribution})`;
+						const request = w.requestId === null ? "none" : escapeCodexCommandForDisplayV0(w.requestId);
+						return `               claim ${w.ordinal} at ${w.occurrence.stream}:${w.occurrence.position} (record ${w.record}, request ${request}): ${w.disposition}${detail}`;
+					}),
+					...(claimsRead.length > SHOWN_CLAIMS
+						? [`               ${claimsRead.length - SHOWN_CLAIMS} more claim(s) not listed here`]
+						: []),
+					"               every claim in full: evidence.nativeEscalation.interpretation.acceptanceWitnesses, in the JSON on stdout",
+				];
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,
@@ -536,6 +571,7 @@ function assignEvidence(argv: readonly string[]): void {
 			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
 			`  [harness]    ${evidence.harnessReported.readOnly} (basis: ${evidence.harnessReported.basis.length === 0 ? "none sampled" : evidence.harnessReported.basis.join(", ")}; a thread-start report is not a fresh reading)`,
 			`  [native]     ${nativeLine}`,
+			...claimLines,
 			`  [agents]     ${agents}: agent-reported, never a receipt`,
 			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
 			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,

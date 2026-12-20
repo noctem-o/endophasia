@@ -790,6 +790,153 @@ mutant was applied, run and restored.
 *   **R3's re-aimed set:** 5 detected. **R2-M05′ stays equivalent.** F02-M03′ is re-aimed (⁗) and detected.
 *   **001B-R:** 18/18 applied detected. **#232's original set:** 7/7. **#231's set:** 11/11.
 
+## 001B-R7: the reader follows the ratified semantic contract
+
+Astra froze an independent acceptance instrument for the native evidence reader. Its parts are a ratified semantic contract
+(ENDOPHASIA-EPISTEMIC-001B 1.0, with a later adjudication about acceptances that carry no turn), a corpus of literal histories, a
+reference evaluator, a bridge that writes each history through the real store and calls this reader, and a frozen acceptance gate.
+The R6 reader failed that gate. Read through the real store, it established claims and excluded claims that the contract does not
+support, it kept recording a refusal as the outcome of a contested request, and it gave an unresolved claim its row's decision
+attribution. R7 does not add more exceptions. It replaces the reader's interpretation with the contract's five stages, held apart,
+and makes rows, witnesses, exclusions and unmatched decisions projections of one assessment of each record.
+
+### The five stages
+
+`adapters/develop/native-escalation-assessment.ts` assesses every native approval record in the stream that was read. It does not
+read a store, choose a row or confer authority.
+
+| Stage | Decides | Never decides |
+| :-- | :-- | :-- |
+| Provenance | Whether a record lies in its stream's verified prefix. Whether the read covered every stream it needed (`complete` only when the stream is `read`). | Whether the record is well formed. |
+| Validity | Whether a Codex writer of that kind could have recorded it, field by field and on its own (writer shape). A record is valid when it is verified, writer-shaped and has its own usable event id and time. | Anything about its neighbours. |
+| Consistency | Its support: every record that a known instance or request id cannot tell apart from it. An unusable instance or id tells nothing apart. Within the support it records identity conflicts, incomplete copies, outcome conflicts (Codex's notices included), loss markers, session conflicts, ambiguity and damaged neighbours. When none of those applies, it records append order, recorded time and the window boundary. | Which record is right. |
+| Justification | Positive evidence. One request in scope establishes a decision. Otherwise only a named ground excludes it: recorded before the window, an earlier exchange, or proven unrelated. | That missing proof of one conclusion is proof of another. |
+| Disposition | Codex's notice, excluded (with every ground that holds), established, or unresolved. Unresolved is `disputed` when there is a conflict, `unreadable` when the record is damaged and `uncertain` otherwise, in that priority. | Authority. |
+
+A definitive conclusion, established or excluded, needs all five stages. Any reason from the consistency stage blocks both. A
+null-turn acceptance of the old shape is `writer-undated` and is never definitive, because the store does not record which writer
+revision wrote it (the adjudication). Order is evidence, and it only contradicts:
+
+*   A request must be appended before every resolution of it, within a stream or from the sealed legacy log into the attachment
+    stream.
+*   A request's recorded time must not follow a resolution's.
+*   A record dated before the window must have been appended before every record dated in or after it.
+
+### The reader, as projections
+
+*   **Rows.** A listed request's row is `disputed` when any of its records' assessments is disputed. It is `decision-unreadable`
+    when a decision on it fails the validity stage, and `uncertain` (new) when its records agree but some stage leaves them
+    unresolved. Only otherwise is it the settled decision. Validity is no longer folded into consistency. Before R7, a valid refusal
+    beside a wrong-source copy of itself was disputed; it is now unreadable. The reader's own looser per-record shape check is
+    gone, and with it the generic `session` and `policy-amendment` acceptance scopes, which no Codex writer records.
+*   **Contested refusals.** A refusal in a contested or unresolved group is a recorded claim, never the settled outcome. This is the
+    R6 `late` case: a refusal, then a conflicting late acceptance of the same request, used to read as `policy-refused`.
+*   **Witnesses.** Only an established claim carries a decision attribution. An unresolved one carries `none`, with its reasons and
+    its local associations (requests matching it on every copied field, both valid) listed separately. A claim kept off a row has
+    the contract's label (disputed, unreadable or uncertain). Before R7 every such claim was uncertain.
+*   **Exclusions.** A decision is excluded only as the assessment says. Take a decision with no request whose time or identity
+    alone would once have excluded it. If a stage does not allow that, it is kept with cause `exclusion-unsupported` (relevance
+    `before-window`, or `uncertain-late` for a later one), or `identity-conflict` where a record of its request conflicts with it.
+    The cause raises `native-decision-exclusion-unsupported`.
+*   **Completeness.** `unresolvedDecisions` counts decisions that their stages leave unresolved, and an unsettled row raises
+    `native-decision-unsettled`. The CLI shows each claim's reasons and matching requests, and counts unresolved decision records on
+    the `HISTORY INCOMPLETE` line.
+*   **Shared definitions.** `CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0` is the parser's method table, shared and checked against the
+    parser. `codexRequestIdIdentityV0` takes `{sequenced: false}` for the encoding used before per-connection sequences.
+
+### Changed earlier expectations
+
+Every change is marked `001B-R7` in the tests. Each one follows from the contract, not from convenience:
+
+*   A notice beside a refusal or an acceptance of the same request is an outcome conflict, so the row is disputed (R-F02, the R4
+    pair grid).
+*   An acceptance's only Codex scope is `once`; `session` and `policy-amendment` are unreadable (the R4-4 control and grid). An
+    acceptance marked turn-lossy, or with a null turn in the current shape, is no record its writer writes (the R4-M31 control,
+    the R2-4 late case and the R4-3 grid). In the R4-3 grid, acceptances that name a turn their request is silent on are now an
+    incomplete copy, which is uncertain: at R5 a silent field was taken to agree with anything.
+*   A lossy request's refusal is uncertain, not `policy-refused` (R2-1 padded thread, through the real adapter).
+*   A refusal of the same exchange contests a later acceptance, and a request appended after its resolution contradicts the writer's
+    order (the R6 F02 control and grid).
+*   A record dated before the window and appended after a record of the window loses temporal support. The five-claim history and
+    the R2-3 control were reordered so they keep their purpose. Order invariance (I4) is now asserted only where order is not
+    evidence; elsewhere both orders are checked against the oracle.
+*   An unusable request id contests every request of its instance, so the F03 grid writes each refused id in a store of its own.
+*   The shared synthetic request fixture said `approvalKind: "command"`, which no writer writes. In `3fbcc04dad` it became
+    `command-execution`, the parser's kind for that method, and every earlier test passed with it.
+
+### Oracle
+
+The invariant suite now restates the contract from its text (`r7Assess`, which shares no code with the reader) for the records
+these tests write. It checks every generated claim's disposition exactly: the established request, the decision attribution, the
+exclusion ground, and an unresolved claim's row or kept entry. It also checks every row's attribution. All three generated domains
+(2,100, 1,800 and 1,500 histories), the grids, and a new before-window grid agree with it. The writer predicates the oracle shares
+with R4 to R6 (`writerValid`, `provenUnrelated`) were corrected in the same way as the expectations above.
+
+### Verification
+
+*   **Tests first.** `3fbcc04dad` added the R7 tests before the fix. At the R6 reader, 29 of its 32 tests failed: 19 behaviourally
+    and 10 only for the new `reasons` field. Every earlier test passed.
+*   **Acceptance instrument.** The frozen candidate runner, unchanged and with its seal verified before and after, passes on this
+    revision: every claim aligned with the reference label, no retained-label difference, and no history blocked. As its own
+    output says, that establishes readiness for independent review, not engineering acceptance.
+*   **Suites.** Focused, related and full runs, typecheck, lint at its baseline, the hidden-character scan and `git diff --check`.
+
+### Mutations
+
+These ran in disposable detached worktrees outside `/tmp`, one per mutant, and each worktree was removed afterwards. None ran in
+the implementation worktree. Each mutant had to pass the typecheck, then the 001B, invariants and coordination CLI suites.
+
+**R7, 28 new mutants**, one for each rule of the stages:
+*   **Provenance and validity:** coverage, the verified prefix, writer shape, the scope rule, the null-turn shape and its
+    unsequenced id, and the unique slot and event id.
+*   **Consistency:** each reason (writer-undated, ambiguity, identity conflict, incomplete copy, outcome conflict, notices in
+    the outcome, loss markers, session conflict), the unusable-identity wildcard, and the three order reasons, including the
+    legacy-before-attachment order.
+*   **Justification:** the request in scope, the earlier-exchange condition, the local null turn as unrelated, and proofs given
+    despite reasons.
+*   **Projection:** unreadable read as uncertain, a row settling an unresolved group, a row's dispute, a decision attribution on
+    an unresolved claim, and the method table drifting from the parser's.
+
+**Results.** The first run, four at a time, reported all 28 killed. Four of those kills were only the I1/I2 grid's 30-second
+timeout under the parallel load. Run one at a time, R7-M04, M17, M19 and M27 survived; every other mutant fails at least one
+assertion. The controls in `115bf9f1b0` kill all four:
+*   **R7-M17:** a null-turn acceptance of the old shape whose request id carries a sequence. Through the reader, it is unreadable.
+*   **R7-M04, M27 and M19:** each is masked through the reader by another stage. The store refuses a second record of an event
+    id in one stream. A duplicate across streams, or an unverified record, makes the read incomplete. Only a record's first
+    exclusion ground is counted, and `recorded-before-window` comes first. They are killed on the exported assessment, called
+    directly.
+
+No mutant is left as equivalent. The earlier rounds' mutation sets were not re-run. R7 replaced the reader code most of them
+targeted (the per-record shape check, the pairwise contradiction helpers and the placement-based exclusions), so they would have to
+be re-aimed first.
+
+### Limitations
+
+*   The store records no clock provenance, so the reader assumes the records' times are comparable. The contract's
+    `incomparable-clock` reason is never raised here.
+*   The legacy log is taken as sealed at the migration, so it precedes the attachment stream. Nothing else orders the two streams.
+*   The assessment's `invalid-context` covers only the authorised instance and the window. The authorisation and the dispatched
+    turn are verified upstream, from the recorded transport outcome, and the assessment does not re-verify them.
+*   No writer revision is recorded, so every shape-valid null-turn acceptance is `writer-undated` and unresolved, even when its
+    writer could in fact be dated. The acceptance instrument's controls for dated writers cannot be written through the real store
+    for the same reason.
+*   A claim kept off a row is labelled by the contract's priority. The gate accepts any unresolved label, and here every label
+    matches the reference.
+*   The I1/I2 grid takes about 13 s alone, against 11 s at R6 (the assessment weighs every pair of records). Under heavy
+    parallel load it can exceed its 30-second timeout; that is time, not a failed assertion.
+*   Nothing here is a live observation. Both live experiments remain blocked.
+
+### R7 audit requirements
+
+1.  Rerun the frozen candidate runner on the pushed revision, with the seal checked before and after, and confirm that no frozen
+    file changed.
+2.  Read `native-escalation-assessment.ts` against the contract stage by stage. Confirm that no conclusion is reached before every
+    stage has run, and that the reader projects the assessment without overriding it.
+3.  Check the changed earlier expectations above against the contract, one by one.
+4.  Confirm that the oracle (`r7Assess`) is an independent restatement, not a copy of the reader.
+5.  Rerun the mutations, and judge the survivors and their stated assumptions.
+6.  Check the CLI wording for an unresolved claim: no decision attribution, and no refusal shown as a settled outcome.
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

@@ -72,6 +72,14 @@
   `identity-conflict`. Request ids are checked against the writer's encoding (raw string ids up to the RPC client's 256 code units,
   any content; safe integers; an optional sequence), not the turn rule. Witnesses and kept records carry their stream and
   position, and `coordination evidence` lists every acceptance claim with its disposition under `[claims]`.
+  **001B-R7 (the ratified semantic contract):** the native evidence reader assesses each approval record in five stages held
+  apart: provenance, validity, consistency (every record a known instance or request id cannot tell apart), justification, and
+  disposition. Rows, witnesses, exclusions and kept decisions are projections of that assessment, and a definitive conclusion
+  needs every stage. Notices count in an outcome conflict. Order is evidence: append order, recorded time and the window boundary.
+  A Codex acceptance's only scope is `once`, and a null-turn acceptance of the old shape is never definitive. A refusal in a
+  contested group is a recorded claim, not the outcome (new row resolution `uncertain`, gaps `native-decision-unsettled` and
+  `native-decision-exclusion-unsupported`). Unresolved claims carry no decision attribution. Claims kept apart are labelled
+  disputed, unreadable or uncertain.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

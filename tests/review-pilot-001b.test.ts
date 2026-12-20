@@ -4051,3 +4051,82 @@ describe("REVIEW-PILOT-001B-R6 F04: every acceptance claim can be found, and the
 		expect(words).not.toContain("a\nb");
 	});
 });
+
+describe("REVIEW-PILOT-001B-R6: controls added after mutants survived", () => {
+	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
+	const refusal = nativeResolution(q, { resolution: "declined", reply: "sent" });
+
+	it("a record without the session thread its writer always writes excludes nothing, an acceptance or not (R6-M05)", () => {
+		const { threadId: _q, ...request } = q;
+		const { threadId: _d, ...decision } = refusal;
+		const earlier = readR4([
+			{ kind: "requested", atMs: 1_500, payload: request },
+			{ kind: "resolved", atMs: 3_000, payload: decision },
+		]);
+		expect(earlier.r.interpretation.decisionAccount).toMatchObject({ beforeWindow: 0, standalone: 1 });
+		expect(earlier.r.interpretation.unmatchedDecisions).toMatchObject([
+			{ resolution: "declined", cause: "exchange-unestablished" },
+		]);
+		const late = readR4([{ kind: "resolved", atMs: 4_100, payload: { ...decision, instanceId: "b" } }]);
+		expect(late.r.interpretation.decisionAccount).toMatchObject({ provenUnrelated: 0, standalone: 1 });
+		// Controls: with the thread written, the same refusal is excluded, before the window and later.
+		const whole = readR4([
+			{ kind: "requested", atMs: 1_500, payload: q },
+			{ kind: "resolved", atMs: 3_000, payload: refusal },
+		]);
+		expect(whole.r.interpretation.decisionAccount).toMatchObject({ beforeWindow: 1, standalone: 0 });
+		const wholeLate = readR4([{ kind: "resolved", atMs: 4_100, payload: { ...refusal, instanceId: "b" } }]);
+		expect(wholeLate.r.interpretation.decisionAccount).toMatchObject({ provenUnrelated: 1, standalone: 0 });
+	});
+
+	it("an exchange the store could not verify excludes nothing (R6-M13)", () => {
+		const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+		const read = (verified: boolean) => {
+			const root = migratedStore();
+			appendNative(root, "codex.reviewer", [
+				{ kind: "requested", atMs: 1_500, payload: q },
+				{ kind: "resolved", atMs: 3_000, payload: accept },
+			]);
+			// A directory the reader rejects leaves discovery incomplete, so nothing read is verified.
+			if (!verified) mkdirSync(join(root, "events", "attachments", "not a valid attachment"), { recursive: true });
+			return readEndoNativeEscalationRequestsV0({
+				root,
+				attachmentId: "codex.reviewer",
+				instanceId: "a",
+				turnId: "t",
+				session: BOUND,
+				fromMs: 2_000,
+				toMs: 4_000,
+			});
+		};
+		const unverified = read(false);
+		expect(unverified.stream).toBe("incomplete");
+		expect(unverified.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "uncertain", exclusion: null },
+		]);
+		expect(unverified.interpretation.unmatchedDecisions).toMatchObject([
+			{ resolution: "accepted", cause: "exchange-unestablished" },
+		]);
+		const verified = read(true);
+		expect(verified.stream).toBe("read");
+		expect(verified.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "excluded", exclusion: "earlier-exchange" },
+		]);
+	});
+
+	it("join keys keep instance and request id apart: no two pairs share a key (R6-M35)", () => {
+		const theirs = nativeRequest({ instanceId: "ab", turnId: "t", requestId: "codex-req:number:1" });
+		const ours = nativeRequest({ instanceId: "a", turnId: "t", requestId: "bcodex-req:number:1" });
+		const { r } = readR4([
+			{ kind: "requested", atMs: 2_500, payload: theirs },
+			{ kind: "resolved", atMs: 3_000, payload: nativeResolution(ours, { resolution: "accepted", reply: "sent" }) },
+		]);
+		expect(r.requests).toMatchObject([
+			{ requestId: "codex-req:number:1", resolution: "none-recorded", acceptanceClaimed: false },
+		]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", row: null }]);
+		expect(r.interpretation.unmatchedDecisions).toMatchObject([
+			{ requestId: "bcodex-req:number:1", instanceId: "a", cause: "no-request" },
+		]);
+	});
+});

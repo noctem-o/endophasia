@@ -45,6 +45,10 @@ import {
 	recordEndoAfterRunObservationV0,
 } from "../adapters/develop/dispatch-observations.ts";
 import {
+	assessEndoNativeApprovalRecordsV0,
+	type EndoNativeApprovalRecordV0,
+} from "../adapters/develop/native-escalation-assessment.ts";
+import {
 	endoNativeEscalationGapsV0,
 	endoNativeEscalationStreamOfV0,
 	readEndoNativeEscalationRequestsV0,
@@ -4506,6 +4510,22 @@ describe("REVIEW-PILOT-001B-R7: every definitive conclusion meets every stage", 
 			expect(w?.reasons).toContain("writer-undated");
 		});
 
+	// 001B-R7 (mutation control R7-M17): the old shape had no request-id sequence, so a null-turn acceptance whose id carries one is
+	// no record any writer made: unreadable, not merely undated.
+	it("a null-turn acceptance of the old shape whose request id carries a sequence is unreadable, not undated", () => {
+		const old = { turnId: null };
+		const w = r7Kept(
+			r7Read([
+				{ kind: "requested", atMs: 2_500, payload: r7Request(old, ["requestThreadId"]) },
+				{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted", old, ["requestThreadId", "reply"]) },
+			]),
+			"sequenced",
+		);
+		expect(w?.disposition).toBe("unreadable");
+		expect(w?.reasons).toContain("writer-shape");
+		expect(w?.reasons).not.toContain("writer-undated");
+	});
+
 	for (const scope of ["session", "policy-amendment"])
 		it(`a Codex acceptance with scope ${scope}, which no Codex writer sends, is kept`, () => {
 			const w = r7Kept(
@@ -4641,5 +4661,92 @@ describe("REVIEW-PILOT-001B-R7: the reader's method table is the parser's", () =
 			expect(kindOf(method), method).toBe("unknown");
 		// The kinds are distinct: no two methods claim one kind.
 		expect(new Set(CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0.values()).size).toBe(5);
+	});
+});
+
+// 001B-R7 mutation controls R7-M04, M19 and M27. The assessment is a module with its own contract. Through the reader these three
+// are masked by other stages: the store refuses a second record of an event id in one stream, and a duplicate across streams or an
+// unverified record makes the read incomplete (`incomplete-coverage`). So they are checked here, on the assessment itself.
+describe("REVIEW-PILOT-001B-R7: the assessment's own stages, called directly", () => {
+	const at = (ms: number) => new Date(ms).toISOString();
+	const record = (
+		kind: "requested" | "resolved",
+		payload: SyntheticNativeV0["payload"],
+		atMs: number,
+		live: number,
+		o: { verified?: boolean; position?: number } = {},
+	): EndoNativeApprovalRecordV0 => ({
+		event: buildCodexCanonicalEventV0({
+			context: {
+				attachment: "codex.reviewer",
+				instanceId: "a",
+				threadId: FAKE_THREAD,
+				nextSequence: () => live,
+				nextLive: () => live,
+				now: () => at(atMs),
+			},
+			kind: kind === "requested" ? "codex.native-approval-requested" : "codex.native-approval-resolved",
+			source: kind === "requested" ? "runtime-fact" : "authority-decision",
+			payload,
+			turnId: typeof payload.turnId === "string" ? payload.turnId : null,
+		}),
+		verified: o.verified ?? true,
+		stream: "attachment",
+		position: o.position ?? live,
+	});
+	const assess = (records: EndoNativeApprovalRecordV0[]) =>
+		assessEndoNativeApprovalRecordsV0(records, {
+			instanceId: "a",
+			turnId: "t",
+			authorisedThread: FAKE_THREAD,
+			fromMs: 2_000,
+			toMs: 4_000,
+			complete: true,
+		});
+
+	it("control: a written exchange in the window, verified and in distinct slots, is established", () => {
+		const [, d] = assess([
+			record("requested", r7Request(), 2_500, 1),
+			record("resolved", r7Decision("accepted"), 3_000, 2),
+		]);
+		expect(d).toMatchObject({ disposition: "established", request: 0, attribution: "this-turn", reasons: [] });
+	});
+
+	it("an unverified decision, even where coverage is said to be complete, is not established (metadata-or-provenance)", () => {
+		const [q, d] = assess([
+			record("requested", r7Request(), 2_500, 1),
+			record("resolved", r7Decision("accepted"), 3_000, 2, { verified: false }),
+		]);
+		expect(d).toMatchObject({ disposition: "unreadable", valid: false, attribution: "none", request: null });
+		expect(d?.reasons).toContain("metadata-or-provenance");
+		expect(q?.reasons).toContain("metadata-or-provenance");
+	});
+
+	it("two records in one slot, with different event ids, are neither one's own: not established", () => {
+		const [, d, e] = assess([
+			record("requested", r7Request(), 2_500, 1),
+			record("resolved", r7Decision("accepted"), 3_000, 2, { position: 5 }),
+			record("resolved", r7Decision("accepted"), 3_000, 3, { position: 5 }),
+		]);
+		for (const x of [d, e]) {
+			expect(x).toMatchObject({ disposition: "unreadable", valid: false, attribution: "none" });
+			expect(x?.reasons).toContain("metadata-or-provenance");
+		}
+	});
+
+	it("an exchange wholly before the window is excluded as recorded before it, and only so", () => {
+		const [, d] = assess([
+			record("requested", r7Request(), 1_500, 1),
+			record("resolved", r7Decision("accepted"), 1_800, 2),
+		]);
+		expect(d).toMatchObject({ disposition: "excluded", proofs: ["recorded-before-window"], attribution: "none" });
+	});
+
+	it("a decision in the window answering a request before it is excluded as an earlier exchange, and only so", () => {
+		const [, d] = assess([
+			record("requested", r7Request(), 1_500, 1),
+			record("resolved", r7Decision("accepted"), 2_500, 2),
+		]);
+		expect(d).toMatchObject({ disposition: "excluded", proofs: ["earlier-exchange"], attribution: "none" });
 	});
 });

@@ -27,7 +27,10 @@ import { runCodexLocalProtocolCheckV0 } from "../adapters/codex/checks.ts";
 import { buildCodexNativeApprovalDecisionV0, CodexLiveControllerV0 } from "../adapters/codex/controller.ts";
 import { CodexDevelopAdapterV0 } from "../adapters/codex/develop-adapter.ts";
 import { buildCodexCanonicalEventV0, codexEndoSessionIdV0 } from "../adapters/codex/events.ts";
-import { parseCodexServerRequestV0 } from "../adapters/codex/native-approvals.ts";
+import {
+	CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0,
+	parseCodexServerRequestV0,
+} from "../adapters/codex/native-approvals.ts";
 import {
 	dispatchEndoAssignmentAttemptV0,
 	type EndoAssignmentDispatchOptionsV0,
@@ -1308,9 +1311,11 @@ describe("REVIEW-PILOT-001B-R F02: Codex's notice is never the decision", () => 
 			{ kind: "resolved", atMs: at, payload: nativeResolution(ours, { resolution: "declined", reply: "sent" }) },
 		]);
 		const e = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId);
+		// 001B-R7 (contract 4): the notice never stands in for the refusal, and the two now conflict in outcome (resolution and code
+		// differ, Codex's notices included), so neither is the settled outcome. Before R7 the refusal was read as the decision.
 		expect(e.nativeEscalation.requests.find((r) => r.requestId === "r-notice-first")).toMatchObject({
-			resolution: "policy-refused",
-			code: "reviewer-session-refused",
+			resolution: "disputed",
+			code: null,
 			reply: "sent",
 		});
 	});
@@ -1892,6 +1897,8 @@ describe("REVIEW-PILOT-001B-R2 A4: a stream read whole is not a history read who
 			contradictedRequests: 0,
 			// 001B-R4: the new counts, and where each record went (the early decision answers a pre-window request).
 			disputedRequests: 0,
+			// 001B-R7: no decision record here is left unresolved by its stages.
+			unresolvedDecisions: 0,
 			unmatchedDecisions: [],
 			decisionAccount: {
 				records: 2,
@@ -2149,9 +2156,11 @@ describe("REVIEW-PILOT-001B-R3 R2-1: a thread is owned only when the request, th
 		expect(
 			e.nativeEscalation.requests.map((r) => [r.thread, r.attribution, r.resolution, r.requestThreadId]),
 		).toEqual([
-			["unestablished", "session", "policy-refused", null],
-			["unestablished", "session", "policy-refused", null],
-			["unestablished", "session", "policy-refused", null],
+			// 001B-R7 (contract 4): every record of a request marked lossy is unresolved: the adapter's refusal is kept as a
+			// recorded claim, not the settled outcome (R6: policy-refused).
+			["unestablished", "session", "uncertain", null],
+			["unestablished", "session", "uncertain", null],
+			["unestablished", "session", "uncertain", null],
 		]);
 		expect(e.gaps).toContain("native-request-thread-unestablished");
 		const requested = nativeEvents(f.root, "codex.native-approval-requested");
@@ -2368,8 +2377,10 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 	it("controls: a consistent cross-window join, historical records, and explicit cancellations stay complete", () => {
 		const historical = nativeRequest({ instanceId: "a", turnId: "t", requestId: "h", historical: true });
 		const cancelled = nativeRequest({ instanceId: "a", turnId: "t", requestId: "c" });
+		const noticed = nativeRequest({ instanceId: "a", turnId: "t", requestId: "n" });
 		const { r, gaps } = read([
 			{ kind: "requested", atMs: 1_000, payload: q },
+			{ kind: "requested", atMs: 1_000, payload: noticed },
 			{ kind: "resolved", atMs: 3_100, payload: nativeResolution(q, { resolution: "declined", reply: "sent" }) },
 			// A record from before the request thread was kept, resolved by a record of the same age.
 			{ kind: "requested", atMs: 3_000, payload: historical },
@@ -2384,10 +2395,12 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 				atMs: 3_200,
 				payload: nativeResolution(cancelled, { resolution: "cancelled", code: "stale-attachment", reply: "sent" }),
 			},
+			// 001B-R7: Codex's notice answers a pre-window request of its own (appended first, above). Beside the cross-window
+			// refusal of `q` it would conflict in outcome (contract 4, notices included), and the control is of consistent records.
 			{
 				kind: "resolved",
 				atMs: 3_300,
-				payload: nativeResolution(q, { resolution: "cancelled", code: "server-resolved" }),
+				payload: nativeResolution(noticed, { resolution: "cancelled", code: "server-resolved" }),
 			},
 		]);
 		expect(r.interpretation).toEqual({
@@ -2397,6 +2410,7 @@ describe("REVIEW-PILOT-001B-R3 R2-3: a join must be consistent, and a missing de
 			contradictedRequests: 0,
 			// 001B-R4: the new counts, and where each record went (the cross-window decision and notice answer a pre-window request).
 			disputedRequests: 0,
+			unresolvedDecisions: 0,
 			unmatchedDecisions: [],
 			decisionAccount: {
 				records: 4,
@@ -2460,9 +2474,18 @@ describe("REVIEW-PILOT-001B-R3 R2-4: a late decision that may be this attempt's 
 		expect(read([late("a", null)], "t").r.interpretation.unmatchedDecisions).toMatchObject([
 			{ relevance: "uncertain-late" },
 		]);
-		// Proven unrelated: another known instance (whatever its turn), or another known turn of this instance.
+		// Proven unrelated: another known instance, or another known turn of this instance. 001B-R7: an acceptance of the current
+		// shape with no turn is no record its writer writes (contract 2), so it proves nothing, whatever instance it names: it is
+		// kept, unreadable (before R7 another instance's was proven unrelated).
+		{
+			const { r, gaps } = read([late("b", null)], "t");
+			expect(r.interpretation.unmatchedDecisions).toMatchObject([
+				{ requestId: "late", instanceId: "b", turnId: null },
+			]);
+			expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "unreadable", exclusion: null }]);
+			expect(gaps).toContain("native-escalation-accepted");
+		}
 		for (const [instanceId, turnId, dispatched] of [
-			["b", null, "t"],
 			["b", "t", "t"],
 			["b", "t", null],
 			["a", "other", "t"],
@@ -2890,7 +2913,11 @@ describe("REVIEW-PILOT-001B-R4: controls added after mutants survived", () => {
 			{ kind: "requested", atMs: 2_500, payload: lossy },
 			{ kind: "resolved", atMs: 3_000, payload: { ...accept, turnId: null, turnIdLossy: true } },
 		]);
-		expect(joined.r.requests).toMatchObject([{ turn: "inexact", resolution: "operator-accepted" }]);
+		// 001B-R7: it joins, as one exchange's records; but no Codex writer accepts a request whose turn it could not keep (contract
+		// 2: an acceptance never carries the turn's loss marker), so the decision is unreadable, not the operator's (R5: accepted).
+		expect(joined.r.requests).toMatchObject([
+			{ turn: "inexact", resolution: "decision-unreadable", acceptanceClaimed: true },
+		]);
 	});
 });
 
@@ -2924,7 +2951,7 @@ describe("REVIEW-PILOT-001B-R5 R4-1: an unusable identity proves nothing irrelev
 			expect(r.interpretation.state, what).toBe("incomplete");
 			expect(gaps, what).toContain("native-escalation-accepted");
 			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([
-				{ ordinal: 0, disposition: "uncertain", exclusion: null },
+				{ ordinal: 0, disposition: "unreadable", exclusion: null },
 			]);
 		}
 	});
@@ -2956,7 +2983,7 @@ describe("REVIEW-PILOT-001B-R5 R4-1: an unusable identity proves nothing irrelev
 		const { r } = readR4([
 			{ kind: "resolved", atMs: 4_100, payload: { ...accept, instanceId: "b" }, eventThreadId: FOREIGN_THREAD },
 		]);
-		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain" }]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "unreadable" }]);
 		expect(r.interpretation.state).toBe("incomplete");
 	});
 
@@ -3017,8 +3044,17 @@ describe("REVIEW-PILOT-001B-R5 R4-2: only an established earlier exchange can ju
 				});
 				expect(r.interpretation.state, label).toBe("incomplete");
 				expect(gaps, label).toContain("native-escalation-accepted");
+				// 001B-R7: kept, with the contract's label (conflicts first, then a claim no writer writes, then uncertainty):
+				// the item is a copied field both name differently; a turnless acceptance of the current shape, an empty
+				// instance and the turn's loss marker are no acceptance a writer writes; a damaged request beside a valid
+				// acceptance leaves it uncertain. Before R7 every one was uncertain.
+				const kept: Record<string, string> = {
+					"another item": "disputed",
+					"request run missing": "uncertain",
+					"request session missing": "uncertain",
+				};
 				expect(r.interpretation.acceptanceWitnesses, label).toMatchObject([
-					{ disposition: "uncertain", exclusion: null },
+					{ disposition: kept[what] ?? "unreadable", exclusion: null },
 				]);
 			}
 	});
@@ -3139,10 +3175,18 @@ describe("REVIEW-PILOT-001B-R5 R4-4: an acceptance its writer could not have wri
 	});
 
 	it("every scope the writer writes, and an absent historical reply, read as the operator's acceptance (control)", () => {
+		// 001B-R7 (contract 2): the Codex writers record `once` only. The generic outcome type's `session` and `policy-amendment`
+		// scopes, which R5 read here as the operator's acceptance, are no Codex acceptance: unreadable, and still a claim.
+		for (const scope of ["session", "policy-amendment"]) {
+			const { r } = readR4([
+				{ kind: "requested", atMs: 2_500, payload: q },
+				{ kind: "resolved", atMs: 3_000, payload: { ...accept, scope } },
+			]);
+			expect(r.requests, scope).toMatchObject([{ resolution: "decision-unreadable", acceptanceClaimed: true }]);
+			expect(r.interpretation.state, scope).toBe("incomplete");
+		}
 		for (const [what, payload] of [
 			["once", accept],
-			["session", { ...accept, scope: "session" }],
-			["policy amendment", { ...accept, scope: "policy-amendment" }],
 			["reply not sent", { ...accept, reply: "not-sent" }],
 			["historical: no reply", nativeResolution(q, { resolution: "accepted" })],
 		] as const) {
@@ -3173,37 +3217,39 @@ describe("REVIEW-PILOT-001B-R5 (I3): every acceptance claim has its own witness"
 		const early = nativeRequest({ instanceId: "a", turnId: "t", requestId: "e" });
 		// 001B-R6 (F01): the earlier request is appended first, as its writer would have: appended after a record of the window, its
 		// earlier time would be contradicted by the order of the stream, and it would establish no exchange.
+		// 001B-R7 (contract 4, boundary order): the acceptance recorded before the window is appended first, as its writer would
+		// have; appended after records of the window (as at R6) its earlier time loses temporal support and it is uncertain.
 		const { r, gaps } = readR4([
+			// 0: recorded before the window.
+			{ kind: "resolved", atMs: 1_000, payload: { ...accept, requestId: "z" } },
 			{ kind: "requested", atMs: 1_500, payload: early },
 			{ kind: "requested", atMs: 2_500, payload: q },
-			// 0: on the listed request, the operator's acceptance.
+			// 1: on the listed request, the operator's acceptance.
 			{ kind: "resolved", atMs: 3_000, payload: accept },
-			// 1: late, no instance: uncertain.
+			// 2: late, no instance: no record its writer writes (001B-R7: unreadable; R6: uncertain).
 			{ kind: "resolved", atMs: 4_100, payload: { ...accept, requestId: "s", instanceId: null } },
-			// 2: late, another instance: proven unrelated.
+			// 3: late, another instance: proven unrelated.
 			{ kind: "resolved", atMs: 4_100, payload: { ...accept, requestId: "u", instanceId: "b" } },
-			// 3: an established earlier exchange: excluded.
+			// 4: an established earlier exchange: excluded.
 			{ kind: "resolved", atMs: 3_200, payload: nativeResolution(early, { resolution: "accepted", reply: "sent" }) },
-			// 4: recorded before the window.
-			{ kind: "resolved", atMs: 1_000, payload: { ...accept, requestId: "z" } },
 		]);
 		const w = r.interpretation.acceptanceWitnesses;
 		expect(w.map((x) => [x.ordinal, x.requestId, x.disposition, x.exclusion])).toEqual([
-			[0, "r", "established", null],
-			[1, "s", "uncertain", null],
-			[2, "u", "excluded", "proven-unrelated"],
-			[3, "e", "excluded", "earlier-exchange"],
-			[4, "z", "excluded", "recorded-before-window"],
+			[0, "z", "excluded", "recorded-before-window"],
+			[1, "r", "established", null],
+			[2, "s", "unreadable", null],
+			[3, "u", "excluded", "proven-unrelated"],
+			[4, "e", "excluded", "earlier-exchange"],
 		]);
 		// Each witness names its own record; the uncertain one is the very record kept apart.
 		expect(new Set(w.map((x) => x.record)).size).toBe(5);
-		expect(r.interpretation.unmatchedDecisions.map((u) => u.record)).toEqual([w[1]?.record]);
+		expect(r.interpretation.unmatchedDecisions.map((u) => u.record)).toEqual([w[2]?.record]);
 		expect(r.interpretation.acceptanceAccount).toEqual({
 			claims: 5,
 			established: 1,
 			disputed: 0,
-			unreadable: 0,
-			uncertain: 1,
+			unreadable: 1,
+			uncertain: 0,
 			excluded: 3,
 		});
 		expect(r.interpretation.decisionAccount).toEqual({
@@ -3309,7 +3355,7 @@ describe("REVIEW-PILOT-001B-R5: controls for the mutants that survived", () => {
 		expect(r.interpretation.unmatchedDecisions).toMatchObject([
 			{ cause: "identity-conflict", resolution: "accepted" },
 		]);
-		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", row: null }]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "disputed", row: null }]);
 		expect(r.interpretation.state).toBe("incomplete");
 		expect(gaps).toContain("native-escalation-accepted");
 	});
@@ -3338,7 +3384,7 @@ describe("REVIEW-PILOT-001B-R5: controls for the mutants that survived", () => {
 			expect(r.interpretation.unmatchedDecisions, what).toMatchObject([
 				{ cause: "identity-unusable", resolution: "accepted" },
 			]);
-			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([{ disposition: "uncertain", row: null }]);
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([{ disposition: "unreadable", row: null }]);
 			expect(r.interpretation.state, what).toBe("incomplete");
 			expect(gaps, what).toContain("native-escalation-accepted");
 		}
@@ -3388,14 +3434,16 @@ const readRoot = (root: string, turnId: string | null = "t") => {
 describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance only as the one valid request, recorded first", () => {
 	const q = nativeRequest({ instanceId: "a", turnId: "t", requestId: "r" });
 	const accept = nativeResolution(q, { resolution: "accepted", reply: "sent" });
+	// 001B-R7: kept unresolved, with the contract's label: `disputed` when two records of its request conflict, `unreadable`
+	// when the claim is no acceptance its writer writes, `uncertain` when only its neighbours are damaged or out of order. Before
+	// R7 every claim kept off a row was `uncertain`.
 	const keptUncertain = (
 		{ r, gaps }: { r: ReturnType<typeof readEndoNativeEscalationRequestsV0>; gaps: string[] },
 		label: string,
+		disposition: "disputed" | "unreadable" | "uncertain" = "uncertain",
 	) => {
 		expect(r.interpretation.decisionAccount, label).toMatchObject({ beforeWindow: 0, standalone: 1 });
-		expect(r.interpretation.acceptanceWitnesses, label).toMatchObject([
-			{ disposition: "uncertain", exclusion: null },
-		]);
+		expect(r.interpretation.acceptanceWitnesses, label).toMatchObject([{ disposition, exclusion: null }]);
 		expect(r.interpretation.unmatchedDecisions, label).toMatchObject([{ resolution: "accepted" }]);
 		expect(r.interpretation.state, label).toBe("incomplete");
 		expect(gaps, label).toContain("native-escalation-accepted");
@@ -3421,6 +3469,7 @@ describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance on
 					{ kind: "resolved", atMs: 3_000, payload: decision },
 				]),
 				`${field} absent from both`,
+				"unreadable",
 			);
 		}
 		const { proposesBroadening: _p, ...unflagged } = q;
@@ -3448,6 +3497,7 @@ describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance on
 					},
 				]),
 				`${field} ${JSON.stringify(value)} on both`,
+				field === "proposesBroadening" ? "uncertain" : "unreadable",
 			);
 	});
 
@@ -3462,6 +3512,7 @@ describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance on
 				},
 			]),
 			"minimal pair",
+			"unreadable",
 		);
 	});
 
@@ -3503,6 +3554,8 @@ describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance on
 					{ kind: "resolved", atMs: 3_000, payload: accept },
 				]),
 				what,
+				// 001B-R7: an instance known to both and named differently is a conflict.
+				what === "duplicate" ? "uncertain" : "disputed",
 			);
 	});
 
@@ -3590,7 +3643,10 @@ describe("REVIEW-PILOT-001B-R6 F01: an earlier request excludes an acceptance on
 			);
 			const ev = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).nativeEscalation;
 			expect(ev.stream).toBe("read");
-			expect(ev.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", exclusion: null }]);
+			// 001B-R7: the minimal pair's acceptance is no record its writer writes (no thread, item, method or kind).
+			expect(ev.interpretation.acceptanceWitnesses).toMatchObject([
+				{ disposition: variant === "minimal pair" ? "unreadable" : "uncertain", exclusion: null },
+			]);
 			const words = evidenceWords(f.root, f.attemptId);
 			expect(words).toContain("native-escalation-accepted");
 			expect(words).toContain("HISTORY INCOMPLETE");
@@ -3631,13 +3687,18 @@ describe("REVIEW-PILOT-001B-R6 F02: an acceptance that conflicts with a record o
 			]);
 			const ev = readEndoAdapterDispatchEvidenceV0(f.root, f.attemptId).nativeEscalation;
 			expect(ev.stream).toBe("read");
-			expect(ev.requests).toMatchObject([{ resolution: "policy-refused" }]);
+			// 001B-R7 (contract 5): the refusal is a recorded claim in a contested group, never the settled outcome (R6 read it as
+			// the request's refusal: Astra's R6 adverse case `late`); and the acceptance, naming another turn than its request and
+			// the refusal, is disputed.
+			expect(ev.requests).toMatchObject([{ resolution: "disputed", acceptanceClaimed: false }]);
 			expect(ev.interpretation.state).toBe("incomplete");
 			expect(ev.interpretation.decisionAccount).toMatchObject({ provenUnrelated: 0, standalone: 1 });
 			expect(ev.interpretation.unmatchedDecisions).toMatchObject([
 				{ resolution: "accepted", cause: "identity-conflict", relevance: "uncertain-late" },
 			]);
-			expect(ev.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", exclusion: null }]);
+			expect(ev.interpretation.acceptanceWitnesses).toMatchObject([
+				{ disposition: "disputed", exclusion: null, attribution: "none" },
+			]);
 			const words = evidenceWords(f.root, f.attemptId);
 			expect(words).toContain("native-escalation-accepted");
 			expect(words).toContain("HISTORY INCOMPLETE");
@@ -3692,7 +3753,7 @@ describe("REVIEW-PILOT-001B-R6 F02: an acceptance that conflicts with a record o
 		] as const) {
 			const { r, gaps } = readR4([...items] as SyntheticNativeV0[]);
 			const claim = r.interpretation.acceptanceWitnesses.find((w) => w.at === new Date(4_100).toISOString());
-			expect(claim, what).toMatchObject({ disposition: "uncertain", exclusion: null });
+			expect(claim, what).toMatchObject({ disposition: "disputed", exclusion: null });
 			expect(r.interpretation.decisionAccount.provenUnrelated, what).toBe(0);
 			expect(r.interpretation.state, what).toBe("incomplete");
 			expect(gaps, what).toContain("native-escalation-accepted");
@@ -3715,7 +3776,7 @@ describe("REVIEW-PILOT-001B-R6 F02: an acceptance that conflicts with a record o
 				{ kind: "resolved", atMs: 4_100, payload: payload as SyntheticNativeV0["payload"] },
 			]);
 			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([
-				{ disposition: "uncertain", exclusion: null },
+				{ disposition: "unreadable", exclusion: null },
 			]);
 			expect(gaps, what).toContain("native-escalation-accepted");
 		}
@@ -3754,18 +3815,20 @@ describe("REVIEW-PILOT-001B-R6 F02: an acceptance that conflicts with a record o
 					},
 				],
 			],
-			[
-				"a refusal of the same exchange beside it",
-				[
-					{ kind: "resolved", atMs: 4_090, payload: { ...refuse, turnId: "u" } },
-					{ kind: "resolved", atMs: 4_100, payload: { ...accept, turnId: "u" } },
-				],
-			],
 		] as const) {
 			const { r } = readR4([...items] as SyntheticNativeV0[]);
 			const claim = r.interpretation.acceptanceWitnesses.find((w) => w.at === new Date(4_100).toISOString());
 			expect(claim, what).toMatchObject({ disposition: "excluded", exclusion: "proven-unrelated" });
 		}
+		// 001B-R7 (contract 4): a refusal of the same exchange beside it differs from it in outcome, so the two conflict and the
+		// acceptance is disputed, not proven unrelated (R6 listed this among the controls).
+		const { r } = readR4([
+			{ kind: "resolved", atMs: 4_090, payload: { ...refuse, turnId: "u" } },
+			{ kind: "resolved", atMs: 4_100, payload: { ...accept, turnId: "u" } },
+		]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "disputed", exclusion: null, attribution: "none" },
+		]);
 	});
 });
 
@@ -3849,7 +3912,7 @@ describe("REVIEW-PILOT-001B-R6 F03: a request id is valid by the writer's own en
 				},
 			]);
 			expect(r.interpretation.unmatchedDecisions, requestId).toMatchObject([{ cause: "identity-unusable" }]);
-			expect(r.interpretation.acceptanceWitnesses, requestId).toMatchObject([{ disposition: "uncertain" }]);
+			expect(r.interpretation.acceptanceWitnesses, requestId).toMatchObject([{ disposition: "unreadable" }]);
 			expect(gaps, requestId).toContain("native-escalation-accepted");
 		}
 	});
@@ -3866,7 +3929,7 @@ describe("REVIEW-PILOT-001B-R6 F03: a request id is valid by the writer's own en
 				},
 			},
 		]);
-		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain" }]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "unreadable" }]);
 	});
 
 	it("turns and instances keep their own rule: a newline or padding is no turn or instance, though it may be in a request id", () => {
@@ -4009,7 +4072,8 @@ describe("REVIEW-PILOT-001B-R6 F04: every acceptance claim can be found, and the
 		]);
 		const first = evidenceWords(f.root, f.attemptId);
 		expect(first).toMatch(
-			/\[claims\] +3 acceptance claim\(s\): 0 established, 1 disputed, 0 unreadable, 1 uncertain, 1 excluded/,
+			// 001B-R7: the claim with an empty instance is no acceptance its writer writes: unreadable (R6: uncertain).
+			/\[claims\] +3 acceptance claim\(s\): 0 established, 1 disputed, 1 unreadable, 0 uncertain, 1 excluded/,
 		);
 		expect(first).toMatch(
 			/claim 0 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "e"\): excluded \(earlier-exchange\)/,
@@ -4018,13 +4082,13 @@ describe("REVIEW-PILOT-001B-R6 F04: every acceptance claim can be found, and the
 			/claim 1 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
 		);
 		expect(first).toMatch(
-			/claim 3 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "other"\): uncertain \(identity-unusable, /,
+			/claim 3 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "other"\): unreadable \(identity-unusable, /,
 		);
 		appendNative(f.root, "codex.reviewer", [{ kind: "resolved", atMs: end + 6, payload: acceptY }]);
 		const second = evidenceWords(f.root, f.attemptId);
 		expect(second).not.toBe(first);
 		expect(second).toMatch(
-			/\[claims\] +4 acceptance claim\(s\): 0 established, 2 disputed, 0 unreadable, 1 uncertain, 1 excluded/,
+			/\[claims\] +4 acceptance claim\(s\): 0 established, 2 disputed, 1 unreadable, 0 uncertain, 1 excluded/,
 		);
 		expect(second).toMatch(
 			/claim 4 at (?:legacy|attachment):\d+ \(record endo\.event\.[^,]+, request "s"\): disputed, on request 0/,
@@ -4103,7 +4167,7 @@ describe("REVIEW-PILOT-001B-R6: controls added after mutants survived", () => {
 		const unverified = read(false);
 		expect(unverified.stream).toBe("incomplete");
 		expect(unverified.interpretation.acceptanceWitnesses).toMatchObject([
-			{ disposition: "uncertain", exclusion: null },
+			{ disposition: "unreadable", exclusion: null },
 		]);
 		expect(unverified.interpretation.unmatchedDecisions).toMatchObject([
 			{ resolution: "accepted", cause: "exchange-unestablished" },
@@ -4560,5 +4624,22 @@ describe("REVIEW-PILOT-001B-R7: the operator's reading of the adverse histories,
 			/\[claims\] +1 acceptance claim\(s\): 0 established, \d disputed, \d unreadable, \d uncertain, 0 excluded/,
 		);
 		expect(words).not.toMatch(/EXCLUDED \(1 earlier-exchange\)/);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R7: the reader's method table is the parser's", () => {
+	it("every method the reader knows maps to the kind the parser records for it, and any other method to unknown", () => {
+		const kindOf = (method: string) =>
+			parseCodexServerRequestV0({
+				request: { instanceId: "i", id: 1, method, params: { threadId: FAKE_THREAD, turnId: "t" } },
+				source: "codex-live",
+				sessionKey: "k",
+			}).approvalKind;
+		expect([...CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0.keys()]).toHaveLength(5);
+		for (const [method, kind] of CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0) expect(kindOf(method), method).toBe(kind);
+		for (const method of ["item/commandExecution/requestapproval", "item/other/requestApproval", ""])
+			expect(kindOf(method), method).toBe("unknown");
+		// The kinds are distinct: no two methods claim one kind.
+		expect(new Set(CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0.values()).size).toBe(5);
 	});
 });

@@ -594,6 +594,7 @@ function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean
 		what,
 		stats.witness,
 		ids,
+		s.auth,
 	);
 
 	// I6: a relevant contradiction, malformed decision or decision that cannot be placed leaves the history incomplete.
@@ -609,8 +610,24 @@ function check(s: ScenarioV0, label: string, stats: StatsV0, digestThis: boolean
 	if (r.requests.some((x) => x.resolution === "disputed" || x.resolution === "decision-unreadable"))
 		expect(interp.state, `I6 complete with a dispute: ${what}`).toBe("incomplete");
 
-	// I4: the order decisions were recorded in changes nothing.
-	if (s.decisions.length >= 2) {
+	// I4: the order decisions were recorded in changes nothing, where no order is evidence. 001B-R7: under the contract a record
+	// recorded before the window and appended after one recorded in it loses temporal support (`boundary-order`), so reversing the
+	// decisions may change a reading when one of them precedes the window; such a history is checked against the contract in both
+	// orders instead.
+	if (s.decisions.length >= 2 && s.decisions.some((d) => d.at < FROM)) {
+		const reversed = read(s, "decisions-reversed");
+		const decisions = [...s.decisions.map((d) => decisionRecord(s, d))].reverse();
+		checkWitnesses(
+			[...s.requests.map((q) => requestRecord(s, q)), ...decisions],
+			s.dispatch,
+			reversed.r,
+			reversed.gaps,
+			`reversed ${what}`,
+			undefined,
+			reversed.ids,
+			s.auth,
+		);
+	} else if (s.decisions.length >= 2) {
 		stats.reorderedCases += 1;
 		const reversed = read(s, "decisions-reversed");
 		const normal = (x: typeof r, g: string[]) => ({
@@ -684,7 +701,6 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 			eventSession: "record",
 			thread: "copy",
 		});
-		const signature = (k: DecisionKindV0) => k;
 		for (const auth of ["local", "ambiguous", "none"] as const)
 			for (const first of DECISION_KINDS)
 				for (const second of DECISION_KINDS) {
@@ -696,20 +712,25 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 					};
 					check(s, `pair ${auth} ${first}/${second}`, stats, false);
 					const { r } = read(s);
-					// The writer-derived table: notices aside, one decision, or the same one twice, is that decision; records that
-					// are not all one valid decision are disputed, or unreadable when none of them is valid.
+					// The writer-derived table. 001B-R7 (contract 4, consistency): two records of one request that differ in
+					// resolution, scope, code or reply conflict, Codex's notice included, and are disputed; records that agree are
+					// unreadable when either is one no writer writes (validity is not consistency: before R7 a valid refusal beside
+					// a wrong-source copy of it was disputed); Codex's notices alone are server-resolved; otherwise the decision.
 					const nonNotice = [first, second].filter((k) => k !== "notice");
 					const valid = nonNotice.filter((k) => !malformedKind(k));
-					const distinct = new Set(nonNotice.map(signature));
+					const terminal = (k: DecisionKindV0) =>
+						JSON.stringify(
+							(["resolution", "scope", "code", "reply"] as const).map((f) =>
+								f in decisionFields(k).fields ? decisionFields(k).fields[f] : "missing",
+							),
+						);
 					const expected =
-						nonNotice.length === 0
-							? "server-resolved-only"
-							: valid.length === 0
-								? distinct.size > 1
-									? "disputed"
-									: "decision-unreadable"
-								: distinct.size > 1
-									? "disputed"
+						terminal(first) !== terminal(second)
+							? "disputed"
+							: nonNotice.length === 0
+								? "server-resolved-only"
+								: valid.length < nonNotice.length
+									? "decision-unreadable"
 									: (
 											{
 												accept: "operator-accepted",
@@ -795,9 +816,18 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 								for (const kind of ["accept", "notice-accepted"] as const)
 									specs.push({ at, instance, id: "r", turn, kind, run, eventSession, thread: "copy" });
 			const s: ScenarioV0 = { auth: "local", dispatch, requests: [], decisions: [] };
+			// 001B-R7: each acceptance names the authorised session thread, as the adapter's would. With no request to copy from, the
+			// generator gives a decision another session's thread, which under the contract is a session conflict for instance a and
+			// proves nothing, and the grid would no longer reach this instance's other turn.
 			const records = specs.map((d, i) => ({
 				...decisionRecord(s, d),
-				payload: { ...decisionRecord(s, d).payload, requestId: `d${i}` },
+				payload: {
+					...decisionRecord(s, d).payload,
+					requestId: `d${i}`,
+					threadId: FAKE_THREAD,
+					requestThreadId: FAKE_THREAD,
+				},
+				eventThread: d.eventSession === "record" ? FAKE_THREAD : d.eventSession === "other" ? THIRD_THREAD : null,
 			}));
 			const root = writeStore(records);
 			const r = readEndoNativeEscalationRequestsV0({
@@ -821,7 +851,16 @@ describe("REVIEW-PILOT-001B-R4: the evidence invariants hold over a bounded dete
 			).toBe(specs.length);
 			for (const [i, d] of specs.entries()) {
 				n += 1;
-				const excludable = d.at < FROM || provenUnrelatedLate({ ...s, dispatch }, d);
+				// 001B-R7: excluded only as a record its writer wrote (an acceptance with a usable instance and turn, its event's
+				// coordinates its own): recorded before the window, or later and proven another instance's or turn's. Before R7 any
+				// record before the window was excludable, whatever its shape.
+				const written =
+					d.kind === "accept" &&
+					d.instance !== null &&
+					d.turn !== null &&
+					d.eventSession === "record" &&
+					d.run === "agrees";
+				const excludable = written && (d.at < FROM || provenUnrelatedLate({ ...s, dispatch }, d));
 				// Kept exactly when it may concern this dispatch: nothing that may is lost, and nothing proven unrelated is kept.
 				expect(kept.has(`d${i}`), `${dispatch} ${JSON.stringify(d)}`).toBe(!excludable);
 			}
@@ -916,9 +955,14 @@ function writerValid(w: WrittenV0): boolean {
 	if (isNotice(w)) return true;
 	if (w.source !== "authority-decision" || p.code === "server-resolved") return false;
 	if ("reply" in p && p.reply !== "sent" && p.reply !== "not-sent") return false;
-	if (p.resolution === "accepted")
-		return !("code" in p) && (p.scope === "once" || p.scope === "session" || p.scope === "policy-amendment");
-	return (p.resolution === "declined" || p.resolution === "cancelled") && typeof p.code === "string";
+	// 001B-R7: once only, as every Codex writer records it (before R7 this oracle also admitted the generic adapter's `session` and
+	// `policy-amendment` scopes, which no Codex writer writes); and a refusal or cancellation only with a code its writer has.
+	if (p.resolution === "accepted") return !("code" in p) && p.scope === "once";
+	return (
+		(p.resolution === "declined" || p.resolution === "cancelled") &&
+		!("scope" in p) &&
+		(R7_CODES[p.resolution] ?? []).includes(String(p.code))
+	);
 }
 /**
  * 001B-R6 (F01, F02): a record whose every field is one its writer writes, read off the writers (develop-adapter.ts since `b28292b6f3`):
@@ -1016,9 +1060,14 @@ function provenUnrelated(w: WrittenV0, written: readonly WrittenV0[], dispatch: 
 	if (w.atMs <= TO || !fieldsWritten(w)) return false;
 	const elsewhere = p.instanceId !== "a" || (usable(p.turnId) && dispatch !== null && p.turnId !== dispatch);
 	if (!elsewhere || w.kind !== "resolved") return elsewhere;
+	// 001B-R7 (contract 4): nor one that differs from it in outcome, nor a request of it appended after it.
 	return !written.some(
 		(o) =>
-			o !== w && sameRequest(o, w) && (o.kind === "requested" ? requestDisagrees(o, w) : mutuallyContradict(o, w)),
+			o !== w &&
+			sameRequest(o, w) &&
+			(o.kind === "requested"
+				? requestDisagrees(o, w) || written.indexOf(o) > written.indexOf(w)
+				: mutuallyContradict(o, w) || r7Signature(o, R7_TERMINAL) !== r7Signature(w, R7_TERMINAL)),
 	);
 }
 type ExclusionV0 = "recorded-before-window" | "proven-unrelated" | "earlier-exchange";
@@ -1033,8 +1082,216 @@ function justified(reason: ExclusionV0, d: WrittenV0, written: readonly WrittenV
 	}
 }
 const EXCLUSIONS: readonly ExclusionV0[] = ["recorded-before-window", "proven-unrelated", "earlier-exchange"];
-const verdictOf = (w: WrittenV0) =>
-	JSON.stringify([writerValid(w), w.payload.resolution, w.payload.code, w.payload.reply, w.payload.scope]);
+
+// ---- 001B-R7: the ratified semantic contract, restated for these generated stores ------------------------------------------------
+//
+// ENDOPHASIA-EPISTEMIC-001B 1.0 assesses each record in five stages kept apart: provenance, validity, consistency (every record that
+// cannot be told apart from it by a known instance or request id), justification (one request in scope, or an exclusion ground), and
+// disposition. This is that contract written again from its text, for the records these tests write (every one verified, in the
+// legacy log after the store's first record, with its own id and a usable time, and read whole), so that each claim's witness can be
+// checked exactly rather than only for what an exclusion needs. It shares no code with the reader.
+
+const R7_METHOD_KINDS: Readonly<Record<string, string>> = {
+	"item/commandExecution/requestApproval": "command-execution",
+	"item/fileChange/requestApproval": "file-change",
+	"item/permissions/requestApproval": "permissions",
+	"item/tool/requestUserInput": "user-input",
+	"mcpServer/elicitation/request": "mcp-elicitation",
+};
+const R7_CODES: Readonly<Record<string, readonly string[]>> = {
+	declined: [
+		"operator-declined",
+		"no-operator-decision",
+		"unknown-approval-kind",
+		"prompt-authority-not-inheritable",
+		"scope-broadening-refused",
+		"binding-mismatch",
+		"decision-expired",
+		"connection-not-current",
+		"reviewer-session-refused",
+	],
+	cancelled: [
+		"operator-cancelled",
+		"no-operator-decision",
+		"binding-mismatch",
+		"stale-attachment",
+		"unsupported-native-approvals",
+	],
+};
+const r7Role = (w: WrittenV0) =>
+	w.kind === "requested"
+		? "request"
+		: w.payload.code === "server-resolved" && w.payload.resolution === "cancelled"
+			? "notice"
+			: "decision";
+/** A request id of the writers before the per-connection sequence (`4328f4b7ee`): the raw encoding only. */
+function r7UnsequencedId(v: unknown): boolean {
+	if (!requestIdUsable(v)) return false;
+	if (typeof v !== "string" || !v.startsWith("codex-req:")) return true;
+	const body = v.slice("codex-req:".length);
+	return body.startsWith("string:") || /^number:-?(0|[1-9][0-9]*)$/.test(body);
+}
+/** Validity: what a writer of its kind could have recorded, field by field, from this record alone. */
+function r7Shape(w: WrittenV0): boolean {
+	const p = w.payload;
+	const has = (k: string) => Object.hasOwn(p, k);
+	const nullOrUsable = (k: string) => has(k) && (p[k] === null || usable(p[k]));
+	if (!usable(p.instanceId) || !requestIdUsable(p.requestId)) return false;
+	if (!nullOrUsable("threadId") || !nullOrUsable("turnId") || !nullOrUsable("itemId")) return false;
+	if (has("requestThreadId") && p.requestThreadId !== null && !usable(p.requestThreadId)) return false;
+	const method = p.nativeMethod;
+	if (typeof method !== "string" || method.length > 128 || !usable(method)) return false;
+	if ((R7_METHOD_KINDS[method] ?? "unknown") !== p.approvalKind) return false;
+	if (!writtenConsistent(w)) return false;
+	for (const k of ["turnId", "requestThreadId"])
+		if (has(`${k}Lossy`) && (p[`${k}Lossy`] !== true || !has(k) || p[k] !== null)) return false;
+	const fact = w.source === "runtime-fact";
+	const role = r7Role(w);
+	if (role === "request")
+		return (
+			fact &&
+			typeof p.proposesBroadening === "boolean" &&
+			(p.approvalKind === "command-execution" ||
+				p.approvalKind === "file-change" ||
+				p.proposesBroadening === (p.approvalKind === "permissions")) &&
+			!["resolution", "code", "scope", "reply"].some(has)
+		);
+	if (role === "notice") return fact && !has("reply") && !has("scope");
+	if (w.source !== "authority-decision") return false;
+	if (has("reply") && p.reply !== "sent" && p.reply !== "not-sent") return false;
+	if (p.resolution === "accepted") {
+		const historical = !has("requestThreadId");
+		return (
+			(p.approvalKind === "command-execution" || p.approvalKind === "file-change") &&
+			p.scope === "once" &&
+			!has("code") &&
+			p.threadId !== null &&
+			(historical || p.requestThreadId === p.threadId) &&
+			!has("turnIdLossy") &&
+			(p.turnId !== null || (historical && !has("reply") && r7UnsequencedId(p.requestId)))
+		);
+	}
+	const codes = R7_CODES[String(p.resolution)];
+	return codes !== undefined && !has("scope") && codes.includes(String(p.code));
+}
+/** Records a known instance or request id cannot tell apart (an unusable value tells nothing apart). */
+const r7Overlap = (a: WrittenV0, b: WrittenV0) =>
+	(!usable(a.payload.instanceId) || !usable(b.payload.instanceId) || a.payload.instanceId === b.payload.instanceId) &&
+	(!requestIdUsable(a.payload.requestId) ||
+		!requestIdUsable(b.payload.requestId) ||
+		a.payload.requestId === b.payload.requestId);
+const R7_TERMINAL = ["resolution", "scope", "code", "reply"] as const;
+const r7Signature = (w: WrittenV0, keys: readonly string[]) =>
+	JSON.stringify(keys.map((k) => (Object.hasOwn(w.payload, k) ? ["v", w.payload[k]] : ["missing"])));
+/** Records recorded before the window first, each part in its given order. */
+const r7BoundaryFirst = (written: readonly WrittenV0[]) => [
+	...written.filter((w) => w.atMs < FROM),
+	...written.filter((w) => w.atMs >= FROM),
+];
+/** The raw thread an authorised persistent session names exactly, as these tests authorise one. */
+const r7AuthorisedThread = (auth: AuthV) => (auth === "local" ? FAKE_THREAD : null);
+
+interface R7AssessmentV0 {
+	reasons: Set<string>;
+	proofs: ExclusionV0[];
+	disposition: "established" | "excluded" | "notice" | "disputed" | "unreadable" | "uncertain" | null;
+	/** The established decision's request. */
+	request: WrittenV0 | null;
+	attribution: "this-turn" | "session" | "none";
+}
+
+function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string | null): Map<WrittenV0, R7AssessmentV0> {
+	const S = r7AuthorisedThread(auth);
+	const out = new Map<WrittenV0, R7AssessmentV0>();
+	const onTurn = (w: WrittenV0) =>
+		dispatch !== null &&
+		w.payload.instanceId === "a" &&
+		w.payload.turnId === dispatch &&
+		S !== null &&
+		w.payload.threadId === S &&
+		w.payload.requestThreadId === S;
+	for (const d of written) {
+		const support = written.filter((x) => r7Overlap(d, x));
+		const qs = support.filter((x) => r7Role(x) === "request");
+		const ds = support.filter((x) => r7Role(x) !== "request");
+		const reasons = new Set<string>();
+		if (ds.some((z) => z.payload.resolution === "accepted" && z.payload.turnId === null && r7Shape(z)))
+			reasons.add("writer-undated");
+		if (support.some((x) => !r7Shape(x))) reasons.add("writer-shape");
+		if (qs.length > 1) reasons.add("ambiguous-request");
+		const conflict = COPIED_FIELDS.some((k) => {
+			const values = support
+				.filter((x) => Object.hasOwn(x.payload, k) && x.payload[k] !== null)
+				.map((x) => JSON.stringify(x.payload[k]));
+			return new Set(values).size > 1;
+		});
+		if (conflict) reasons.add("identity-conflict");
+		else if (support.some((x) => r7Signature(x, COPIED_FIELDS) !== r7Signature(d, COPIED_FIELDS)))
+			reasons.add("incomplete-copy");
+		if (new Set(ds.map((x) => r7Signature(x, R7_TERMINAL))).size > 1) reasons.add("outcome-conflict");
+		if (support.some((x) => "turnIdLossy" in x.payload || "requestThreadIdLossy" in x.payload)) reasons.add("lossy");
+		if (
+			S !== null &&
+			support.some((x) => x.payload.instanceId === "a" && x.payload.threadId !== null && x.payload.threadId !== S)
+		)
+			reasons.add("session-conflict");
+		if (reasons.size === 0) {
+			const index = (x: WrittenV0) => written.indexOf(x);
+			if (qs.some((q) => ds.some((z) => index(q) >= index(z)))) reasons.add("append-order");
+			if (qs.some((q) => ds.some((z) => q.atMs > z.atMs))) reasons.add("reversed-time");
+			if (support.some((j) => j.atMs < FROM && written.some((x) => x.atMs >= FROM && index(x) < index(j))))
+				reasons.add("boundary-order");
+		}
+		const role = r7Role(d);
+		if (role === "request") {
+			out.set(d, {
+				reasons,
+				proofs: [],
+				disposition: null,
+				request: null,
+				attribution: r7Shape(d) && onTurn(d) ? "this-turn" : "session",
+			});
+			continue;
+		}
+		const proofs: ExclusionV0[] = [];
+		let established = false;
+		const local = d.payload.instanceId === "a";
+		const t = d.payload.turnId;
+		const q = qs[0];
+		if (reasons.size === 0) {
+			const inScope = q !== undefined && q.atMs >= FROM && (q.atMs <= TO || (local && t !== null && t === dispatch));
+			established = inScope && role === "decision";
+			if (!inScope) {
+				if (d.atMs < FROM) proofs.push("recorded-before-window");
+				if (q !== undefined && q.atMs < FROM && FROM <= d.atMs) proofs.push("earlier-exchange");
+				if (d.atMs > TO && (!local || (dispatch !== null && t !== null && t !== dispatch)))
+					proofs.push("proven-unrelated");
+			}
+			if (proofs.length === 0 && !established && role === "decision")
+				reasons.add(q !== undefined ? "unplaced-request" : "no-request");
+		}
+		const disposition =
+			role === "notice" && reasons.size === 0
+				? "notice"
+				: proofs.length > 0
+					? "excluded"
+					: established
+						? "established"
+						: reasons.has("outcome-conflict") || reasons.has("identity-conflict")
+							? "disputed"
+							: !r7Shape(d)
+								? "unreadable"
+								: "uncertain";
+		out.set(d, {
+			reasons,
+			proofs: disposition === "excluded" ? proofs : [],
+			disposition,
+			request: established ? (q ?? null) : null,
+			attribution: established ? (onTurn(d) ? "this-turn" : "session") : "none",
+		});
+	}
+	return out;
+}
 
 interface WitnessStatsV0 {
 	byDisposition: Record<string, number>;
@@ -1054,9 +1311,26 @@ function checkWitnesses(
 	r: ReturnType<typeof readEndoNativeEscalationRequestsV0>,
 	gaps: readonly string[],
 	what: string,
-	stats?: WitnessStatsV0,
-	ids?: readonly string[],
+	stats: WitnessStatsV0 | undefined,
+	ids: readonly string[] | undefined,
+	auth: AuthV,
 ): void {
+	// 001B-R7: what the contract says of every record, and of each request's row.
+	const expected = r7Assess(written, auth, dispatch);
+	for (const row of r.requests) {
+		const q = written.filter(
+			(w) =>
+				w.kind === "requested" &&
+				new Date(w.atMs).toISOString() === row.at &&
+				stringOrNull(w.payload.requestId) === row.requestId &&
+				stringOrNull(w.payload.instanceId) === row.instanceId,
+		);
+		expect(q.length, `R7 a row binds to no request record: ${JSON.stringify(row)}: ${what}`).toBeGreaterThan(0);
+		expect(
+			q.some((w) => expected.get(w)?.attribution === row.attribution),
+			`R7 row attribution: ${JSON.stringify(row)}: ${what}`,
+		).toBe(true);
+	}
 	const resolutionIndex = written.flatMap((w, i) => (w.kind === "resolved" ? [i] : []));
 	const resolutions = resolutionIndex.map((i) => written[i] as WrittenV0);
 	const interp = r.interpretation;
@@ -1084,12 +1358,19 @@ function checkWitnesses(
 		expect(x.requestId, label).toBe(stringOrNull(d.payload.requestId));
 		expect(x.at, label).toBe(new Date(d.atMs).toISOString());
 		if (stats !== undefined) stats.byDisposition[x.disposition] = (stats.byDisposition[x.disposition] ?? 0) + 1;
+		// 001B-R7: the claim's disposition is the contract's, exactly, with the reasons the contract gives for it.
+		const want = expected.get(d) as R7AssessmentV0;
+		const wantLabel = `${label} (contract: ${want.disposition} ${[...want.reasons].join(",")} ${want.proofs.join(",")})`;
+		expect(x.disposition, `R7 disposition: ${wantLabel}`).toBe(want.disposition);
 		if (x.disposition === "excluded") {
-			// I8: the stated reason holds for this claim, on its own records.
+			// I8: the stated reason holds for this claim, on its own records, and no record of its request contests it.
 			expect(x.exclusion, label).not.toBeNull();
+			expect(want.proofs, `R7 exclusion ground: ${wantLabel}`).toContain(x.exclusion);
 			expect(justified(x.exclusion as ExclusionV0, d, written, dispatch), `I8 unjustified exclusion: ${label}`).toBe(
 				true,
 			);
+			expect(x.row, label).toBeNull();
+			expect(x.attribution, label).toBe("none");
 			if (stats !== undefined && x.exclusion !== null)
 				stats.byExclusion[x.exclusion] = (stats.byExclusion[x.exclusion] ?? 0) + 1;
 			continue;
@@ -1097,36 +1378,21 @@ function checkWitnesses(
 		expect(x.exclusion, label).toBeNull();
 		// A retained claim is said, and only an established one can leave the history complete.
 		expect(gaps, `I3 retained claim not said: ${label}`).toContain("native-escalation-accepted");
-		if (x.disposition === "uncertain") {
-			const kept = interp.unmatchedDecisions.filter(
-				(u) =>
-					u.record === x.record &&
-					u.occurrence.stream === x.occurrence.stream &&
-					u.occurrence.position === x.occurrence.position,
-			);
-			expect(kept, `I3 uncertain claim not kept, once: ${label}`).toHaveLength(1);
-			expect(kept[0], label).toMatchObject({ resolution: "accepted", requestId: x.requestId, at: x.at });
-			expect(interp.state, label).toBe("incomplete");
-			continue;
-		}
 		const row = x.row === null ? undefined : r.requests[x.row];
-		expect(row, `I3 retained claim without its row: ${label}`).toBeDefined();
-		if (row === undefined) continue;
-		// 001B-R6: the row is this claim's request: its instance and id, and the attribution the witness states is the row's.
-		expect(row.requestId, label).toBe(d.payload.requestId);
-		expect(row.instanceId, label).toBe(stringOrNull(d.payload.instanceId));
-		expect(x.attribution, label).toBe(row.attribution);
-		expect(row.acceptanceClaimed, label).toBe(true);
-		const others = resolutions.filter(
-			(w, i) =>
-				i !== x.ordinal &&
-				w.payload.requestId === d.payload.requestId &&
-				w.payload.instanceId === d.payload.instanceId,
-		);
 		if (x.disposition === "established") {
-			// The operator's acceptance: a record its writer wrote, consistent in itself, on a row that says so.
+			// The operator's acceptance: a record its writer wrote, consistent in itself, on its own request's row, which says so.
+			expect(row, `I3 established claim without its row: ${label}`).toBeDefined();
+			if (row === undefined) continue;
+			expect(row.requestId, label).toBe(d.payload.requestId);
+			expect(row.instanceId, label).toBe(stringOrNull(d.payload.instanceId));
+			expect(row.at, `R7 established on another request: ${wantLabel}`).toBe(
+				new Date((want.request as WrittenV0).atMs).toISOString(),
+			);
+			expect(row.acceptanceClaimed, label).toBe(true);
 			expect(row.resolution, label).toBe("operator-accepted");
-			expect(writerValid(d) && writtenConsistent(d), `R4-4 established from an invalid record: ${label}`).toBe(true);
+			expect(x.attribution, label).toBe(row.attribution);
+			expect(x.attribution, `R7 decision attribution: ${wantLabel}`).toBe(want.attribution);
+			expect(r7Shape(d) && writtenConsistent(d), `R4-4 established from an invalid record: ${label}`).toBe(true);
 			// I8: a positive join needs usable identity, as a negative claim does.
 			expect(
 				usable(d.payload.instanceId) && requestIdUsable(d.payload.requestId),
@@ -1137,20 +1403,59 @@ function checkWitnesses(
 					mutuallyContradict(d, resolutions[y.ordinal] as WrittenV0),
 					`R4-3 two contradicting claims established on one row: ${label}`,
 				).toBe(false);
-		} else if (x.disposition === "disputed") {
-			expect(row.resolution, label).toBe("disputed");
-			expect(interp.state, label).toBe("incomplete");
-			// A dispute needs another record about the same request that differs in verdict or identity.
+			continue;
+		}
+		// Unresolved (disputed, unreadable or uncertain): no decision attribution, and the history is incomplete.
+		expect(x.attribution, `R7 an unresolved claim carries a decision attribution: ${label}`).toBe("none");
+		expect(interp.state, label).toBe("incomplete");
+		expect(gaps, label).toContain("native-evidence-semantically-incomplete");
+		if (row === undefined) {
+			// Kept on its own: the entry kept for this same occurrence.
+			expect(x.row, label).toBeNull();
+			const kept = interp.unmatchedDecisions.filter(
+				(u) =>
+					u.record === x.record &&
+					u.occurrence.stream === x.occurrence.stream &&
+					u.occurrence.position === x.occurrence.position,
+			);
+			expect(kept, `I3 unresolved claim not kept, once: ${label}`).toHaveLength(1);
+			expect(kept[0], label).toMatchObject({ resolution: "accepted", requestId: x.requestId, at: x.at });
+		} else {
+			// On a row: its own request's, which settles nothing.
+			expect(row.requestId, label).toBe(d.payload.requestId);
+			expect(row.acceptanceClaimed, label).toBe(true);
 			expect(
-				others.some((o) => !isNotice(o) && (verdictOf(o) !== verdictOf(d) || mutuallyContradict(o, d))) ||
-					others.some((o) => mutuallyContradict(o, d)),
+				["disputed", "decision-unreadable", "uncertain"],
+				`R7 a row settles an unresolved claim: ${label}`,
+			).toContain(row.resolution);
+		}
+		if (x.disposition === "disputed") {
+			// A dispute needs two records it cannot be told apart from (itself, or any two others: an unusable id or instance is
+			// no difference) that differ in outcome, Codex's notice included, or in a copied field both know.
+			const among = written.filter((o) => r7Overlap(o, d));
+			expect(
+				among.some((o) =>
+					among.some(
+						(o2) =>
+							(o.kind === "resolved" &&
+								o2.kind === "resolved" &&
+								r7Signature(o, R7_TERMINAL) !== r7Signature(o2, R7_TERMINAL)) ||
+							COPIED_FIELDS.some(
+								(k) =>
+									o.payload[k] !== null &&
+									o.payload[k] !== undefined &&
+									o2.payload[k] !== null &&
+									o2.payload[k] !== undefined &&
+									o.payload[k] !== o2.payload[k],
+							),
+					),
+				),
 				`I4 dispute without a differing record: ${label}`,
 			).toBe(true);
+		} else if (x.disposition === "unreadable") {
+			expect(r7Shape(d), `R4-4 unreadable from a valid record: ${label}`).toBe(false);
 		} else {
-			expect(x.disposition, label).toBe("unreadable");
-			expect(row.resolution, label).toBe("decision-unreadable");
-			expect(writerValid(d), `R4-4 unreadable from a valid record: ${label}`).toBe(false);
-			expect(interp.state, label).toBe("incomplete");
+			expect(r7Shape(d), `R7 uncertain from a record no writer writes: ${label}`).toBe(true);
 		}
 	}
 	// Numerical and semantic accounting agree.
@@ -1163,13 +1468,16 @@ function checkWitnesses(
 		uncertain: count("uncertain"),
 		excluded: count("excluded"),
 	});
-	// 001B-R6: an acceptance kept on its own is an uncertain claim, and nothing else is.
-	expect(count("uncertain"), `I3 uncertain claims are the acceptances kept: ${what}`).toBe(
-		interp.unmatchedDecisions.filter((u) => u.resolution === "accepted").length,
-	);
+	// 001B-R7: an acceptance kept on its own is an unresolved claim with no row, and nothing else is (R6: every such claim was uncertain).
+	const unresolved = (x: (typeof witnesses)[number]) =>
+		x.disposition === "disputed" || x.disposition === "unreadable" || x.disposition === "uncertain";
+	expect(
+		witnesses.filter((x) => unresolved(x) && x.row === null).length,
+		`I3 unresolved claims off a row are the acceptances kept: ${what}`,
+	).toBe(interp.unmatchedDecisions.filter((u) => u.resolution === "accepted").length);
 	const a = interp.decisionAccount;
-	expect(count("established") + count("disputed") + count("unreadable"), what).toBeLessThanOrEqual(a.onListedRows);
-	expect(count("uncertain"), what).toBeLessThanOrEqual(a.standalone);
+	expect(witnesses.filter((x) => x.row !== null).length, what).toBeLessThanOrEqual(a.onListedRows);
+	expect(witnesses.filter((x) => unresolved(x) && x.row === null).length, what).toBeLessThanOrEqual(a.standalone);
 	const excludedFor = (...rs: string[]) =>
 		witnesses.filter((x) => x.exclusion !== null && rs.includes(x.exclusion)).length;
 	expect(excludedFor("recorded-before-window", "earlier-exchange"), what).toBeLessThanOrEqual(a.beforeWindow);
@@ -1343,10 +1651,13 @@ describe("REVIEW-PILOT-001B-R5: every acceptance claim is accounted for individu
 			const random = mulberry32(seed);
 			for (let i = 0; i < R5_CASES_PER_SEED; i++) {
 				const s = r5Generate(random);
-				const written = [
+				// 001B-R7: appended as a writer appends, everything recorded before the window first (each part in the R5 order:
+				// requests, then decisions). Under the contract a record from before the window that follows one recorded in it
+				// loses temporal support, and with requests always first no decision before the window could have been excluded.
+				const written = r7BoundaryFirst([
 					...s.requests.map((q) => r5RequestRecord(s, q)),
 					...s.decisions.map((d) => r5DecisionRecord(s, d)),
-				];
+				]);
 				const what = `seed 0x${seed.toString(16)} case ${i} ${JSON.stringify(s)}`;
 				const { r, gaps, root, before, ids } = readWritten(written, s.auth, s.dispatch);
 				expect(r.stream, what).toBe("read");
@@ -1362,14 +1673,32 @@ describe("REVIEW-PILOT-001B-R5: every acceptance claim is accounted for individu
 					stats.itemDisagreements += 1;
 				if (s.decisions.some((d) => ["accept-no-scope", "accept-bad-scope", "accept-bad-reply"].includes(d.kind)))
 					stats.invalidMetadata += 1;
-				checkWitnesses(written, s.dispatch, r, gaps, what, stats.witness, ids);
-				// I4: the order the decisions were written in changes no claim's disposition.
+				checkWitnesses(written, s.dispatch, r, gaps, what, stats.witness, ids, s.auth);
+				// I4: the order the decisions were written in changes no claim's disposition, where no order is evidence (001B-R7: a
+				// decision recorded before the window is placed by its order, and is checked against the contract in both orders).
 				if (s.decisions.length >= 2) {
+					const reversedWritten = r7BoundaryFirst([
+						...s.requests.map((q) => r5RequestRecord(s, q)),
+						...[...s.decisions].reverse().map((d) => r5DecisionRecord(s, d)),
+					]);
+					const reversed = readWritten(reversedWritten, s.auth, s.dispatch);
+					checkWitnesses(
+						reversedWritten,
+						s.dispatch,
+						reversed.r,
+						reversed.gaps,
+						`reversed ${what}`,
+						undefined,
+						reversed.ids,
+						s.auth,
+					);
+				}
+				if (s.decisions.length >= 2 && !s.decisions.some((d) => d.at < FROM)) {
 					const reversed = readWritten(
-						[
+						r7BoundaryFirst([
 							...s.requests.map((q) => r5RequestRecord(s, q)),
 							...[...s.decisions].reverse().map((d) => r5DecisionRecord(s, d)),
-						],
+						]),
 						s.auth,
 						s.dispatch,
 					);
@@ -1430,11 +1759,16 @@ describe("REVIEW-PILOT-001B-R5: every acceptance claim is accounted for individu
 								}
 			const written = [...requests, ...decisions];
 			const { r, gaps, ids } = readWritten(written, "local", dispatch);
-			checkWitnesses(written, dispatch, r, gaps, `exclusion grid ${dispatch}`, undefined, ids);
+			checkWitnesses(written, dispatch, r, gaps, `exclusion grid ${dispatch}`, undefined, ids, "local");
+			const expectedOf = r7Assess(written, "local", dispatch);
 			const resolutions = written.filter((w) => w.kind === "resolved");
 			for (const x of r.interpretation.acceptanceWitnesses) {
 				const d = resolutions[x.ordinal] as WrittenV0;
-				const excludable = EXCLUSIONS.some((reason) => justified(reason, d, written, dispatch));
+				// 001B-R7: the contract's (r7Assess); every ground must also satisfy this oracle's own `justified`. Before R7 any
+				// `justified` ground sufficed, though another record of the request was one no writer writes (an exclusion needs every
+				// record of its request valid), or the request was recorded after the decision.
+				const excludable = expectedOf.get(d)?.disposition === "excluded";
+				if (excludable) expect(EXCLUSIONS.some((reason) => justified(reason, d, written, dispatch))).toBe(true);
 				expect(
 					x.disposition === "excluded",
 					`${dispatch} ${JSON.stringify(written.filter((w) => w.payload.requestId === d.payload.requestId))}`,
@@ -1487,10 +1821,16 @@ describe("REVIEW-PILOT-001B-R5: every acceptance claim is accounted for individu
 						);
 						const conflict =
 							(t1 !== null && t2 !== null && t1 !== t2) || (i1 !== null && i2 !== null && i1 !== i2);
-						expected.push(conflict ? "disputed" : "operator-accepted");
+						// 001B-R7 (contract 4): a conflict is a dispute; otherwise a null-turn acceptance on the current shape is one
+						// no writer writes; otherwise the acceptances name a turn the request is silent on, an incomplete copy that
+						// establishes nothing. Before R7 the last two were the operator's acceptance: a request silent on a field
+						// was taken to agree with any value there.
+						expected.push(
+							conflict ? "disputed" : t1 === null || t2 === null ? "decision-unreadable" : "uncertain",
+						);
 					}
 		const { r, gaps, ids } = readWritten(written, "local", "t");
-		checkWitnesses(written, "t", r, gaps, "identity pair grid", undefined, ids);
+		checkWitnesses(written, "t", r, gaps, "identity pair grid", undefined, ids, "local");
 		expect(r.requests.map((x) => x.resolution)).toEqual(expected);
 		stats.identityPairGrid += expected.length;
 		expect(stats.identityPairGrid).toBe(81);
@@ -1525,17 +1865,55 @@ describe("REVIEW-PILOT-001B-R5: every acceptance claim is accounted for individu
 				};
 				const request = r5RequestRecord(s, q);
 				written.push({ ...request, payload: { ...request.payload, requestId: id } }, { ...base, payload });
-				const valid =
-					(scope === "once" || scope === "session" || scope === "policy-amendment") &&
-					(reply === "absent" || reply === "sent" || reply === "not-sent");
+				// 001B-R7: once only; no Codex writer records a session or policy-amendment scope (R5 admitted both).
+				const valid = scope === "once" && (reply === "absent" || reply === "sent" || reply === "not-sent");
 				expected.push(valid ? "operator-accepted" : "decision-unreadable");
 			}
 		const { r, gaps, ids } = readWritten(written, "local", "t");
-		checkWitnesses(written, "t", r, gaps, "metadata grid", undefined, ids);
+		checkWitnesses(written, "t", r, gaps, "metadata grid", undefined, ids, "local");
 		expect(r.requests.map((x) => x.resolution)).toEqual(expected);
 		expect(r.requests.every((x) => x.acceptanceClaimed)).toBe(true);
 		stats.metadataGrid += expected.length;
 		expect(stats.metadataGrid).toBe(30);
+	});
+
+	it("exhaustively (R7): an acceptance recorded before the window is excluded only as one its writer wrote, appended first and uncontested", () => {
+		// 001B-R7 (contract 4, boundary order): each case its own store, with a request and an acceptance as the writer copies them
+		// (R5 request a, r, t), and the order the store was appended in.
+		const q: R5RequestV0 = {
+			at: 1_200,
+			instance: "a",
+			id: "r",
+			turn: "t",
+			item: "item",
+			run: "agrees",
+			requestThread: "exact",
+			recordThread: "ours",
+			eventSession: "record",
+		};
+		const s: R5ScenarioV0 = { auth: "local", dispatch: "t", requests: [q], decisions: [] };
+		const request = (at: number) => r5RequestRecord(s, { ...q, at });
+		const accept = (at: number, kind: DecisionKindV0 = "accept") =>
+			r5DecisionRecord(s, { ...q, at, kind, threadOf: 0 });
+		const refuse = (at: number) => r5DecisionRecord(s, { ...q, at, kind: "refuse", threadOf: 0 });
+		const elsewhere = (at: number) => {
+			const w = r5RequestRecord(s, { ...q, at });
+			return { ...w, payload: { ...w.payload, requestId: "other" } };
+		};
+		const cases: [string, WrittenV0[], string, string | null][] = [
+			["alone, appended first", [accept(1_500)], "excluded", "recorded-before-window"],
+			["its request first", [request(1_200), accept(1_500)], "excluded", "recorded-before-window"],
+			["another request of the window appended before it", [elsewhere(2_500), accept(1_500)], "uncertain", null],
+			["its request appended after it", [accept(1_500), request(1_200)], "uncertain", null],
+			["its request recorded after it", [request(1_700), accept(1_500)], "uncertain", null],
+			["a refusal of the same request", [request(1_200), accept(1_500), refuse(1_600)], "disputed", null],
+			["a scope no Codex writer writes", [request(1_200), accept(1_500, "accept-session")], "unreadable", null],
+		];
+		for (const [what, written, disposition, exclusion] of cases) {
+			const { r, gaps, ids } = readWritten(written, "local", "t");
+			checkWitnesses(written, "t", r, gaps, `before-window grid: ${what}`, stats.witness, ids, "local");
+			expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([{ disposition, exclusion }]);
+		}
 	});
 
 	it("is not vacuous: every disposition, every exclusion reason and every new kind of input is reached", () => {
@@ -1762,7 +2140,7 @@ describe("REVIEW-PILOT-001B-R6: an exclusion is checked against source, fields, 
 					)
 				)
 					stats.writerRequestIds += 1;
-				checkWitnesses(c.written, c.dispatch, r, gaps, what, stats.witness, ids);
+				checkWitnesses(c.written, c.dispatch, r, gaps, what, stats.witness, ids, "local");
 				for (const d of c.written.filter(claims)) {
 					for (const why of earlierRejections(d, c.written))
 						stats.earlierRejected[why] = (stats.earlierRejected[why] ?? 0) + 1;
@@ -1776,7 +2154,22 @@ describe("REVIEW-PILOT-001B-R6: an exclusion is checked against source, fields, 
 				// I4: with requests first, the order of the decisions changes no claim's disposition.
 				const requests = c.written.filter((w) => w.kind === "requested");
 				const decisions = c.written.filter((w) => w.kind === "resolved");
-				if (c.requestsFirst && decisions.length >= 2) {
+				if (decisions.length >= 2) {
+					// 001B-R7: checked against the contract in the other order too, where the order may be evidence.
+					const reversedWritten = [...requests, ...[...decisions].reverse()];
+					const again = readWritten(reversedWritten, "local", c.dispatch);
+					checkWitnesses(
+						reversedWritten,
+						c.dispatch,
+						again.r,
+						again.gaps,
+						`reversed ${what}`,
+						undefined,
+						again.ids,
+						"local",
+					);
+				}
+				if (c.requestsFirst && decisions.length >= 2 && !decisions.some((d) => d.atMs < FROM)) {
 					stats.reordered += 1;
 					const reversed = readWritten([...requests, ...[...decisions].reverse()], "local", c.dispatch);
 					const dispositions = (x: typeof r) =>
@@ -1826,17 +2219,21 @@ describe("REVIEW-PILOT-001B-R6: an exclusion is checked against source, fields, 
 						const written = first === "request" ? [...lead, q, ...twinOf, d] : [...lead, d, q, ...twinOf];
 						const what = `${variant} ${first} first, interposed ${interposed}, twin ${twin}`;
 						const { r, gaps, ids } = readWritten(written, "local", "t");
-						checkWitnesses(written, "t", r, gaps, what, undefined, ids);
+						checkWitnesses(written, "t", r, gaps, what, undefined, ids, "local");
 						const expected =
 							variant === "valid" &&
 							first === "request" &&
 							!interposed &&
 							(twin === "none" || twin === "other-instance");
 						expect(r.interpretation.acceptanceWitnesses, what).toMatchObject([
-							expected
-								? { disposition: "excluded", exclusion: "earlier-exchange" }
-								: { disposition: "uncertain", exclusion: null },
+							expected ? { disposition: "excluded", exclusion: "earlier-exchange" } : { exclusion: null },
 						]);
+						// 001B-R7: kept unresolved, with the contract's label (checked exactly above): disputed beside a request of
+						// unknown instance, unreadable beside a record no writer writes, uncertain otherwise (R6: always uncertain).
+						if (!expected)
+							expect(["disputed", "unreadable", "uncertain"], what).toContain(
+								r.interpretation.acceptanceWitnesses[0]?.disposition,
+							);
 						expect(earlierExchange(d, written), what).toBe(expected);
 						stats.exchangeGrid += 1;
 					}
@@ -1886,17 +2283,22 @@ describe("REVIEW-PILOT-001B-R6: an exclusion is checked against source, fields, 
 						other.push({ ...x, eventThread: FOREIGN_THREAD });
 					}
 					written.push(...(acceptanceFirst ? [accept, ...other] : [...other, accept]));
-					expected.push(unrelated);
+					// 001B-R7 (contract 4): a refusal of the same exchange conflicts with the acceptance in outcome, and a request
+					// appended after a resolution of it contradicts the writer's order; either leaves it unresolved. Before R7 both
+					// were proven unrelated.
+					expected.push(
+						unrelated &&
+							companion !== "a refusal of it, later, on its turn" &&
+							!(acceptanceFirst && companion === "its own request, later, on its turn"),
+					);
 				}
 				const { r, gaps, ids } = readWritten(written, "local", dispatch);
-				checkWitnesses(written, dispatch, r, gaps, `conflict grid ${acceptanceFirst}`, undefined, ids);
+				checkWitnesses(written, dispatch, r, gaps, `conflict grid ${acceptanceFirst}`, undefined, ids, "local");
 				for (const [i, [companion]] of companions.entries()) {
 					const w = r.interpretation.acceptanceWitnesses.find((x) => x.requestId === `c${i}`);
 					const what = `${companion}, acceptance first ${acceptanceFirst}`;
 					expect(w, what).toMatchObject(
-						expected[i]
-							? { disposition: "excluded", exclusion: "proven-unrelated" }
-							: { disposition: "uncertain" },
+						expected[i] ? { disposition: "excluded", exclusion: "proven-unrelated" } : { exclusion: null },
 					);
 					const d = written.find((x) => claims(x) && x.payload.requestId === `c${i}`) as WrittenV0;
 					expect(provenUnrelated(d, written, dispatch), what).toBe(expected[i]);
@@ -1955,17 +2357,30 @@ describe("REVIEW-PILOT-001B-R6: an exclusion is checked against source, fields, 
 			"r\n",
 			"x".repeat(257),
 		];
-		const written: WrittenV0[] = [];
+		// 001B-R7: every admitted id in one store, and each refused one in a store of its own: an unusable request id tells no
+		// request of its instance apart, so under the contract one such record beside the others would contest every one of them.
+		const pairOf = (id: string) => [
+			r6Record({ kind: "requested", at: 2_500, instance: "a", id, turn: "t" }),
+			r6Record({ kind: "accept", at: 3_000, instance: "a", id, turn: "t" }),
+		];
+		const stores = [admitted.flatMap(pairOf), ...refused.map(pairOf)];
+		const dispositions: (string | undefined)[] = [];
+		for (const [n, unordered] of stores.entries()) {
+			const written = [
+				...unordered.filter((w) => w.kind === "requested"),
+				...unordered.filter((w) => w.kind === "resolved"),
+			];
+			const { r, gaps, ids } = readWritten(written, "local", "t");
+			checkWitnesses(written, "t", r, gaps, `request id grid ${n}`, undefined, ids, "local");
+			dispositions.push(...r.interpretation.acceptanceWitnesses.map((w) => w.disposition));
+		}
 		const all = [...admitted, ...refused];
-		for (const id of all) written.push(r6Record({ kind: "requested", at: 2_500, instance: "a", id, turn: "t" }));
-		for (const id of all) written.push(r6Record({ kind: "accept", at: 3_000, instance: "a", id, turn: "t" }));
-		const { r, gaps, ids } = readWritten(written, "local", "t");
-		checkWitnesses(written, "t", r, gaps, "request id grid", undefined, ids);
+		expect(dispositions).toHaveLength(all.length);
 		for (const [i, id] of all.entries()) {
 			const joins = i < admitted.length;
 			expect(requestIdUsable(id), JSON.stringify(id)).toBe(joins);
-			const w = r.interpretation.acceptanceWitnesses[i];
-			expect(w?.disposition, JSON.stringify(id)).toBe(joins ? "established" : "uncertain");
+			// 001B-R7: an id no writer encodes is no record its writer wrote: unreadable (R6: uncertain).
+			expect(dispositions[i], JSON.stringify(id)).toBe(joins ? "established" : "unreadable");
 			stats.requestIdGrid += 1;
 		}
 		expect(stats.requestIdGrid).toBe(11 * 4 + refused.length);

@@ -13,6 +13,12 @@ import type { EndoEventV0 } from "../../protocol/event.ts";
 import { type EndoEventStoreReadV0, readEndoEventStoreV0 } from "../../storage/event-store-read.ts";
 import { CODEX_RECORDING_PRODUCER_PREFIX_V0, codexEndoRunIdV0, codexEndoSessionIdV0 } from "../codex/events.ts";
 import { codexExactIdentityV0, codexRequestIdIdentityV0 } from "../codex/native-approvals.ts";
+import {
+	assessEndoNativeApprovalRecordsV0,
+	ENDO_NATIVE_UNRESOLVED_DISPOSITIONS_V0,
+	type EndoNativeAssessmentReasonV0,
+	type EndoNativeRecordAssessmentV0,
+} from "./native-escalation-assessment.ts";
 
 const CODEX_SESSION_COORDINATE_PREFIX = "endo.session.codex.";
 /** The coordinate `codexEndoSessionIdV0` gives a thread outside its alphabet, which the literal thread of that name also has. */
@@ -80,7 +86,13 @@ export interface EndoNativeEscalationRequestViewV0 {
 		/** 001B-R3 (R2-3): the adapter's decision record has no resolution it could have written: missing is not a cancellation. */
 		| "decision-unreadable"
 		/** 001B-R4 (R3-F02): the decision records about it differ; none is chosen, whatever their order. */
-		| "disputed";
+		| "disputed"
+		/**
+		 * 001B-R7: its decision records agree and each could have been written, but what they record is not established: the read is
+		 * incomplete, the order or times of the request and its decision do not allow the response, a record of the same request is
+		 * unverified or unusable, or an acceptance names no turn in a shape no writer this read can date. Recorded, never settled.
+		 */
+		| "uncertain";
 	/** 001B-R4 (R3-F02): whether any decision record about it says accepted, whatever `resolution` says. */
 	acceptanceClaimed: boolean;
 	code: string | null;
@@ -159,7 +171,12 @@ export interface EndoNativeEscalationUnmatchedDecisionV0 {
 		| "identity-conflict"
 		| "ambiguous"
 		| "request-not-listed"
-		| "exchange-unestablished";
+		| "exchange-unestablished"
+		/**
+		 * 001B-R7: no request of its id, and its own time or identity would place it before the window or with another instance or
+		 * turn, but the stages an exclusion needs do not all hold (`reasons` says which).
+		 */
+		| "exclusion-unsupported";
 	/**
 	 * 001B-R3 (R2-4): why it is relevant. `window`: recorded in the window; `matching-late`: later, naming the authorised instance and
 	 * the dispatched turn; `uncertain-late`: later, not proven unrelated (its instance or turn, or the dispatched turn, is unknown, or
@@ -167,7 +184,13 @@ export interface EndoNativeEscalationUnmatchedDecisionV0 {
 	 * `time-unreadable`: its time could not be read. A later record of another known instance, or of this instance and another known
 	 * turn, is proven unrelated and not kept here.
 	 */
-	relevance: "window" | "matching-late" | "uncertain-late" | "time-unreadable";
+	relevance: "window" | "matching-late" | "uncertain-late" | "time-unreadable" | "before-window";
+	/**
+	 * 001B-R7: why nothing definitive could be concluded of it (`native-escalation-assessment.ts`, in the contract's words): a
+	 * conflict, a record no writer wrote, incomplete coverage, order or time, or no request to place it. A 001B-R7 `before-window`
+	 * relevance: recorded before the window, and not excludable by that time alone.
+	 */
+	reasons: EndoNativeAssessmentReasonV0[];
 }
 
 export interface EndoNativeEscalationInterpretationV0 {
@@ -187,6 +210,11 @@ export interface EndoNativeEscalationInterpretationV0 {
 	contradictedRequests: number;
 	/** 001B-R4 (R3-F02): listed requests whose decision records differ (`disputed`). */
 	disputedRequests: number;
+	/**
+	 * 001B-R7: resolution records (Codex's notices included) of which nothing definitive could be said: neither established, nor
+	 * excluded for a ground that holds, nor a notice standing alone. Each is kept, on its request's row or on its own.
+	 */
+	unresolvedDecisions: number;
 	/**
 	 * Relevant decisions (never Codex's own `server-resolved` notice) not shown on a listed request: not joined to exactly one request
 	 * of the stream read, or (001B-R4 R3-F03) joined to one that is not listed.
@@ -225,6 +253,9 @@ export interface EndoNativeAcceptanceWitnessV0 {
 	 * `established`: on a listed request whose resolution is `operator-accepted`; `disputed`: on a disputed listed request;
 	 * `unreadable`: on a listed request whose decision no writer wrote (`decision-unreadable`); `uncertain`: kept on its own in
 	 * `unmatchedDecisions` (the entry with the same `record`); `excluded`: for `exclusion`'s reason, and nothing else.
+	 * 001B-R7: a claim kept on its own (`row` null, with its entry in `unmatchedDecisions`) is `disputed` when a record of its request
+	 * conflicts with it, `unreadable` when it is no record its writer wrote (or is unverified, or not its own), and `uncertain`
+	 * otherwise; on a row, `uncertain` when the row's decision records agree but are not established (`uncertain`). `reasons` says why.
 	 */
 	disposition: "established" | "disputed" | "unreadable" | "uncertain" | "excluded";
 	/**
@@ -240,8 +271,18 @@ export interface EndoNativeAcceptanceWitnessV0 {
 	exclusion: "recorded-before-window" | "proven-unrelated" | "earlier-exchange" | null;
 	/** The index in `requests` of the listed request it is on, for the three dispositions on a request; null otherwise. */
 	row: number | null;
-	/** That request's attribution; `none` off a listed request. */
+	/**
+	 * That request's attribution for an established claim; `none` for every other (001B-R7: an unresolved claim has no decision
+	 * attribution of its own, even on a this-turn request, whose row keeps the request's).
+	 */
 	attribution: "this-turn" | "session" | "none";
+	/** 001B-R7: why it is not established or excluded; empty when it is. */
+	reasons: EndoNativeAssessmentReasonV0[];
+	/**
+	 * 001B-R7: the requests that match it on every field the writer copies, both records valid: a local association, shown when order,
+	 * coverage or time cannot support a conclusion. Never a pointer to its request; `row` is the row it is shown on.
+	 */
+	associations: EndoNativeRecordOccurrenceV0[];
 }
 
 /** 001B-R6 (F04): a record's place in the read: its stream (the sealed legacy log, or the attachment's own) and its position there. */
@@ -274,32 +315,13 @@ export const ENDO_NATIVE_INTERPRETATION_NOT_READ_V0: EndoNativeEscalationInterpr
 	malformedResolutions: 0,
 	contradictedRequests: 0,
 	disputedRequests: 0,
+	unresolvedDecisions: 0,
 	unmatchedDecisions: [],
 	decisionAccount: { records: 0, onListedRows: 0, standalone: 0, notices: 0, beforeWindow: 0, provenUnrelated: 0 },
 	acceptanceWitnesses: [],
 	acceptanceAccount: { claims: 0, established: 0, disputed: 0, unreadable: 0, uncertain: 0, excluded: 0 },
 };
 
-/** 001B-R5 (R4-4): every scope the adapter's acceptance carries (`EndoDevelopNativeApprovalOutcomeV0`, since `b28292b6f3`). */
-const ACCEPTED_SCOPES: ReadonlySet<unknown> = new Set(["once", "session", "policy-amendment"]);
-/**
- * 001B-R5 (R4-2, I8): every field the adapter copies from one parsed request into both its request and its resolution records (since
- * `b28292b6f3`; the request thread and the turn's marker since 001B-R2 and 001B-R4, on both alike).
- */
-const COPIED_FIELDS = [
-	"instanceId",
-	"threadId",
-	"requestThreadId",
-	"requestThreadIdLossy",
-	"turnId",
-	"turnIdLossy",
-	"itemId",
-	"requestId",
-	"nativeMethod",
-	"approvalKind",
-] as const;
-/** 001B-R5 (R4-3): the identity fields two records about one request must not disagree on, where both know them. */
-const SHARED_IDENTITY_FIELDS = COPIED_FIELDS.filter((k) => k !== "instanceId" && k !== "requestId");
 /** 001B-R5 (R4-1, I8): an identifier only when its writer could have kept it exactly; empty, padded or over-long is none. */
 const usableId = (v: unknown): string | null => {
 	const x = codexExactIdentityV0(v);
@@ -434,42 +456,12 @@ export function readEndoNativeEscalationRequestsV0(args: {
 	/** The turn a record names, only when it is a usable identifier and its run coordinate agrees: a contradicted turn proves nothing. */
 	const knownTurnOf = (e: EndoEventV0, p: Record<string, unknown>): string | null =>
 		turnOf(e, p) === "agrees" ? str(p.turnId) : null;
-	// 001B-R6 (F01, F02, I8): whether every field of a record is one its writer writes (develop-adapter.ts since `b28292b6f3`): its
-	// event coordinates are the ones its payload gives; it names a usable instance and a request id the parser encodes; a session
-	// thread and a turn, each usable or null (a lossy marker only beside a null); a request thread, when it has one (records before
-	// 001B-R2 have none), usable or null, or null beside a lossy marker; an item, usable or null; a method and a kind; and a request
-	// whether it proposes broadening. Only such a record proves anything irrelevant; nothing here makes a record relevant.
-	const nullOrUsable = (v: unknown) => v === null || usableId(v) !== null;
-	const fieldsWritten = (e: EndoEventV0, p: Record<string, unknown>, kind: "request" | "decision"): boolean => {
-		if (!sessionCoordinateAgrees(e, p) || !runCoordinateAgrees(e, p)) return false;
-		if (usableId(p.instanceId) === null || codexRequestIdIdentityV0(p.requestId) === null) return false;
-		if (!("threadId" in p) || !nullOrUsable(p.threadId)) return false;
-		if (
-			"requestThreadIdLossy" in p
-				? p.requestThreadIdLossy !== true || p.requestThreadId !== null
-				: "requestThreadId" in p && !nullOrUsable(p.requestThreadId)
-		)
-			return false;
-		if (
-			!("turnId" in p) ||
-			("turnIdLossy" in p ? p.turnIdLossy !== true || p.turnId !== null : !nullOrUsable(p.turnId))
-		)
-			return false;
-		if (!("itemId" in p) || !nullOrUsable(p.itemId)) return false;
-		if (typeof p.nativeMethod !== "string" || typeof p.approvalKind !== "string") return false;
-		return kind === "decision" || typeof p.proposesBroadening === "boolean";
-	};
-	/** 001B-R6 (F01): a request as its writer records it: a runtime fact, every field written. */
-	const requestWritten = (e: EndoEventV0, p: Record<string, unknown>) =>
-		e.source === "runtime-fact" && fieldsWritten(e, p, "request");
 	// 001B-R2 (A4) / 001B-R3 (R2-4) / 001B-R4 (R3-F03): why a record matters to this dispatch, or why it does not. In the window it
 	// matters. Later, it is proven unrelated only by a known other instance, or by this instance with a known turn other than a known
 	// dispatched turn; a missing or contradicted coordinate on either side proves nothing, so the record stays, as uncertain.
-	// 001B-R5 (R4-1, I8): a negative claim needs what a positive one needs. Only a record its writer could have written
-	// (`writerValid`), whose event coordinates are the ones its payload gives, and whose instance (and turn, where it is the proof) is
-	// a usable identifier proves anything. An unknown instance is never another one. 001B-R6 (F02): `writerValid` now covers every
-	// field (`fieldsWritten`); a decision so proven is still checked against the records of its own request, below.
-	type PlacementV0 = EndoNativeEscalationUnmatchedDecisionV0["relevance"] | "before-window" | "proven-unrelated";
+	// 001B-R7: this is the record's placement alone, which decides what is listed and how a kept record is described. Whether a
+	// record is excluded is the assessment's (`assessEndoNativeApprovalRecordsV0`), which needs every stage, not a placement.
+	type PlacementV0 = EndoNativeEscalationUnmatchedDecisionV0["relevance"] | "proven-unrelated";
 	const placementOf = (at: number, e: EndoEventV0, p: Record<string, unknown>, writerValid: boolean): PlacementV0 => {
 		if (!Number.isFinite(at)) return "time-unreadable";
 		if (at < args.fromMs) return "before-window";
@@ -482,7 +474,7 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		if (turnId !== null && args.turnId !== null && turnId !== args.turnId) return "proven-unrelated";
 		return turnId !== null && turnId === args.turnId ? "matching-late" : "uncertain-late";
 	};
-	const relevant = (placement: PlacementV0): placement is EndoNativeEscalationUnmatchedDecisionV0["relevance"] =>
+	const relevant = (placement: PlacementV0): boolean =>
 		placement !== "before-window" && placement !== "proven-unrelated";
 	// 001B-R3 (R2-1) / 001B-R4 (R3-F01, I2): the raw thread the authorisation names, from its key alone. A coordinate is the thread
 	// itself when the thread is in the coordinate alphabet, and a hash otherwise; a hash-form coordinate is also the coordinate of the
@@ -521,7 +513,7 @@ export function readEndoNativeEscalationRequestsV0(args: {
 	};
 	// 001B-R3 (R2-3) / 001B-R4 (R3-F02): a decision joins a request only if every coordinate both of them know agrees, in their
 	// payloads and in their events, and its own event agrees with its payload. A field one of them lacks (an older record) is not a
-	// disagreement.
+	// disagreement. 001B-R7: a join places a decision on a request's row; what may be said of it there is the assessment's.
 	const agrees = (a: unknown, b: unknown) => str(a) === null || str(b) === null || str(a) === str(b);
 	const consistent = (q: SeenRequestV0, e: EndoEventV0, r: Record<string, unknown>): boolean =>
 		sessionCoordinateAgrees(e, r) &&
@@ -542,64 +534,51 @@ export function readEndoNativeEscalationRequestsV0(args: {
 	// 001B-R4 (R3-F02): what a resolution record is, by its writers. Codex's own notice is a runtime fact: a cancellation with the
 	// `server-resolved` code and no reply (since `7d01719597`). Every adapter decision is an authority decision: an acceptance (no
 	// code) or a decline or cancellation with its code. Anything else, including a notice's code on any other record, is malformed.
-	const shapeOf = (e: EndoEventV0, p: Record<string, unknown>): "notice" | "decision" | "malformed" => {
-		if (p.code === "server-resolved")
-			return e.source === "runtime-fact" &&
-				p.resolution === "cancelled" &&
-				!("reply" in p) &&
-				sessionCoordinateAgrees(e, p) &&
-				runCoordinateAgrees(e, p)
-				? "notice"
-				: "malformed";
-		if (e.source !== "authority-decision") return "malformed";
-		// 001B-R5 (R4-4): a reply, when there is one, is one the adapter writes; it may be absent (records before replies were kept).
-		if ("reply" in p && p.reply !== "sent" && p.reply !== "not-sent") return "malformed";
-		// 001B-R5 (R4-4): an acceptance carries a scope its writer writes, and no code.
-		if (p.resolution === "accepted") return !("code" in p) && ACCEPTED_SCOPES.has(p.scope) ? "decision" : "malformed";
-		if (p.resolution === "declined" || p.resolution === "cancelled")
-			return typeof p.code === "string" ? "decision" : "malformed";
-		return "malformed";
-	};
+	// 001B-R7: a resolution record's shape is its assessment's validity stage, and nothing else: Codex's notice or an adapter
+	// decision when its writer could have written it, malformed otherwise (before R7 a looser check here admitted scopes and codes
+	// no Codex writer writes).
+	const shapeOf = (a: EndoNativeRecordAssessmentV0): "notice" | "decision" | "malformed" =>
+		!a.writerShape ? "malformed" : a.role === "notice" ? "notice" : "decision";
 	/** A join key only of usable identifiers: an empty or padded instance, or a request id the parser does not encode, joins nothing. */
 	const keyOfRecord = (p: Record<string, unknown>): string | null => {
 		const instanceId = usableId(p.instanceId);
 		const requestId = codexRequestIdIdentityV0(p.requestId);
 		return instanceId === null || requestId === null ? null : keyOf(instanceId, requestId);
 	};
-	// 001B-R4 (R3-F02) / 001B-R5 (R4-3, I4): two records about one request that cannot both describe it: an identity field both know
-	// differs, or an event coordinate. A field one of them lacks is no conflict on its own.
 	interface RecordReadV0 {
 		event: EndoEventV0;
 		payload: Record<string, unknown>;
 	}
-	const known = (v: unknown) => v !== null && v !== undefined;
-	const differ = (a: unknown, b: unknown) => known(a) && known(b) && a !== b;
-	const contradict = (a: RecordReadV0, b: RecordReadV0) =>
-		SHARED_IDENTITY_FIELDS.some((k) => differ(a.payload[k], b.payload[k])) ||
-		differ(a.event.coordinates?.sessionId, b.event.coordinates?.sessionId) ||
-		differ(a.event.coordinates?.runId, b.event.coordinates?.runId);
+	// 001B-R7: every native approval record of the stream read, assessed in five stages before anything is listed or joined
+	// (`native-escalation-assessment.ts`). The read covers what it must only when the stream is `read`: the attachment's own
+	// stream there, discovery and the commitment inventory complete, every record verified.
+	const approvals = found.events.filter((r) => r.event.kind === REQUESTED || r.event.kind === RESOLVED);
+	const assessed = assessEndoNativeApprovalRecordsV0(approvals, {
+		instanceId: args.instanceId,
+		turnId: args.turnId,
+		authorisedThread,
+		fromMs: args.fromMs,
+		toMs: args.toMs,
+		complete: found.stream === "read",
+	});
+	const assessmentOf = new Map(approvals.map((r, i) => [r.event, assessed[i] as EndoNativeRecordAssessmentV0]));
+	const assessmentFor = (e: EndoEventV0) => assessmentOf.get(e) as EndoNativeRecordAssessmentV0;
+	const occurrenceOf = (j: number): EndoNativeRecordOccurrenceV0 => {
+		const r = approvals[j] as (typeof approvals)[number];
+		return { stream: r.stream, position: r.position };
+	};
+	const unresolved = (a: EndoNativeRecordAssessmentV0) =>
+		ENDO_NATIVE_UNRESOLVED_DISPOSITIONS_V0.has(a.disposition ?? "");
 	const interpretation = {
 		malformedRequests: 0,
 		malformedResolutions: 0,
 		contradictedRequests: 0,
 		disputedRequests: 0,
+		unresolvedDecisions: 0,
 		unmatchedDecisions: [] as EndoNativeEscalationUnmatchedDecisionV0[],
 		decisionAccount: { records: 0, onListedRows: 0, standalone: 0, notices: 0, beforeWindow: 0, provenUnrelated: 0 },
 	};
 	const witnesses: EndoNativeAcceptanceWitnessV0[] = [];
-	// 001B-R6 (F01): append order. Within a stream it is the order the records were written in; across a migration the sealed legacy
-	// log precedes the attachment stream. Nothing in the native stream records the authorisation, so no order places a record before
-	// the window: a record's time does. Order can only contradict a time: a record appended after one whose time is in or after the
-	// window is not shown, by order, to have come before it. `firstInWindow` is the first such record.
-	let firstInWindow = Number.POSITIVE_INFINITY;
-	for (const [index, { event: e }] of found.events.entries()) {
-		if (e.kind !== REQUESTED && e.kind !== RESOLVED) continue;
-		const at = Date.parse(e.at);
-		if (Number.isFinite(at) && at >= args.fromMs) {
-			firstInWindow = index;
-			break;
-		}
-	}
 	// Every request in the stream read, at any time: a decision whose request came before the window is not an orphan.
 	interface SeenRequestV0 extends RecordReadV0 {
 		at: number;
@@ -607,21 +586,11 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		requestId: string | null;
 		/** Whether it is listed: in the window, or later and naming the authorised instance and the dispatched turn. */
 		listed: boolean;
-		/** 001B-R6 (F01): its place in append order, and whether it is a request as its writer records it. */
-		index: number;
-		written: boolean;
+		assessment: EndoNativeRecordAssessmentV0;
 	}
 	const seen: SeenRequestV0[] = [];
 	const byKey = new Map<string, SeenRequestV0[]>();
-	// 001B-R6 (F02): every decision record of each usable request key, to check a decision against before it is proven unrelated.
-	const decisionsByKey = new Map<string, (RecordReadV0 & { index: number })[]>();
-	for (const [index, { event: e, verified }] of found.events.entries()) {
-		if (e.kind === RESOLVED) {
-			const key = keyOfRecord(payloadOf(e));
-			if (key !== null)
-				decisionsByKey.set(key, [...(decisionsByKey.get(key) ?? []), { event: e, payload: payloadOf(e), index }]);
-			continue;
-		}
+	for (const { event: e, verified } of found.events) {
 		if (e.kind !== REQUESTED) continue;
 		const p = payloadOf(e);
 		const at = Date.parse(e.at);
@@ -629,74 +598,42 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		const instanceId = str(p.instanceId);
 		const bound = args.turnId !== null && str(p.turnId) === args.turnId && instanceId === args.instanceId;
 		const listed = Number.isFinite(at) && requestId !== null && at >= args.fromMs && (at <= args.toMs || bound);
-		const q: SeenRequestV0 = {
-			event: e,
-			payload: p,
-			at,
-			verified,
-			requestId,
-			listed,
-			index,
-			written: requestWritten(e, p),
-		};
+		const q: SeenRequestV0 = { event: e, payload: p, at, verified, requestId, listed, assessment: assessmentFor(e) };
 		seen.push(q);
 		const key = keyOfRecord(p);
 		if (key !== null) byKey.set(key, [...(byKey.get(key) ?? []), q]);
 	}
-	// 001B-R5 (R4-2, I8) / 001B-R6 (F01): whether an earlier request and a decision establish one exchange, so that the request's time
-	// may exclude the decision. Every field of both is one their writers write (the request a runtime fact, the decision an authority
-	// decision), its turn is not marked lossy, and every field the writer copies into both is the same, presence included. It is the
-	// only request of its id that could be the decision's (checked by the caller); both are verified; the request was appended before
-	// the decision, at a time not after it, and before anything whose time is in or after the window.
-	const establishes = (
-		q: SeenRequestV0,
-		d: RecordReadV0 & { valid: boolean; verified: boolean; index: number; at: number },
-	): boolean =>
-		d.valid &&
-		q.written &&
-		q.payload.turnIdLossy !== true &&
-		COPIED_FIELDS.every((k) => k in q.payload === k in d.payload && q.payload[k] === d.payload[k]) &&
-		q.verified &&
-		d.verified &&
-		q.index < d.index &&
-		q.at <= d.at &&
-		q.index < firstInWindow;
 	const reply = (p: Record<string, unknown>): EndoNativeEscalationRequestViewV0["reply"] =>
 		p.reply === "sent" ? "sent" : p.reply === "not-sent" ? "not-sent" : "not-recorded";
 	interface JoinedV0 extends RecordReadV0 {
 		shape: ReturnType<typeof shapeOf>;
 		ordinal: number;
 		occurrence: EndoNativeRecordOccurrenceV0;
+		assessment: EndoNativeRecordAssessmentV0;
 	}
 	const joined = new Map<SeenRequestV0, JoinedV0[]>();
 	const account = interpretation.decisionAccount;
 	let ordinal = -1;
-	for (const [index, { event: e, verified, stream, position }] of found.events.entries()) {
+	for (const { event: e, stream, position } of found.events) {
 		if (e.kind !== RESOLVED) continue;
 		ordinal += 1;
 		account.records += 1;
 		const p = payloadOf(e);
 		const id = str(p.requestId);
 		const at = Date.parse(e.at);
-		const shape = shapeOf(e, p);
-		// 001B-R6 (F02): a decision its writer could have written, every field included; an acceptance only on the owned-thread path
-		// (its session thread known, and the thread its request named, when kept, that thread).
-		const valid =
-			shape === "decision" &&
-			fieldsWritten(e, p, "decision") &&
-			(p.resolution !== "accepted" ||
-				(usableId(p.threadId) !== null &&
-					!("requestThreadIdLossy" in p) &&
-					(!("requestThreadId" in p) || p.requestThreadId === p.threadId)));
-		const placement = placementOf(at, e, p, valid);
+		const a = assessmentFor(e);
+		const shape = shapeOf(a);
+		if (unresolved(a)) interpretation.unresolvedDecisions += 1;
+		const placement = placementOf(at, e, p, a.writerShape);
 		const instanceId = str(p.instanceId);
 		const key = keyOfRecord(p);
 		const candidates = key === null ? [] : (byKey.get(key) ?? []);
 		const matches = candidates.filter((q) => consistent(q, e, p));
 		const occurrence = { stream, position };
-		// 001B-R5 (I3): each acceptance claim gets its own witness, wherever the record goes.
+		// 001B-R5 (I3): each acceptance claim gets its own witness, wherever the record goes. 001B-R7: with the reasons it is not
+		// definitive, and the requests that match it field for field, whatever is concluded.
 		const witness = (
-			disposition: "uncertain" | "excluded",
+			disposition: "disputed" | "unreadable" | "uncertain" | "excluded",
 			exclusion: EndoNativeAcceptanceWitnessV0["exclusion"] = null,
 		) => {
 			if (p.resolution === "accepted")
@@ -710,6 +647,8 @@ export function readEndoNativeEscalationRequestsV0(args: {
 					exclusion,
 					row: null,
 					attribution: "none",
+					reasons: [...a.reasons],
+					associations: a.associations.map(occurrenceOf),
 				});
 		};
 		const [match] = matches;
@@ -720,9 +659,22 @@ export function readEndoNativeEscalationRequestsV0(args: {
 			(relevant(placement) || unique?.listed === true)
 		)
 			interpretation.malformedResolutions += 1;
+		// 001B-R7: excluded only for a ground that holds when every stage is met: the record recorded before the window, answering
+		// an earlier request as one exchange, or proven another instance's or turn's, each with complete coverage, valid and
+		// consistent records of its request, and order and time that allow it. The first ground holding is the one counted.
+		if (a.disposition === "excluded") {
+			const [ground] = a.proofs;
+			if (ground === "proven-unrelated") account.provenUnrelated += 1;
+			else account.beforeWindow += 1;
+			witness("excluded", ground ?? null);
+			continue;
+		}
 		if (unique?.listed === true) {
 			// Its witness, if it claims acceptance, is written with the request's row, below.
-			joined.set(unique, [...(joined.get(unique) ?? []), { event: e, payload: p, shape, ordinal, occurrence }]);
+			joined.set(unique, [
+				...(joined.get(unique) ?? []),
+				{ event: e, payload: p, shape, ordinal, occurrence, assessment: a },
+			]);
 			account.onListedRows += 1;
 			continue;
 		}
@@ -731,69 +683,33 @@ export function readEndoNativeEscalationRequestsV0(args: {
 			account.notices += 1;
 			continue;
 		}
-		// 001B-R6 (F02): its own identity proves a decision unrelated only if nothing recorded of its own request (the same usable
-		// instance and request id) contradicts it: a request it could not answer, or a decision naming another turn, item, thread or
-		// session. Two records of one request that disagree cannot both be right, and either may be this dispatch's.
-		const conflicted =
-			placement === "proven-unrelated" &&
-			key !== null &&
-			(candidates.some((q) => !consistent(q, e, p)) ||
-				(decisionsByKey.get(key) ?? []).some((o) => o.index !== index && contradict(o, { event: e, payload: p })));
-		// 001B-R4 (R3-F03, I3): a decision that answers a request not listed stays as relevant as either record makes it: excluded
-		// only when the decision is, or when the request is proven unrelated and the decision is not in the window.
-		let relevance: EndoNativeEscalationUnmatchedDecisionV0["relevance"];
+		// 001B-R4 (R3-F03, I3) / 001B-R7: kept, with what it is to the requests of its id and why it may concern this dispatch.
+		const conflicting = a.reasons.some(
+			(x) => x === "identity-conflict" || x === "outcome-conflict" || x === "session-conflict",
+		);
 		let cause: EndoNativeEscalationUnmatchedDecisionV0["cause"];
-		if (placement === "before-window") {
-			account.beforeWindow += 1;
-			witness("excluded", "recorded-before-window");
-			continue;
-		}
-		if (placement === "proven-unrelated" && !conflicted) {
-			account.provenUnrelated += 1;
-			witness("excluded", "proven-unrelated");
-			continue;
-		}
-		if (placement === "proven-unrelated") {
-			relevance = "uncertain-late";
-			cause = "identity-conflict";
-		} else if (unique !== undefined) {
-			const requestPlacement = placementOf(unique.at, unique.event, unique.payload, unique.written);
-			// It answers a request from before the window: the exchange began before the authorisation (001B-R2 A4). 001B-R5 (R4-2,
-			// I8): only when the two establish one exchange. A later request proven unrelated excludes nothing on its own: had the two
-			// established one exchange, the decision would carry the same instance and turn and have proven itself unrelated above.
-			// 001B-R6 (F01): and only when that request is the only one of its id that could be the decision's: no other of its
-			// instance (then `unique` would not be), and none whose instance is unknown, which may be this one.
-			const excluding =
-				requestPlacement === "before-window" || (requestPlacement === "proven-unrelated" && placement !== "window");
-			const sole =
-				candidates.length === 1 &&
-				!seen.some(
-					(o) => o !== unique && str(o.payload.requestId) === id && usableId(o.payload.instanceId) === null,
-				);
-			if (
-				requestPlacement === "before-window" &&
-				sole &&
-				establishes(unique, { event: e, payload: p, valid, verified, index, at })
-			) {
-				account.beforeWindow += 1;
-				witness("excluded", "earlier-exchange");
-				continue;
-			}
-			relevance = placement;
-			cause = excluding ? "exchange-unestablished" : "request-not-listed";
-		} else {
-			relevance = placement;
+		if (key === null) cause = "identity-unusable";
+		else if (unique !== undefined) {
+			// It answers a request not listed. 001B-R5 (R4-2): from before the window (or a later one of another instance or turn), the
+			// two would have to establish one exchange to exclude it; they do not.
+			const requestPlacement = placementOf(unique.at, unique.event, unique.payload, unique.assessment.writerShape);
 			cause =
-				key === null
-					? "identity-unusable"
-					: candidates.length === 0
-						? "no-request"
-						: matches.length === 0
-							? "identity-conflict"
-							: "ambiguous";
-		}
+				requestPlacement === "before-window" || (requestPlacement === "proven-unrelated" && placement !== "window")
+					? "exchange-unestablished"
+					: "request-not-listed";
+		} else if (candidates.length === 0)
+			// 001B-R7: a decision whose own time or identity would exclude it, which the stages do not let it be.
+			cause =
+				placement === "before-window" || placement === "proven-unrelated"
+					? conflicting
+						? "identity-conflict"
+						: "exclusion-unsupported"
+					: "no-request";
+		else cause = matches.length === 0 ? "identity-conflict" : "ambiguous";
 		account.standalone += 1;
-		witness("uncertain");
+		// 001B-R7: kept as the assessment says: disputed (a conflict), unreadable (no writer wrote it, or it is not verified or its
+		// own), or uncertain (anything else). Never `excluded` here, and never established without its request's row.
+		witness(a.disposition === "disputed" || a.disposition === "unreadable" ? a.disposition : "uncertain");
 		interpretation.unmatchedDecisions.push({
 			record: e.id,
 			occurrence,
@@ -806,14 +722,16 @@ export function readEndoNativeEscalationRequestsV0(args: {
 			reply: reply(p),
 			attribution: "none",
 			cause,
-			relevance,
+			// 001B-R6 (F02): a later decision whose own identity alone would prove it unrelated is late and possibly this attempt's.
+			relevance: placement === "proven-unrelated" ? "uncertain-late" : placement,
+			reasons: [...a.reasons],
 		});
 	}
 	const requests: EndoNativeEscalationRequestViewV0[] = [];
 	const beyondWindow = { listed: 0, listedThisTurn: 0, listedSession: 0, notListed: 0 };
 	for (const q of seen) {
-		const { event: e, payload: p, at, verified, requestId } = q;
-		const placement = placementOf(at, e, p, q.written);
+		const { event: e, payload: p, at, verified, requestId, assessment } = q;
+		const placement = placementOf(at, e, p, assessment.writerShape);
 		// 001B-R2 (A4): a relevant request that cannot be placed or named is counted, never dropped silently.
 		if (!Number.isFinite(at) || requestId === null) {
 			if (relevant(placement)) interpretation.malformedRequests += 1;
@@ -828,10 +746,13 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		if ((thread === "contradicted" || turn === "contradicted") && relevant(placement))
 			interpretation.contradictedRequests += 1;
 		// 001B-R5 (R4-1, I6): every writer records a usable instance, and a turn that is usable, absent or marked lossy; a relevant
-		// request without them is malformed. It is still listed.
+		// request without them is malformed. It is still listed. 001B-R7: so is one no writer of requests could have written, or a
+		// verified one whose event id or time is not its own.
 		const instanceKnown = usableId(p.instanceId);
 		const turnUnusable = p.turnId !== null && p.turnId !== undefined && usableId(p.turnId) === null;
-		if ((instanceKnown === null || turnUnusable) && relevant(placement)) interpretation.malformedRequests += 1;
+		const notWritten = !assessment.writerShape || (assessment.verifiedPrefix && !assessment.valid);
+		if ((instanceKnown === null || turnUnusable || notWritten) && relevant(placement))
+			interpretation.malformedRequests += 1;
 		const timing: EndoNativeEscalationRequestViewV0["timing"] = at <= args.toMs ? "within-window" : "after-window";
 		if (timing === "after-window") {
 			// 001B-R (F03): a later request naming this instance and turn is still this attempt's; any other later one is counted, not
@@ -843,33 +764,28 @@ export function readEndoNativeEscalationRequestsV0(args: {
 			beyondWindow.listed += 1;
 		}
 		const all = joined.get(q) ?? [];
-		// 001B-R4 (R3-F02, I4): every record about this request is read. Codex's notices aside, the records must all be one valid
-		// decision; records that differ are disputed, whatever their order, and no rule picks one of them.
+		// 001B-R4 (R3-F02, I4): every record about this request is read, and no rule picks one of several that differ. 001B-R7: what
+		// the request's records say is what their assessments say, stage by stage: a conflict (an identity field two of them know
+		// differently, or an outcome, Codex's notices included) is a dispute; a record no writer could have written is unreadable,
+		// whether or not another agrees with it; and agreement settles nothing that the other stages leave unresolved.
 		const decisions = all.filter((r) => r.shape !== "notice");
-		// 001B-R5 (R4-3, I4): the records must also agree with each other, not only each with the request: two that each fit a request
-		// silent on a field can still name different turns or items (`contradict`, above).
-		const mutuallyInconsistent = all.some((a, i) => all.some((b, j) => j > i && contradict(a, b)));
-		const signature = (r: (typeof all)[number]) =>
-			JSON.stringify([
-				r.shape,
-				str(r.payload.resolution),
-				str(r.payload.code),
-				str(r.payload.reply),
-				str(r.payload.scope),
-			]);
-		const signatures = new Set(decisions.map(signature));
 		const [own] = decisions;
 		let resolution: EndoNativeEscalationRequestViewV0["resolution"];
 		let code: string | null = null;
 		if (own === undefined) resolution = all.length > 0 ? "server-resolved-only" : "none-recorded";
-		else if (signatures.size > 1 || mutuallyInconsistent) {
+		else if (all.some((r) => r.assessment.disposition === "disputed")) {
 			resolution = "disputed";
 			interpretation.disputedRequests += 1;
-		} else {
+		} else if (decisions.some((r) => r.shape === "malformed" || !r.assessment.writerShape))
+			// 001B-R3 (R2-3) / 001B-R7: a decision record no writer could have written is unreadable, not a cancellation.
+			resolution = "decision-unreadable";
+		else if (all.some((r) => unresolved(r.assessment)))
+			// 001B-R7: a decision that its stages leave unresolved (coverage, order, time, provenance, an undated writer) is no settled
+			// outcome, refusal or acceptance: what it recorded is kept, as a claim.
+			resolution = "uncertain";
+		else {
 			code = str(own.payload.code);
-			// 001B-R3 (R2-3): a record without a resolution the adapter writes is unreadable, not a cancellation.
-			if (own.shape === "malformed") resolution = "decision-unreadable";
-			else if (own.payload.resolution === "accepted") resolution = "operator-accepted";
+			if (own.payload.resolution === "accepted") resolution = "operator-accepted";
 			else if (code === "reviewer-session-refused") resolution = "policy-refused";
 			else if (own.payload.resolution === "declined" && code === "operator-declined")
 				resolution = "operator-declined";
@@ -878,9 +794,10 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		}
 		const replies = new Set(decisions.map((r) => reply(r.payload)));
 		const [onlyReply] = replies;
-		const bound = args.turnId !== null && turnId === args.turnId && instanceId === args.instanceId;
-		const attribution: EndoNativeEscalationRequestViewV0["attribution"] =
-			bound && thread === "owned" && turn === "agrees" ? "this-turn" : "session";
+		// 001B-R7: this turn's only as a request its writer could have written (so its coordinates agree), verified, of the
+		// authorised instance, both raw threads the authorised one, and naming the dispatched turn: the assessment's attribution.
+		// Such a request's thread is `owned` and its turn `agrees`; the converse does not hold.
+		const attribution = assessment.attribution === "this-turn" ? "this-turn" : "session";
 		if (timing === "after-window") {
 			if (attribution === "this-turn") beyondWindow.listedThisTurn += 1;
 			else beyondWindow.listedSession += 1;
@@ -906,8 +823,8 @@ export function readEndoNativeEscalationRequestsV0(args: {
 			reply: replies.size === 1 && onlyReply !== undefined ? onlyReply : "not-recorded",
 		});
 		// 001B-R5 (I3): each acceptance claim on this request, with what the request's reading made of it. A claim on a request is
-		// never a notice, so the request has a decision: accepted (one valid acceptance, or the same one again), disputed, or
-		// unreadable (an acceptance no writer wrote).
+		// never a notice, so the request has a decision: accepted, disputed, unreadable, or (001B-R7) uncertain. 001B-R7: only an
+		// established claim carries the request's attribution; an unresolved one has none of its own, whatever its row's.
 		for (const r of all)
 			if (r.payload.resolution === "accepted")
 				witnesses.push({
@@ -916,15 +833,18 @@ export function readEndoNativeEscalationRequestsV0(args: {
 					occurrence: r.occurrence,
 					requestId,
 					at: r.event.at,
+					// 001B-R7: established only on an accepted row; otherwise what the assessment says of this record, as off a row.
 					disposition:
 						resolution === "operator-accepted"
 							? "established"
-							: resolution === "disputed"
-								? "disputed"
-								: "unreadable",
+							: r.assessment.disposition === "disputed" || r.assessment.disposition === "unreadable"
+								? r.assessment.disposition
+								: "uncertain",
 					exclusion: null,
 					row: requests.length - 1,
-					attribution,
+					attribution: resolution === "operator-accepted" ? attribution : "none",
+					reasons: [...r.assessment.reasons],
+					associations: r.assessment.associations.map(occurrenceOf),
 				});
 	}
 	witnesses.sort((a, b) => a.ordinal - b.ordinal);
@@ -942,6 +862,7 @@ export function readEndoNativeEscalationRequestsV0(args: {
 							interpretation.malformedResolutions +
 							interpretation.contradictedRequests +
 							interpretation.disputedRequests +
+							interpretation.unresolvedDecisions +
 							interpretation.unmatchedDecisions.length ===
 						0
 							? "complete"
@@ -985,6 +906,8 @@ export function endoNativeEscalationGapsV0(e: EndoNativeEscalationEvidenceV0): s
 	if (e.requests.some((r) => r.turn === "contradicted")) gaps.push("native-request-turn-contradicted");
 	if (e.requests.some((r) => r.turn === "inexact")) gaps.push("native-request-turn-inexact");
 	if (e.requests.some((r) => r.resolution === "disputed")) gaps.push("native-decision-disputed");
+	// 001B-R7: a request whose decision records agree but are not established: recorded, never its settled outcome.
+	if (e.requests.some((r) => r.resolution === "uncertain")) gaps.push("native-decision-unsettled");
 	// 001B-R2 (A4): a verified stream whose native history could not all be interpreted shows nothing about what was not asked.
 	const interpretation = e.interpretation ?? ENDO_NATIVE_INTERPRETATION_NOT_READ_V0;
 	if (interpretation.state === "incomplete") gaps.push("native-evidence-semantically-incomplete");
@@ -998,6 +921,8 @@ export function endoNativeEscalationGapsV0(e: EndoNativeEscalationEvidenceV0): s
 	if (unmatched.some((d) => d.cause === "request-not-listed")) gaps.push("native-decision-of-unlisted-request");
 	// 001B-R5 (R4-2): a decision kept because the earlier or unrelated request it answers does not establish the exchange.
 	if (unmatched.some((d) => d.cause === "exchange-unestablished")) gaps.push("native-decision-exchange-unestablished");
+	// 001B-R7: a decision its own time or identity would exclude, without the evidence an exclusion needs.
+	if (unmatched.some((d) => d.cause === "exclusion-unsupported")) gaps.push("native-decision-exclusion-unsupported");
 	if (unmatched.some((d) => d.relevance === "uncertain-late")) gaps.push("native-decision-relevance-uncertain");
 	if (
 		interpretation.unmatchedDecisions.some((d) => d.resolution === "accepted") &&

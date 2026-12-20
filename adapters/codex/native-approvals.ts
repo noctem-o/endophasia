@@ -150,16 +150,30 @@ const encodedRpcId = (text: string): boolean => {
  * earlier records have no sequence. Such an id is kept exactly whatever it contains (a newline, padding), since it is compared and
  * never displayed raw. An id outside that namespace is held to the exact-identity rule. Null when it is none of these.
  */
-export function codexRequestIdIdentityV0(value: unknown): string | null {
+export function codexRequestIdIdentityV0(value: unknown, o: { readonly sequenced?: boolean } = {}): string | null {
 	if (typeof value !== "string" || value.length === 0) return null;
 	if (!value.startsWith(CODEX_REQUEST_ID_PREFIX)) return codexExactIdentityV0(value).value;
 	const body = value.slice(CODEX_REQUEST_ID_PREFIX.length);
 	if (encodedRpcId(body)) return value;
+	// 001B-R7: `sequenced: false` asks for the encoding before `4328f4b7ee`, which had no sequence.
+	if (o.sequenced === false) return null;
 	const cut = body.lastIndexOf(":");
 	return cut > 0 && safeIntegerText(body.slice(cut + 1), SEQUENCE_TEXT) && encodedRpcId(body.slice(0, cut))
 		? value
 		: null;
 }
+
+/**
+ * 001B-R7: the kind `parseCodexServerRequestV0` gives each method it knows; every other method's kind is `unknown`. A record pairing
+ * a method with another kind is one this parser never wrote.
+ */
+export const CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0: ReadonlyMap<string, EndoAdapterNativeApprovalKindV0> = new Map([
+	["item/commandExecution/requestApproval", "command-execution"],
+	["item/fileChange/requestApproval", "file-change"],
+	["item/permissions/requestApproval", "permissions"],
+	["item/tool/requestUserInput", "user-input"],
+	["mcpServer/elicitation/request", "mcp-elicitation"],
+]);
 
 /**
  * Parse an inbound Codex `ServerRequest` into an `EndoDevelopNativeApprovalRequestV0`.

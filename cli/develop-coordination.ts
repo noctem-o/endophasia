@@ -499,6 +499,11 @@ function assignEvidence(argv: readonly string[]): void {
 								// 001B-R4 (R3-F02): decisions that disagree about one request.
 								(interp.disputedRequests ?? 0) === 0 ? "" : `, ${interp.disputedRequests} DISPUTED request(s)`
 							}${
+								// 001B-R7: decision records of which nothing definitive could be said, wherever they are shown.
+								(interp.unresolvedDecisions ?? 0) === 0
+									? ""
+									: `, ${interp.unresolvedDecisions} decision record(s) UNRESOLVED`
+							}${
 								interp.unmatchedDecisions.some((d) => d.relevance === "uncertain-late")
 									? ", one or more LATE and possibly this attempt's"
 									: ""
@@ -546,14 +551,22 @@ function assignEvidence(argv: readonly string[]): void {
 								u.occurrence?.stream === w.occurrence.stream &&
 								u.occurrence?.position === w.occurrence.position,
 						);
+						// 001B-R7: why a claim is not definitive, in the reading's own words, and the request it matches field for field.
+						const why = (w.reasons ?? []).length === 0 ? "" : `; ${(w.reasons ?? []).join(", ")}`;
+						const matching =
+							(w.associations ?? []).length === 0
+								? ""
+								: `; matches the request at ${(w.associations ?? []).map((o) => `${o.stream}:${o.position}`).join(", ")}`;
 						const detail =
 							w.disposition === "excluded"
 								? ` (${w.exclusion})`
-								: w.disposition === "uncertain"
+								: w.row === null
 									? kept === undefined
-										? ""
-										: ` (${kept.cause}, ${kept.relevance})`
-									: `, on request ${w.row} (${w.attribution})`;
+										? ` (${(w.reasons ?? []).join(", ")})`
+										: ` (${kept.cause}, ${kept.relevance}${why}${matching})`
+									: w.disposition === "established"
+										? `, on request ${w.row} (${w.attribution})`
+										: `, on request ${w.row} (no decision attribution${why}${matching})`;
 						const request = w.requestId === null ? "none" : escapeCodexCommandForDisplayV0(w.requestId);
 						return `               claim ${w.ordinal} at ${w.occurrence.stream}:${w.occurrence.position} (record ${w.record}, request ${request}): ${w.disposition}${detail}`;
 					}),

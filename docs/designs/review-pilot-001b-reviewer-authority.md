@@ -1019,8 +1019,9 @@ fabricated association, and a cause on a kept record that it never checked. The 
 
 Each of Astra's corruptions is a test that must be rejected, with its uncorrupted reading accepted: fake, swap, made-up reason, an
 added reason, erased conflict, fabricated and removed associations, an association on an unresolved claim, false proof, wrong owner,
-a balanced unsupported exclusion, and five fabricated causes. `bare-id` (a malformed companion request) is disputed, and the oracle
-agrees. `legacy-seq` is unreadable, and the oracle now agrees: its unsequenced id holds the RPC string body to 256 units.
+a balanced unsupported exclusion, and five fabricated causes. A malformed companion request is disputed, and the oracle agrees. A
+null-turn exchange whose sequenced RPC string id has a body over 256 units is unreadable, and the oracle now agrees: its unsequenced
+id holds the RPC string body to 256 units.
 
 Strengthening the oracle found two errors in it, both now corrected:
 *   It took a missing thread for another session.
@@ -1041,7 +1042,7 @@ it is now a valid launch key, a session naming no thread, which is what those te
 ### Tests first
 
 `1b70005b22` added the tests and the oracle changes before any production change. At `ae148beece` 30 tests fail:
-*   **16 behavioural:** R7-1 4, R7-2 6, R7-3 3, and the oracle's R7-1, R7-2 and `bare-id` grids 3.
+*   **16 behavioural:** R7-1 4, R7-2 6, R7-3 3, and 3 oracle tests (the R7-1 and R7-2 grids, and a malformed companion request).
 *   **14 on the new interface only:** the context's `session` and `endoCodexAuthorisedSessionV0`, in 11 new direct tests and 3
     existing ones.
 
@@ -1056,19 +1057,21 @@ of an earlier round changed.
 
 ### Verification
 
-*   **Astra's independent domain, replayed privately against the candidate:**
-    *   Grid, history for history: 659 histories and 799 acceptance claims, all aligned.
-    *   Every stage, the partial-prefix assessment, the projection and every claim: no disagreement.
-    *   R7's 20 unsupported exclusions and 20 unsupported establishments, each accounted for. The `barecomp`/`barecompsuffix` claims
-        are disputed (`writer-shape`, `ambiguous-request`, `identity-conflict`). The `low`/`high` ones are unreadable
-        (`writer-shape`). The `badkey`/`badlaunch` ones are uncertain (`invalid-context`).
-    *   The 16 retained-label claims match the reference too.
-    *   The probe was adapted in one place: its direct-assessment context passes the session (`h.auth.source`, `h.auth.session`)
-        where it passed the derived thread. Nothing else in it changed.
-*   **Astra's CLI cases, through the production CLI:** all 19 aligned with the reference. "The decision was made" appears only for
-    the established not-sent case. Her R6/R5/R4 CLI probes and the earlier regressions pass (pairs 7, earlier 17, regression 35).
-*   **Astra's oracle probe:** every corruption is rejected for its own reason. `bare-id` and `legacy-seq` are accepted, and both
-    readings are now right.
+*   **Astra's independent differential domain, replayed privately against the candidate:**
+    *   Every history and every acceptance claim aligned with the frozen reference: at every stage, on the partial-prefix
+        assessment, in the projection and claim by claim.
+    *   Every unsupported exclusion and unsupported establishment R7 reached is now unresolved, with the reference's reasons. It is
+        disputed where a malformed companion request contests the claim (`writer-shape`, `ambiguous-request`, `identity-conflict`),
+        and unreadable where the exchange itself carries a malformed id (`writer-shape`). Under an invalid session key it is
+        uncertain (`invalid-context`). Every claim whose R7 label differed from the reference
+        now matches too.
+    *   The probe needed one adaptation, for the changed interface: its direct-assessment context passes the authorised session
+        where it passed the derived thread.
+    *   The domain's size, its case groups and the replay outputs stay in the private audit package and the private replay.
+*   **Astra's CLI cases, through the production CLI:** all aligned with the reference. "The decision was made" appears only for
+    the established not-sent case. Her earlier CLI probes and regression checks pass.
+*   **Astra's oracle probe:** every corruption is rejected for its own reason. The malformed-companion and long sequenced-id cases
+    are accepted, and both readings are right.
 *   **The frozen candidate runner:** run on the final revision, with the seal checked before and after (see the PR body).
 *   **Suites at `fb4f4af860`:**
     *   Focused (001B, invariants, PTY, coordination CLI): 284/284.
@@ -1115,9 +1118,8 @@ corrects it.
     and the window, and takes the dispatched turn only under a valid session. It still trusts the caller to pass the turn only from
     a recorded transport outcome, bound to that authorisation; the reader's one production caller does so.
 *   The R8 grids are bounded. The identity grid covers five ids in four placements, and the session grid six placements under one
-    invalid key. Astra's 659 histories are the wider check.
-*   The replay used Astra's probe with one adaptation, the context's session. Its direct-assessment context still fixes the
-    instance and the dispatched turn (`a`, `t`) as her probe did.
+    invalid key. Astra's independent domain is the wider check.
+*   The replay used Astra's probe with one adaptation, the context's session. Its other simplifications are hers, unchanged.
 *   The other R7 limitations stand: no clock provenance, the legacy log taken as sealed at migration, no writer revision for
     null-turn acceptances, the I1/I2 grid's time under load, and no live observation. Both live experiments remain blocked.
 
@@ -1131,6 +1133,35 @@ corrects it.
 4.  Check the CLI's not-sent wording against each row resolution.
 5.  Replay the independent domain and the CLI cases, and judge the probe adaptation.
 6.  Rerun the R8 mutants, and judge the controls for P04, P11, P12 and P13.
+
+### Disclosure: private audit details in the first R8 revision
+
+As first pushed, at `a2adcd1b20`, this section published details of Astra's private R7 audit package that belong there and not here:
+*   the size of her independent differential domain;
+*   the number of R7's unsupported exclusions, unsupported establishments and retained-label differences in it;
+*   the labels of its case groups;
+*   her probe's internal field names and fixed context values;
+*   her regression suites' names and test counts.
+
+This revision removes them and keeps each technical statement in general terms, with the contract reasons it rests on. `a2adcd1b20` was not rewritten, so the earlier
+text remains in this branch's Git history, and in any clone, fetch or review of that revision.
+
+Elsewhere on the branch, these remain and are not rewritten:
+*   **Test titles** name the scenario each test restates from Astra's reproductions, as they have since 001B-R2.
+*   **`1b70005b22`'s message** names two oracle probe cases.
+*   **`a2adcd1b20`'s message** says the replay summary held no private data. That was not accurate.
+
+**Assessment.** No genuinely sensitive evidence was exposed. What was published:
+*   aggregate figures;
+*   group labels;
+*   names of internal fields and suites.
+
+None of it is a history, payload, seed, generator, expected label, receipt, hash or path. Nothing of the frozen acceptance
+instrument (its corpus, figures, receipts or seal), the adjudication, or the package locations was published.
+
+The labels do show how the independent domain is partitioned around malformed identities and invalid session keys. That slightly
+weakens the domain as an unseen check for those regions. The public findings and tests already describe the same regions, and the
+frozen instrument is unaffected.
 
 ## Independent audit requirements
 

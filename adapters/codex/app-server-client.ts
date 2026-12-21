@@ -150,9 +150,12 @@ const MAX_METHOD_LENGTH = 128;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** 001B-R6 (F03): the longest string JSON-RPC id the client admits, in UTF-16 code units; any content is admitted. */
+export const CODEX_RPC_STRING_ID_MAX_V0 = 256;
+
 const isRpcId = (value: unknown): value is CodexJsonRpcIdV0 =>
 	(typeof value === "number" && Number.isSafeInteger(value)) ||
-	(typeof value === "string" && value.length > 0 && value.length <= 256);
+	(typeof value === "string" && value.length > 0 && value.length <= CODEX_RPC_STRING_ID_MAX_V0);
 
 const rpcIdKey = (id: CodexJsonRpcIdV0): string => `${typeof id}:${String(id)}`;
 

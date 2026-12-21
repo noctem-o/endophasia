@@ -86,6 +86,11 @@ export interface GitRevisionObserverOptionsV0 {
 	runner?: GitRunnerV0;
 	/** Where the operator's own Git configuration lives (for their ignore file). Default: this process's HOME and XDG_CONFIG_HOME. */
 	env?: { HOME?: string; XDG_CONFIG_HOME?: string };
+	/**
+	 * REVIEW-PILOT-001B: once aborted no further Git process is started, and the running one is killed and reaped by the runner. With
+	 * `idle()` a caller learns when every Git process this observer started has exited.
+	 */
+	signal?: AbortSignal;
 }
 
 const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -140,6 +145,15 @@ export class GitRevisionObserverV0 {
 		this.#git = options.gitPath ?? "git";
 		this.#run = options.runner ?? runGitV0;
 		this.#home = options.env;
+		this.#signal = options.signal;
+	}
+
+	readonly #signal: AbortSignal | undefined;
+	readonly #inFlight = new Set<Promise<unknown>>();
+
+	/** Resolves once no Git process started by this observer is running (REVIEW-PILOT-001B). */
+	async idle(): Promise<void> {
+		while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
 	}
 
 	#read(
@@ -152,11 +166,22 @@ export class GitRevisionObserverV0 {
 		ownPathspecs = false,
 	): Promise<GitRunV0> {
 		const prefix = ownPathspecs ? GIT_PREFIX_V0.filter((flag) => flag !== "--literal-pathspecs") : GIT_PREFIX_V0;
-		return this.#run([...prefix, ...args], {
+		const stopped: GitRunV0 = {
+			code: null,
+			stdout: Buffer.alloc(0),
+			truncated: false,
+			timedOut: false,
+			notFound: false,
+			stderr: "",
+			aborted: true,
+		};
+		if (this.#signal?.aborted === true) return Promise.resolve(stopped);
+		const run = this.#run([...prefix, ...args], {
 			cwd,
 			env: gitEnvV0(extra, { ...(this.#home === undefined ? {} : { home: this.#home }), readGlobalConfig }),
 			limits: { timeoutMs: GIT_LIMITS_V0.timeoutMs, maxBytes },
 			gitPath: this.#git,
+			...(this.#signal === undefined ? {} : { signal: this.#signal }),
 		}).catch(() => ({
 			code: null,
 			stdout: Buffer.alloc(0),
@@ -165,6 +190,9 @@ export class GitRevisionObserverV0 {
 			notFound: false,
 			stderr: "",
 		}));
+		this.#inFlight.add(run);
+		void run.finally(() => this.#inFlight.delete(run));
+		return run;
 	}
 
 	/**

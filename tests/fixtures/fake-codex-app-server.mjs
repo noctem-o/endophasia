@@ -52,6 +52,20 @@ const record = (entry) => {
 };
 
 const send = (obj) => {
+	// 001B-R2 (A1): server requests whose thread is omitted, or names another thread, whatever their method.
+	if (obj !== null && typeof obj === "object" && "id" in obj && typeof obj.method === "string" && obj.params) {
+		// 001B-R3 (R2-1): the session's own thread, space-padded: a display-sanitised form would trim it into an owned identity.
+		if (scenarios.has("request-thread-padded")) obj = { ...obj, params: { ...obj.params, threadId: ` ${threadId} ` } };
+		// 001B-R4 (R3-F01): the request's turn, space-padded: a trimmed turn would read as the dispatched one.
+		if (scenarios.has("request-turn-padded") && typeof obj.params.turnId === "string")
+			obj = { ...obj, params: { ...obj.params, turnId: ` ${obj.params.turnId} ` } };
+		if (scenarios.has("request-thread-omitted")) {
+			const { threadId: _t, conversationId: _c, ...rest } = obj.params;
+			obj = { ...obj, params: rest };
+		} else if (scenarios.has("request-thread-foreign")) {
+			obj = { ...obj, params: { ...obj.params, threadId: "019a0000-0000-7000-8000-0000000000ff" } };
+		}
+	}
 	process.stdout.write(`${JSON.stringify(obj)}\n`);
 };
 
@@ -246,7 +260,8 @@ function handleMessage(msg) {
 		send({
 			id,
 			result: {
-				thread,
+				// 001B-R4 (R3-F01): a thread id that sanitising would trim; it must not become the session's identity.
+				thread: scenarios.has("thread-id-padded") ? { ...thread, id: ` ${threadId} ` } : thread,
 				model: thread.model,
 				modelProvider: "openai",
 				serviceTier: null,
@@ -395,7 +410,8 @@ function handleMessage(msg) {
 			);
 			return;
 		}
-		send({ id, result: { turn } });
+		// 001B-R4 (R3-F01): a turn id that sanitising would trim; it must not become the dispatched turn.
+		send({ id, result: { turn: scenarios.has("turn-id-padded") ? { ...turn, id: ` ${turn.id} ` } : turn } });
 		send({ method: "turn/started", params: { threadId, turn } });
 
 		if (scenarios.has("foreign-thread-event")) {
@@ -611,6 +627,11 @@ function handleMessage(msg) {
 			runApprovalTurn(turnId);
 			return;
 		}
+		// 001B-R: a command, a file-change and a permissions request on one turn, each sent once the previous one is answered.
+		if (scenarios.has("native-approval-trio")) {
+			runApprovalTrio(turnId);
+			return;
+		}
 
 		// Standard deterministic turn lifecycle with summary-only reasoning, command/file items, and usage.
 		const userText = Array.isArray(params.input) && params.input[0]?.text ? params.input[0].text : "";
@@ -793,6 +814,48 @@ function handleMessage(msg) {
 	}
 
 	send({ id, error: { code: -32601, message: `unknown method: ${method}` } });
+}
+
+function runApprovalTrio(turnId) {
+	const base = `srv-req-${turnSeq}`;
+	const asks = [
+		{
+			id: `${base}-cmd`,
+			method: "item/commandExecution/requestApproval",
+			params: { kind: "command", threadId, turnId, itemId: `${base}-cmd`, command: "touch /tmp/escalated", cwd: "/tmp/fixture" },
+		},
+		{
+			id: `${base}-file`,
+			method: "item/fileChange/requestApproval",
+			params: { threadId, turnId, itemId: `${base}-file`, reason: "edit parser.js", grantRoot: "/tmp/outside-root" },
+		},
+		{
+			id: `${base}-perm`,
+			method: "item/permissions/requestApproval",
+			params: {
+				threadId,
+				turnId,
+				itemId: `${base}-perm`,
+				cwd: "/tmp/fixture",
+				reason: "request network access",
+				permissions: { network: { enabled: true } },
+			},
+		},
+	];
+	const next = (i) => {
+		if (i >= asks.length) {
+			activeTurnId = null;
+			send({
+				method: "turn/completed",
+				params: { threadId, turn: { id: turnId, items: [], itemsView: "complete", status: "completed", error: null } },
+			});
+			return;
+		}
+		pendingServerReqId = asks[i].id;
+		pendingServerResolve = () => next(i + 1);
+		send(asks[i]);
+	};
+	next(0);
 }
 
 function runApprovalTurn(turnId) {

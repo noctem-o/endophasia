@@ -69,6 +69,35 @@ export type EndoAdapterObservationRecorderV0 = "controller" | "operator-cli";
 export const ENDO_ADAPTER_HARNESS_ACCESS_REPORTS_V0 = ["read-only", "writable", "not-reported", "not-sampled"] as const;
 export type EndoAdapterHarnessAccessReportV0 = (typeof ENDO_ADAPTER_HARNESS_ACCESS_REPORTS_V0)[number];
 
+/**
+ * Where `access.harnessReported` came from (REVIEW-PILOT-001B, R02). `codex-thread-start`: Codex's effective policy as its `thread/start`
+ * response gave it, cached by the adapter and re-read here; Codex was not asked again, and a later change to its policy is not seen.
+ * `none`: there was no report to take. Absent on records made before 001B.
+ */
+export const ENDO_ADAPTER_HARNESS_REPORT_BASES_V0 = ["codex-thread-start", "none"] as const;
+export type EndoAdapterHarnessReportBasisV0 = (typeof ENDO_ADAPTER_HARNESS_REPORT_BASES_V0)[number];
+
+/**
+ * Whether the session could accept a native escalation, as the session reported it when this record was made (REVIEW-PILOT-001B). A
+ * report of the session's own fixed mode, not an observation that Codex obeyed it. Absent on records made before 001B.
+ */
+export const ENDO_ADAPTER_NATIVE_ESCALATION_REPORTS_V0 = [
+	"refused-for-session",
+	"operator-decided",
+	"not-reported",
+	"not-sampled",
+] as const;
+export type EndoAdapterNativeEscalationReportV0 = (typeof ENDO_ADAPTER_NATIVE_ESCALATION_REPORTS_V0)[number];
+
+/**
+ * What became of the Git processes this observation started (REVIEW-PILOT-001B). `settled`: the read finished. `stopped-and-reaped`: it
+ * was cut short and every Git process it started directly had exited before the record was made. `not-confirmed`: it was cut short and
+ * that could not be confirmed. `not-run`: no Git was started. Processes a Git process starts itself (a submodule's) are never covered.
+ * Absent on records made before 001B.
+ */
+export const ENDO_ADAPTER_GIT_SETTLEMENTS_V0 = ["settled", "stopped-and-reaped", "not-confirmed", "not-run"] as const;
+export type EndoAdapterGitSettlementV0 = (typeof ENDO_ADAPTER_GIT_SETTLEMENTS_V0)[number];
+
 /** The only value v0 admits: no operating-system boundary that stops writes was observed. Not "absent": unknown is not none. */
 export const ENDO_ADAPTER_OS_ENFORCEMENT_V0 = ["not-established"] as const;
 export type EndoAdapterOsEnforcementV0 = (typeof ENDO_ADAPTER_OS_ENFORCEMENT_V0)[number];
@@ -120,11 +149,14 @@ export interface EndoDevelopAdapterObservationV0 {
 		declared: EndoAccessIntentV0;
 		harnessReported: EndoAdapterHarnessAccessReportV0;
 		osEnforced: EndoAdapterOsEnforcementV0;
+		harnessReportBasis?: EndoAdapterHarnessReportBasisV0;
+		nativeEscalation?: EndoAdapterNativeEscalationReportV0;
 	};
 	observer: { tool: "endo"; version: string };
 	startedAtMs: number;
 	endedAtMs: number;
 	result: EndoObservationResultV0;
+	git?: EndoAdapterGitSettlementV0;
 }
 
 /** One record file: an observation's own bound plus the record's fixed fields. */
@@ -136,7 +168,13 @@ export const ENDO_DEVELOP_ADAPTER_OBSERVATION_MAX_BYTES_V0 =
 const bad = (what: string): never => {
 	throw new EndoInvalidRecordV0(what);
 };
-const closed = (v: unknown, keys: readonly string[], what: string): Record<string, unknown> => {
+const closed = (
+	v: unknown,
+	keys: readonly string[],
+	what: string,
+	/** Members that may be absent (REVIEW-PILOT-001B additions; records made before them lack them). */
+	optional: readonly string[] = [],
+): Record<string, unknown> => {
 	if (
 		typeof v !== "object" ||
 		v === null ||
@@ -144,7 +182,7 @@ const closed = (v: unknown, keys: readonly string[], what: string): Record<strin
 		(Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null)
 	)
 		return bad(`${what} is not an object`);
-	if (endoFirstUnknownKeyV0(v, keys) !== undefined) return bad(`${what} has an unknown member`);
+	if (endoFirstUnknownKeyV0(v, [...keys, ...optional]) !== undefined) return bad(`${what} has an unknown member`);
 	for (const key of keys) if (!Object.hasOwn(v, key)) return bad(`${what} lacks ${key}`);
 	return v as Record<string, unknown>;
 };
@@ -221,6 +259,7 @@ export function validateEndoDevelopAdapterObservationV0(
 			"result",
 		],
 		"adapter observation",
+		["git"],
 	);
 	if (r.schemaVersion !== ENDO_DEVELOP_ADAPTER_OBSERVATION_SCHEMA_V0) bad("schemaVersion is not known");
 	const point = oneOf(r.point, ENDO_ADAPTER_OBSERVATION_POINTS_V0, "point");
@@ -228,7 +267,10 @@ export function validateEndoDevelopAdapterObservationV0(
 	const recorder = ENDO_ADAPTER_OBSERVATION_SHAPES_V0[point][trigger];
 	if (recorder === undefined) bad(`trigger ${trigger} is not admitted at ${point}`);
 	if (r.recordedBy !== recorder) bad(`recordedBy is not ${recorder}`);
-	const access = closed(r.access, ["declared", "harnessReported", "osEnforced"], "access");
+	const access = closed(r.access, ["declared", "harnessReported", "osEnforced"], "access", [
+		"harnessReportBasis",
+		"nativeEscalation",
+	]);
 	const harnessReported = oneOf(
 		access.harnessReported,
 		ENDO_ADAPTER_HARNESS_ACCESS_REPORTS_V0,
@@ -237,6 +279,14 @@ export function validateEndoDevelopAdapterObservationV0(
 	// A process that holds no harness cannot have sampled one; a controller that holds one never records "not-sampled".
 	if ((recorder === "operator-cli") !== (harnessReported === "not-sampled"))
 		bad("access.harnessReported does not match its recorder");
+	// REVIEW-PILOT-001B: the same rule for the session's escalation mode and the report's basis.
+	if (
+		access.nativeEscalation !== undefined &&
+		(recorder === "operator-cli") !== (access.nativeEscalation === "not-sampled")
+	)
+		bad("access.nativeEscalation does not match its recorder");
+	if (recorder === "operator-cli" && access.harnessReportBasis !== undefined && access.harnessReportBasis !== "none")
+		bad("access.harnessReportBasis does not match its recorder");
 	const observer = closed(r.observer, ["tool", "version"], "observer");
 	if (observer.tool !== "endo") bad("observer.tool is not endo");
 	const startedAtMs = stamp(r.startedAtMs, "startedAtMs");
@@ -263,10 +313,29 @@ export function validateEndoDevelopAdapterObservationV0(
 			declared: oneOf(access.declared, ENDO_ACCESS_INTENTS_V0, "access.declared"),
 			harnessReported,
 			osEnforced: oneOf(access.osEnforced, ENDO_ADAPTER_OS_ENFORCEMENT_V0, "access.osEnforced"),
+			...(access.harnessReportBasis === undefined
+				? {}
+				: {
+						harnessReportBasis: oneOf(
+							access.harnessReportBasis,
+							ENDO_ADAPTER_HARNESS_REPORT_BASES_V0,
+							"access.harnessReportBasis",
+						),
+					}),
+			...(access.nativeEscalation === undefined
+				? {}
+				: {
+						nativeEscalation: oneOf(
+							access.nativeEscalation,
+							ENDO_ADAPTER_NATIVE_ESCALATION_REPORTS_V0,
+							"access.nativeEscalation",
+						),
+					}),
 		},
 		observer: { tool: "endo", version: matching(observer.version, /^[0-9A-Za-z.+-]{1,64}$/, "observer.version") },
 		startedAtMs,
 		endedAtMs,
 		result: validateEndoObservationResultV0(r.result, sha256),
+		...(r.git === undefined ? {} : { git: oneOf(r.git, ENDO_ADAPTER_GIT_SETTLEMENTS_V0, "git") }),
 	};
 }

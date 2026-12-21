@@ -13,6 +13,7 @@
  * of a live session. These commands are not exposed to the Coordinator, whose only tool reads status.
  */
 
+import { escapeCodexCommandForDisplayV0 } from "../adapters/codex/native-approvals.ts";
 import { DevelopCoordinationGitV0, resolveProtectedCandidateV0 } from "../adapters/develop/coordination.ts";
 import {
 	endoAdapterRecordReferenceV0,
@@ -20,6 +21,7 @@ import {
 	readEndoAdapterDispatchEvidenceV0,
 	recordEndoAfterRunObservationV0,
 } from "../adapters/develop/dispatch-observations.ts";
+import { ENDO_NATIVE_SETTLED_RESOLUTIONS_V0 } from "../adapters/develop/native-escalation-evidence.ts";
 import { ENDO_ATTEMPT_ID_PATTERN_V0 } from "../protocol/develop-attempts.ts";
 import {
 	ENDO_ACCESS_INTENTS_V0,
@@ -453,6 +455,9 @@ function assignEvidence(argv: readonly string[]): void {
 					: null,
 				p.binding === "assignment-unverified" ? "assignment unreadable: only the authorisation was checked" : null,
 				p.workspace === "differs" ? "another worktree" : null,
+				// 001B-R (F06): a Git read given up on whose child was not confirmed stopped may have run beside the send.
+				p.git === "not-confirmed" ? "Git NOT CONFIRMED STOPPED: the read may have run alongside the send" : null,
+				p.git === "stopped-and-reaped" ? "Git stopped and reaped (the direct child only)" : null,
 			].filter((n) => n !== null);
 			return `${p.point}: ${p.record}${notes.length === 0 ? "" : ` (${notes.join("; ")})`}`;
 		})
@@ -462,6 +467,126 @@ function assignEvidence(argv: readonly string[]): void {
 		evidence.agentReported.state === "read"
 			? `${evidence.agentReported.reviews.length} advisory review(s)`
 			: `reviews ${evidence.agentReported.state === "unreadable" ? "UNREADABLE" : "NOT READ"} (${evidence.agentReported.reviews.length} read)`;
+	const native = evidence.nativeEscalation;
+	const nativeCounts = new Map<string, number>();
+	for (const r of native.requests) nativeCounts.set(r.resolution, (nativeCounts.get(r.resolution) ?? 0) + 1);
+	// 001B-R (F06, F03, F01): a reply not handed to the connection, a request after the window, and why a stream is not whole, each said.
+	// 001B-R8 (R7-3): a reply not sent is a decision made, Codex not told, only on a row whose decision is settled; on any other it is a
+	// recorded field of records whose decision is not established, and is said so.
+	const notSent = native.requests.filter(
+		(r) => r.reply === "not-sent" && ENDO_NATIVE_SETTLED_RESOLUTIONS_V0.has(r.resolution),
+	).length;
+	const notSentUnsettled = native.requests.filter(
+		(r) => r.reply === "not-sent" && !ENDO_NATIVE_SETTLED_RESOLUTIONS_V0.has(r.resolution),
+	).length;
+	// 001B-R2 (A3): late rows split by attribution, as the structured counts are.
+	const lateThisTurn = native.beyondWindow.listedThisTurn;
+	const lateSession = native.beyondWindow.listedSession;
+	const lateEnd = native.window?.end === "after-run-observation" ? "after-run observation" : "read";
+	const interp = native.interpretation;
+	const excludedAcceptances = (interp.acceptanceWitnesses ?? []).filter((w) => w.disposition === "excluded");
+	const excludedReasons = new Map<string, number>();
+	for (const w of excludedAcceptances)
+		if (w.exclusion !== null) excludedReasons.set(w.exclusion, (excludedReasons.get(w.exclusion) ?? 0) + 1);
+	const nativeLine =
+		native.stream === "not-read"
+			? "not read (no Codex authorisation)"
+			: `session ${native.session}; ${native.requests.length} request(s)${
+					native.requests.length === 0 ? "" : ` (${[...nativeCounts].map(([k, n]) => `${n} ${k}`).join(", ")})`
+				}${notSent === 0 ? "" : `; ${notSent} REPLY NOT SENT (the decision was made, Codex was not told)`}${
+					notSentUnsettled === 0
+						? ""
+						: `; ${notSentUnsettled} request(s) whose decision is UNSETTLED record a reply not sent (a recorded field: no decision is established)`
+				}${
+					lateThisTurn === 0 ? "" : `; ${lateThisTurn} on this turn AFTER the ${lateEnd}`
+				}${lateSession === 0 ? "" : `; ${lateSession} session-level (not attributable to this turn) AFTER the ${lateEnd}`}${
+					// 001B-R2 (A4): a verified stream whose history could not all be interpreted.
+					interp.state !== "incomplete"
+						? ""
+						: `; HISTORY INCOMPLETE (${interp.malformedRequests} malformed request record(s), ${interp.malformedResolutions} malformed resolution record(s), ${interp.unmatchedDecisions.length} decision(s) not shown on a listed request${
+								interp.contradictedRequests === 0
+									? ""
+									: `, ${interp.contradictedRequests} request(s) whose thread contradicts the authorisation or whose coordinates contradict their record`
+							}${
+								// 001B-R4 (R3-F02): decisions that disagree about one request.
+								(interp.disputedRequests ?? 0) === 0 ? "" : `, ${interp.disputedRequests} DISPUTED request(s)`
+							}${
+								// 001B-R7: decision records of which nothing definitive could be said, wherever they are shown.
+								(interp.unresolvedDecisions ?? 0) === 0
+									? ""
+									: `, ${interp.unresolvedDecisions} decision record(s) UNRESOLVED`
+							}${
+								interp.unmatchedDecisions.some((d) => d.relevance === "uncertain-late")
+									? ", one or more LATE and possibly this attempt's"
+									: ""
+							}${
+								// 001B-R4 (I3): an acceptance claimed off a listed request, or inside a disputed one, is said. 001B-R5 (R4-4): or
+								// inside an unreadable one: any acceptance claim the counts above do not already show as accepted.
+								interp.unmatchedDecisions.some((d) => d.resolution === "accepted") ||
+								native.requests.some(
+									(r) => r.resolution !== "operator-accepted" && r.acceptanceClaimed === true,
+								)
+									? ", one or more ACCEPTED"
+									: ""
+							}): the list does not show what was or was not asked`
+				}${
+					// 001B-R5 (R4-2, I3): acceptances excluded for a stated reason are counted apart from ordinary excluded records.
+					excludedAcceptances.length === 0
+						? ""
+						: `; ${excludedAcceptances.length} acceptance record(s) EXCLUDED (${[...excludedReasons]
+								.map(([k, n]) => `${n} ${k}`)
+								.join(", ")}): judged another exchange's or before the window, not shown`
+				}${
+					native.beyondWindow.notListed === 0
+						? ""
+						: `; ${native.beyondWindow.notListed} later session-level request(s) not listed`
+				}${
+					native.stream === "read"
+						? ""
+						: `; stream ${native.stream.toUpperCase()} (${native.streamReasons.join(", ")}): the list may be missing requests`
+				}; a refusal does not show nothing was written`;
+	// 001B-R6 (F04): every acceptance claim by disposition, and each claim on its own line (its place in the read, its record, its
+	// request, and what became of it), so that no claim is added or resolved without the reading changing. A request id may hold any
+	// character the RPC client admits, so it is shown escaped.
+	const claimsRead = interp.acceptanceWitnesses ?? [];
+	const claimAccount = interp.acceptanceAccount;
+	const SHOWN_CLAIMS = 50;
+	const claimLines =
+		native.stream === "not-read" || claimsRead.length === 0 || claimAccount === undefined
+			? []
+			: [
+					`  [claims]     ${claimAccount.claims} acceptance claim(s): ${claimAccount.established} established, ${claimAccount.disputed} disputed, ${claimAccount.unreadable} unreadable, ${claimAccount.uncertain} uncertain, ${claimAccount.excluded} excluded`,
+					...claimsRead.slice(0, SHOWN_CLAIMS).map((w) => {
+						const kept = interp.unmatchedDecisions.find(
+							(u) =>
+								u.record === w.record &&
+								u.occurrence?.stream === w.occurrence.stream &&
+								u.occurrence?.position === w.occurrence.position,
+						);
+						// 001B-R7: why a claim is not definitive, in the reading's own words, and the request it matches field for field.
+						const why = (w.reasons ?? []).length === 0 ? "" : `; ${(w.reasons ?? []).join(", ")}`;
+						const matching =
+							(w.associations ?? []).length === 0
+								? ""
+								: `; matches the request at ${(w.associations ?? []).map((o) => `${o.stream}:${o.position}`).join(", ")}`;
+						const detail =
+							w.disposition === "excluded"
+								? ` (${w.exclusion})`
+								: w.row === null
+									? kept === undefined
+										? ` (${(w.reasons ?? []).join(", ")})`
+										: ` (${kept.cause}, ${kept.relevance}${why}${matching})`
+									: w.disposition === "established"
+										? `, on request ${w.row} (${w.attribution})`
+										: `, on request ${w.row} (no decision attribution${why}${matching})`;
+						const request = w.requestId === null ? "none" : escapeCodexCommandForDisplayV0(w.requestId);
+						return `               claim ${w.ordinal} at ${w.occurrence.stream}:${w.occurrence.position} (record ${w.record}, request ${request}): ${w.disposition}${detail}`;
+					}),
+					...(claimsRead.length > SHOWN_CLAIMS
+						? [`               ${claimsRead.length - SHOWN_CLAIMS} more claim(s) not listed here`]
+						: []),
+					"               every claim in full: evidence.nativeEscalation.interpretation.acceptanceWitnesses, in the JSON on stdout",
+				];
 	process.stderr.write(
 		[
 			`attempt ${attemptId}`,
@@ -469,7 +594,9 @@ function assignEvidence(argv: readonly string[]): void {
 			`  [observed]   ${points}`,
 			`               before send to after-run: ${observed.duringRun}; across the send: ${observed.duringTransport}; after the send to after-run: ${observed.afterTransport}`,
 			"  [enforced]   read-only: NOT ESTABLISHED (no operating-system write boundary was observed)",
-			`  [harness]    ${evidence.harnessReported.readOnly}`,
+			`  [harness]    ${evidence.harnessReported.readOnly} (basis: ${evidence.harnessReported.basis.length === 0 ? "none sampled" : evidence.harnessReported.basis.join(", ")}; a thread-start report is not a fresh reading)`,
+			`  [native]     ${nativeLine}`,
+			...claimLines,
 			`  [agents]     ${agents}: agent-reported, never a receipt`,
 			`  [operator]   task status ${evidence.operatorAcceptance.taskStatus ?? "unknown"}`,
 			`  gaps: ${evidence.gaps.length === 0 ? "none" : evidence.gaps.join(", ")}`,

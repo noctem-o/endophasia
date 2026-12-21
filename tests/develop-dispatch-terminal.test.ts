@@ -52,6 +52,8 @@ interface FixtureOptionsV0 {
 	sandboxMode?: "read-only" | "workspace-write";
 	/** Bind the assignment to this Codex session first (default true). */
 	bind?: boolean;
+	/** REVIEW-PILOT-001B: the session's native escalation mode (default `operator`, an ordinary session). */
+	nativeEscalation?: "operator" | "refused";
 }
 
 async function fixture(scenario = "default", opts: FixtureOptionsV0 = {}) {
@@ -90,6 +92,7 @@ async function fixture(scenario = "default", opts: FixtureOptionsV0 = {}) {
 		executable: FAKE_CODEX,
 		env: { ...env, FAKE_CODEX_SCENARIO: scenario },
 		...(opts.sandboxMode === undefined ? {} : { sandboxMode: opts.sandboxMode }),
+		...(opts.nativeEscalation === undefined ? {} : { nativeEscalation: opts.nativeEscalation }),
 		fingerprint: check.fingerprint,
 		capabilityState: check.capabilityState,
 	});
@@ -416,7 +419,11 @@ describe.skipIf(!haveGit)("ENDOPHASIA-DISPATCH-001: terminal dispatch controls",
 	});
 
 	it("a read-only assignment on a Codex session observed read-only says so in the question and can be sent", async () => {
-		const f = await fixture("default", { accessIntent: "read-only-intended", sandboxMode: "read-only" });
+		const f = await fixture("default", {
+			accessIntent: "read-only-intended",
+			sandboxMode: "read-only",
+			nativeEscalation: "refused",
+		});
 		let shown = "";
 		const out = await runEndoTerminalDispatchV0({
 			root: f.root,
@@ -426,6 +433,7 @@ describe.skipIf(!haveGit)("ENDOPHASIA-DISPATCH-001: terminal dispatch controls",
 			via: "controlling-terminal",
 			signal: new AbortController().signal,
 			observeReadOnly: endoCodexReadOnlyObserverV0(() => f.adapter.liveView()),
+			observeNativeEscalation: () => f.adapter.nativeEscalation,
 			ask: async (text) => {
 				shown = text;
 				return phraseIn(text);

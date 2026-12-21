@@ -11,12 +11,14 @@ import {
 	dispatchEndoAssignmentAttemptV0,
 	type EndoAssignmentDispatchOutcomeV0,
 	type EndoAssignmentDispatchPlanV0,
+	type EndoAssignmentNativeEscalationObserverV0,
 	type EndoAssignmentReadOnlyObserverV0,
 } from "../adapters/develop/assignment-dispatch.ts";
 import type { EndoDispatchObserverV0 } from "../adapters/develop/dispatch-observations.ts";
 import { GitRevisionObserverV0 } from "../adapters/git/revision-observer.ts";
 import { gitStateReaderV0 } from "../adapters/git/state-observer.ts";
 import { endoAdapterSessionKeyV0 } from "../protocol/develop-adapter.ts";
+import type { EndoAdapterHarnessReportBasisV0 } from "../protocol/develop-adapter-observation.ts";
 import type { EndoDevelopLiveAdapterV0 } from "../runtime/contracts/develop-adapter.ts";
 import { takeEndoStateObservationV0 } from "../runtime/contracts/develop-observations.ts";
 import { DevelopAttemptRoutesStoreV0 } from "../storage/develop-attempt-routes.ts";
@@ -117,8 +119,23 @@ export function endoCodexReadOnlyObserverV0(
  * (adapters/git/state-observer.ts), bounded in time. It observes the authorised worktree's top only; it runs no hook and writes nothing.
  */
 export function endoTerminalDispatchObserverV0(version: string, timeoutMs = 30_000): EndoDispatchObserverV0 {
-	const reader = gitStateReaderV0(new GitRevisionObserverV0());
-	return { version, take: (directory) => takeEndoStateObservationV0(reader, directory, { timeoutMs }) };
+	return {
+		version,
+		// REVIEW-PILOT-001B: one Git observer per take, bound to the caller's signal. On abort, or at this take's own bound, no further
+		// Git process starts and the running one is killed; the take resolves only once every Git process it started has exited.
+		cancellable: true,
+		take: async (directory, options = {}) => {
+			const own = new AbortController();
+			const signal = options.signal === undefined ? own.signal : AbortSignal.any([options.signal, own.signal]);
+			const git = new GitRevisionObserverV0({ signal });
+			try {
+				return await takeEndoStateObservationV0(gitStateReaderV0(git), directory, { timeoutMs });
+			} finally {
+				own.abort();
+				await git.idle();
+			}
+		},
+	};
 }
 
 /**
@@ -137,6 +154,10 @@ export async function runEndoTerminalDispatchV0(options: {
 	signal: AbortSignal;
 	/** This session's own read-only observation (Codex); a harness with none (Pi) passes nothing. */
 	observeReadOnly?: EndoAssignmentReadOnlyObserverV0;
+	/** Where that answer comes from (R02). */
+	harnessReportBasis?: EndoAdapterHarnessReportBasisV0;
+	/** This session's native escalation mode (REVIEW-PILOT-001B); a harness without native escalation (Pi) passes nothing. */
+	observeNativeEscalation?: EndoAssignmentNativeEscalationObserverV0;
 	/** The controller's Git observer: pre-transport and post-transport observations are recorded when it is given. */
 	observe?: EndoDispatchObserverV0;
 	approvalWindowMs?: number;
@@ -177,6 +198,10 @@ export async function runEndoTerminalDispatchV0(options: {
 		attemptId: options.attemptId,
 		adapter: options.adapter,
 		...(options.observeReadOnly === undefined ? {} : { observeReadOnly: options.observeReadOnly }),
+		...(options.harnessReportBasis === undefined ? {} : { harnessReportBasis: options.harnessReportBasis }),
+		...(options.observeNativeEscalation === undefined
+			? {}
+			: { observeNativeEscalation: options.observeNativeEscalation }),
 		...(options.observe === undefined ? {} : { observe: options.observe }),
 		...(options.now === undefined ? {} : { now: options.now }),
 		approve: async (plan) => {

@@ -605,7 +605,9 @@ export type EndoDevelopNativeApprovalOutcomeV0 =
 				| "binding-mismatch"
 				| "stale-attachment"
 				| "decision-expired"
-				| "unsupported-native-approvals";
+				| "unsupported-native-approvals"
+				/** Refused by a session that never escalates (a governed read-only reviewer's Codex session), whatever was asked. */
+				| "reviewer-session-refused";
 			reason: string;
 			grantsEndophasiaAuthority: false;
 	  };

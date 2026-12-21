@@ -21,7 +21,7 @@ import type {
 	EndoDevelopNativeApprovalOutcomeV0,
 	EndoDevelopNativeApprovalRequestV0,
 } from "../../protocol/develop-adapter.ts";
-import type { CodexJsonRpcIdV0, CodexServerRequestV0 } from "./app-server-client.ts";
+import { CODEX_RPC_STRING_ID_MAX_V0, type CodexJsonRpcIdV0, type CodexServerRequestV0 } from "./app-server-client.ts";
 
 /** Known native approval kinds that `CodexDevelopAdapterV0` recognizes (only command-execution & file-change allow one-time accept in v0). */
 export const CODEX_INTERACTIVE_APPROVAL_KINDS_V0 = [
@@ -45,8 +45,17 @@ export const CODEX_MAX_APPROVAL_SUMMARY_CHARS_V0 = 4608;
 export interface ParsedCodexServerRequestV0 {
 	readonly rpcId: CodexJsonRpcIdV0;
 	readonly requestId: string;
+	/**
+	 * The thread the request named, exactly as sent, or null when it named none. 001B-R3 (R2-1): an identifier that display sanitising
+	 * would change (padding, control or bidi characters, over 256 characters) is no identity: it is null here and `threadIdLossy`.
+	 */
 	readonly threadId: string | null;
+	/** Whether the request named a thread that could not be kept exactly (see `threadId`). Never the owned thread. */
+	readonly threadIdLossy: boolean;
+	/** 001B-R4 (R3-F01): the turn the request named, kept exactly as `threadId` is; null when it named none or could not be kept. */
 	readonly turnId: string | null;
+	/** Whether the request named a turn that could not be kept exactly. Never the dispatched turn. */
+	readonly turnIdLossy: boolean;
 	readonly itemId: string | null;
 	readonly nativeMethod: string;
 	readonly approvalKind: EndoAdapterNativeApprovalKindV0;
@@ -87,9 +96,87 @@ const optStr = (value: unknown, max = 256): string | null => {
 	return cleaned.length > 0 ? cleaned : null;
 };
 
+/**
+ * 001B-R3 (R2-1): an opaque identifier, kept apart from display sanitising. A string that sanitising would not change is kept
+ * exactly; one it would change is lossy; an empty or non-string value names nothing. 001B-R4 (R3-F01): used for every Codex thread
+ * and turn identifier that identity is established from (requests, thread/start, turn/start). 001B-R8 (R7-1): and well-formed
+ * UTF-16, with no lone surrogate.
+ */
+export const codexExactIdentityV0 = (value: unknown, max = 256): { value: string | null; lossy: boolean } => {
+	if (typeof value !== "string" || value.length === 0) return { value: null, lossy: false };
+	// 001B-R8 (R7-1): a lone surrogate is no character, so an identifier holding one names nothing: one rule for every opaque
+	// identity, whether it is validated, joined on or compared. Inside the RPC string encoding the body is the client's own id.
+	return value.length <= max && sanitize(value, max) === value && value.isWellFormed()
+		? { value, lossy: false }
+		: { value: null, lossy: true };
+};
+
+/**
+ * The identity fields every native request and resolution record carries: the thread the request named (001B-R2 A1, 001B-R3 R2-1),
+ * and (001B-R4 R3-F01) a marker when the turn it named could not be kept exactly (the record's `turnId` is then null).
+ */
+export function codexRequestIdentityFieldsV0(parsed: {
+	readonly threadId: string | null;
+	readonly threadIdLossy: boolean;
+	readonly turnIdLossy: boolean;
+}): { requestThreadId: string | null; requestThreadIdLossy?: true; turnIdLossy?: true } {
+	return {
+		...(parsed.threadIdLossy
+			? { requestThreadId: null, requestThreadIdLossy: true as const }
+			: { requestThreadId: parsed.threadId }),
+		...(parsed.turnIdLossy ? { turnIdLossy: true as const } : {}),
+	};
+}
+
 export function codexServerRequestIdStringV0(id: CodexJsonRpcIdV0): string {
 	return `codex-req:${typeof id}:${String(id)}`;
 }
+
+const CODEX_REQUEST_ID_PREFIX = "codex-req:";
+const SAFE_INTEGER_TEXT = /^-?(?:0|[1-9][0-9]*)$/;
+const SEQUENCE_TEXT = /^[1-9][0-9]*$/;
+const safeIntegerText = (text: string, pattern: RegExp): boolean =>
+	pattern.test(text) && text !== "-0" && Number.isSafeInteger(Number(text));
+/** One id the RPC client admits, as `codexServerRequestIdStringV0` writes it after the prefix. */
+const encodedRpcId = (text: string): boolean => {
+	if (text.startsWith("string:")) {
+		const raw = text.length - "string:".length;
+		return raw >= 1 && raw <= CODEX_RPC_STRING_ID_MAX_V0;
+	}
+	return text.startsWith("number:") && safeIntegerText(text.slice("number:".length), SAFE_INTEGER_TEXT);
+};
+
+/**
+ * 001B-R6 (F03): a native request id as an identity, by the writer's own encoding, apart from the thread, turn and instance rule
+ * (`codexExactIdentityV0`). The adapter writes `codex-req:<string|number>:<id>` for an id the RPC client admits (a string of 1 to
+ * `CODEX_RPC_STRING_ID_MAX_V0` code units, any content, or a safe integer), and since `4328f4b7ee` `:<sequence>` (from 1) after it;
+ * earlier records have no sequence. Such an id is kept exactly whatever it contains (a newline, padding), since it is compared and
+ * never displayed raw. An id outside that namespace is held to the exact-identity rule. Null when it is none of these.
+ */
+export function codexRequestIdIdentityV0(value: unknown, o: { readonly sequenced?: boolean } = {}): string | null {
+	if (typeof value !== "string" || value.length === 0) return null;
+	if (!value.startsWith(CODEX_REQUEST_ID_PREFIX)) return codexExactIdentityV0(value).value;
+	const body = value.slice(CODEX_REQUEST_ID_PREFIX.length);
+	if (encodedRpcId(body)) return value;
+	// 001B-R7: `sequenced: false` asks for the encoding before `4328f4b7ee`, which had no sequence.
+	if (o.sequenced === false) return null;
+	const cut = body.lastIndexOf(":");
+	return cut > 0 && safeIntegerText(body.slice(cut + 1), SEQUENCE_TEXT) && encodedRpcId(body.slice(0, cut))
+		? value
+		: null;
+}
+
+/**
+ * 001B-R7: the kind `parseCodexServerRequestV0` gives each method it knows; every other method's kind is `unknown`. A record pairing
+ * a method with another kind is one this parser never wrote.
+ */
+export const CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0: ReadonlyMap<string, EndoAdapterNativeApprovalKindV0> = new Map([
+	["item/commandExecution/requestApproval", "command-execution"],
+	["item/fileChange/requestApproval", "file-change"],
+	["item/permissions/requestApproval", "permissions"],
+	["item/tool/requestUserInput", "user-input"],
+	["mcpServer/elicitation/request", "mcp-elicitation"],
+]);
 
 /**
  * Parse an inbound Codex `ServerRequest` into an `EndoDevelopNativeApprovalRequestV0`.
@@ -108,8 +195,13 @@ export function parseCodexServerRequestV0(args: {
 	const { request, source, sessionKey, sequence } = args;
 	const params = isRecord(request.params) ? request.params : {};
 	const requestId = `${codexServerRequestIdStringV0(request.id)}${sequence === undefined ? "" : `:${sequence}`}`;
-	const threadId = optStr(params.threadId, 256) ?? optStr(params.conversationId, 256);
-	const turnId = optStr(params.turnId, 256);
+	// `conversationId` is the older name, used only when `threadId` names nothing.
+	const namedThread = codexExactIdentityV0(params.threadId);
+	const thread =
+		namedThread.value === null && !namedThread.lossy ? codexExactIdentityV0(params.conversationId) : namedThread;
+	const threadId = thread.value;
+	const turn = codexExactIdentityV0(params.turnId);
+	const turnId = turn.value;
 	const itemId = optStr(params.itemId, 256) ?? optStr(params.callId, 256);
 
 	let approvalKind: EndoAdapterNativeApprovalKindV0 = "unknown";
@@ -226,7 +318,9 @@ export function parseCodexServerRequestV0(args: {
 		rpcId: request.id,
 		requestId,
 		threadId,
+		threadIdLossy: thread.lossy,
 		turnId,
+		turnIdLossy: turn.lossy,
 		itemId,
 		nativeMethod: sanitize(request.method, 128),
 		approvalKind,

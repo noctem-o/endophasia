@@ -42,7 +42,12 @@ const THIRD_THREAD = "019a0000-0000-7000-8000-0000000000ee";
 const HASHED_THREAD = "thread:source";
 
 /** The authorisation: a thread named exactly, a coordinate more than one raw thread maps to, or no persistent session. */
-type AuthV = "local" | "ambiguous" | "none";
+/**
+ * The authorised session: `local` names the fake thread; `ambiguous` a hash-form coordinate, which names no thread exactly; `none` a
+ * launch key, valid and naming no thread (001B-R8: before R8 a null session, which the contract makes an invalid context, see R7-2);
+ * `invalid` a persistent key outside the session grammar (001B-R8).
+ */
+type AuthV = "local" | "ambiguous" | "none" | "invalid";
 const TIMES = [1_500, 1_999, 2_000, 3_000, 4_000, 4_001, 4_500] as const;
 
 interface RequestSpecV0 {
@@ -172,7 +177,8 @@ function generate(random: () => number): ScenarioV0 {
 const authorisedRaw = (auth: AuthV) => (auth === "ambiguous" ? HASHED_THREAD : FAKE_THREAD);
 
 function sessionOf(auth: AuthV): { source: string; sessionKey: string } | null {
-	if (auth === "none") return null;
+	if (auth === "none") return { source: "codex-live", sessionKey: "codex-live:launch:endo-launch-r8" };
+	if (auth === "invalid") return { source: "codex-live", sessionKey: "codex-live:persistent:foreign" };
 	return { source: "codex-live", sessionKey: `codex-live:persistent:${codexEndoSessionIdV0(authorisedRaw(auth))}` };
 }
 
@@ -914,8 +920,14 @@ const COPIED_FIELDS = [
  * code units, with no surrounding white space and no C0 or C1 control, line or paragraph separator, or bidirectional control.
  */
 const UNSAFE_IDENTITY = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+// 001B-R8 (R7-1): an opaque identifier is well-formed UTF-16 as well: no lone surrogate.
 const usable = (v: unknown): v is string =>
-	typeof v === "string" && v.length > 0 && v.length <= 256 && v.trim() === v && !UNSAFE_IDENTITY.test(v);
+	typeof v === "string" &&
+	v.length > 0 &&
+	v.length <= 256 &&
+	v.trim() === v &&
+	!UNSAFE_IDENTITY.test(v) &&
+	v.isWellFormed();
 /**
  * 001B-R6 (F03): a request id the adapter could have written, from the RPC client's ids (a string of 1 to 256 code units, any content;
  * or a safe integer) and the parser's encoding (`codex-req:<type>:<id>`, and since `4328f4b7ee` `:<sequence>` from 1). Ids outside that
@@ -1124,12 +1136,17 @@ const r7Role = (w: WrittenV0) =>
 		: w.payload.code === "server-resolved" && w.payload.resolution === "cancelled"
 			? "notice"
 			: "decision";
-/** A request id of the writers before the per-connection sequence (`4328f4b7ee`): the raw encoding only. */
+/**
+ * A request id of the writers before the per-connection sequence (`4328f4b7ee`): the raw encoding only. 001B-R8 (Astra's oracle
+ * probe): the whole string body is the client's id, at most 256 units, so `codex-req:string:<256 units>:1` is no unsequenced id.
+ */
 function r7UnsequencedId(v: unknown): boolean {
 	if (!requestIdUsable(v)) return false;
 	if (typeof v !== "string" || !v.startsWith("codex-req:")) return true;
 	const body = v.slice("codex-req:".length);
-	return body.startsWith("string:") || /^number:-?(0|[1-9][0-9]*)$/.test(body);
+	if (body.startsWith("string:")) return body.length - "string:".length >= 1 && body.length - "string:".length <= 256;
+	const n = body.slice("number:".length);
+	return body.startsWith("number:") && /^-?(0|[1-9][0-9]*)$/.test(n) && n !== "-0" && Number.isSafeInteger(Number(n));
 }
 /** Validity: what a writer of its kind could have recorded, field by field, from this record alone. */
 function r7Shape(w: WrittenV0): boolean {
@@ -1190,6 +1207,8 @@ const r7BoundaryFirst = (written: readonly WrittenV0[]) => [
 ];
 /** The raw thread an authorised persistent session names exactly, as these tests authorise one. */
 const r7AuthorisedThread = (auth: AuthV) => (auth === "local" ? FAKE_THREAD : null);
+/** 001B-R8 (R7-2): whether the authorised session is one the session grammar admits; only `invalid` is not. */
+const r8ContextValid = (auth: AuthV) => auth !== "invalid";
 
 interface R7AssessmentV0 {
 	reasons: Set<string>;
@@ -1198,15 +1217,19 @@ interface R7AssessmentV0 {
 	/** The established decision's request. */
 	request: WrittenV0 | null;
 	attribution: "this-turn" | "session" | "none";
+	/** 001B-R8: requests of its support matching it in every copied field, both records valid. */
+	associations: WrittenV0[];
 }
 
 function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string | null): Map<WrittenV0, R7AssessmentV0> {
 	const S = r7AuthorisedThread(auth);
 	const out = new Map<WrittenV0, R7AssessmentV0>();
+	// 001B-R8 (R7-2): an invalid context names no dispatched turn.
+	const turn = r8ContextValid(auth) ? dispatch : null;
 	const onTurn = (w: WrittenV0) =>
-		dispatch !== null &&
+		turn !== null &&
 		w.payload.instanceId === "a" &&
-		w.payload.turnId === dispatch &&
+		w.payload.turnId === turn &&
 		S !== null &&
 		w.payload.threadId === S &&
 		w.payload.requestThreadId === S;
@@ -1215,6 +1238,7 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 		const qs = support.filter((x) => r7Role(x) === "request");
 		const ds = support.filter((x) => r7Role(x) !== "request");
 		const reasons = new Set<string>();
+		if (!r8ContextValid(auth)) reasons.add("invalid-context");
 		if (ds.some((z) => z.payload.resolution === "accepted" && z.payload.turnId === null && r7Shape(z)))
 			reasons.add("writer-undated");
 		if (support.some((x) => !r7Shape(x))) reasons.add("writer-shape");
@@ -1232,7 +1256,14 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 		if (support.some((x) => "turnIdLossy" in x.payload || "requestThreadIdLossy" in x.payload)) reasons.add("lossy");
 		if (
 			S !== null &&
-			support.some((x) => x.payload.instanceId === "a" && x.payload.threadId !== null && x.payload.threadId !== S)
+			// 001B-R8: a record naming no thread (null, or the field absent) names no other session.
+			support.some(
+				(x) =>
+					x.payload.instanceId === "a" &&
+					x.payload.threadId !== null &&
+					x.payload.threadId !== undefined &&
+					x.payload.threadId !== S,
+			)
 		)
 			reasons.add("session-conflict");
 		if (reasons.size === 0) {
@@ -1243,6 +1274,10 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 				reasons.add("boundary-order");
 		}
 		const role = r7Role(d);
+		// Every record these tests write is verified, with its own id, slot and time: valid is writer-shaped.
+		const associations = qs.filter(
+			(q) => r7Shape(d) && r7Shape(q) && r7Signature(q, COPIED_FIELDS) === r7Signature(d, COPIED_FIELDS),
+		);
 		if (role === "request") {
 			out.set(d, {
 				reasons,
@@ -1250,6 +1285,7 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 				disposition: null,
 				request: null,
 				attribution: r7Shape(d) && onTurn(d) ? "this-turn" : "session",
+				associations,
 			});
 			continue;
 		}
@@ -1259,13 +1295,12 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 		const t = d.payload.turnId;
 		const q = qs[0];
 		if (reasons.size === 0) {
-			const inScope = q !== undefined && q.atMs >= FROM && (q.atMs <= TO || (local && t !== null && t === dispatch));
+			const inScope = q !== undefined && q.atMs >= FROM && (q.atMs <= TO || (local && t !== null && t === turn));
 			established = inScope && role === "decision";
 			if (!inScope) {
 				if (d.atMs < FROM) proofs.push("recorded-before-window");
 				if (q !== undefined && q.atMs < FROM && FROM <= d.atMs) proofs.push("earlier-exchange");
-				if (d.atMs > TO && (!local || (dispatch !== null && t !== null && t !== dispatch)))
-					proofs.push("proven-unrelated");
+				if (d.atMs > TO && (!local || (turn !== null && t !== null && t !== turn))) proofs.push("proven-unrelated");
 			}
 			if (proofs.length === 0 && !established && role === "decision")
 				reasons.add(q !== undefined ? "unplaced-request" : "no-request");
@@ -1288,9 +1323,73 @@ function r7Assess(written: readonly WrittenV0[], auth: AuthV, dispatch: string |
 			disposition,
 			request: established ? (q ?? null) : null,
 			attribution: established ? (onTurn(d) ? "this-turn" : "session") : "none",
+			associations,
 		});
 	}
 	return out;
+}
+
+/**
+ * 001B-R8: what each cause for keeping a decision off a row says about its records, restated without the reader's classification.
+ * Its key is its instance and request id, both usable. `identity-unusable`: no usable key. `no-request`: no request of its key.
+ * `exclusion-unsupported`: none either, and its time alone lies outside the window. `ambiguous`: more than one request of its key.
+ * `identity-conflict`: requests of its key that do not join it, or a record it cannot be told apart from that differs from it in a
+ * copied field both know or in outcome, or one of the authorised instance that names another session. `request-not-listed` and `exchange-unestablished`: a request of its key that no row
+ * lists.
+ */
+function r8CauseHolds(
+	cause: string,
+	d: WrittenV0,
+	written: readonly WrittenV0[],
+	rows: ReturnType<typeof readEndoNativeEscalationRequestsV0>["requests"],
+	auth: AuthV,
+): boolean {
+	const keyUsable = usable(d.payload.instanceId) && requestIdUsable(d.payload.requestId);
+	const sameKey = written.filter(
+		(o) =>
+			o.kind === "requested" &&
+			usable(o.payload.instanceId) &&
+			requestIdUsable(o.payload.requestId) &&
+			o.payload.instanceId === d.payload.instanceId &&
+			o.payload.requestId === d.payload.requestId,
+	);
+	const listed = (o: WrittenV0) =>
+		rows.some((row) => row.at === new Date(o.atMs).toISOString() && row.requestId === o.payload.requestId);
+	const S = r7AuthorisedThread(auth);
+	const differs = (o: WrittenV0) =>
+		COPIED_FIELDS.some(
+			(k) =>
+				Object.hasOwn(o.payload, k) &&
+				Object.hasOwn(d.payload, k) &&
+				o.payload[k] !== null &&
+				d.payload[k] !== null &&
+				JSON.stringify(o.payload[k]) !== JSON.stringify(d.payload[k]),
+		) ||
+		(o.kind === "resolved" && r7Signature(o, R7_TERMINAL) !== r7Signature(d, R7_TERMINAL)) ||
+		(S !== null &&
+			o.payload.instanceId === "a" &&
+			o.payload.threadId !== null &&
+			o.payload.threadId !== undefined &&
+			o.payload.threadId !== S);
+	switch (cause) {
+		case "identity-unusable":
+			return !keyUsable;
+		case "no-request":
+			return keyUsable && sameKey.length === 0;
+		case "exclusion-unsupported":
+			return keyUsable && sameKey.length === 0 && (d.atMs < FROM || d.atMs > TO);
+		case "ambiguous":
+			return keyUsable && sameKey.length > 1;
+		case "identity-conflict":
+			// Requests of its key it does not join consistently (the reader's join also weighs event coordinates and loss markers), or
+			// a record it cannot be told apart from that differs from it.
+			return keyUsable && (sameKey.length > 0 || written.some((o) => r7Overlap(o, d) && differs(o)));
+		case "request-not-listed":
+		case "exchange-unestablished":
+			return keyUsable && sameKey.some((o) => !listed(o));
+		default:
+			return false;
+	}
 }
 
 interface WitnessStatsV0 {
@@ -1362,6 +1461,12 @@ function checkWitnesses(
 		const want = expected.get(d) as R7AssessmentV0;
 		const wantLabel = `${label} (contract: ${want.disposition} ${[...want.reasons].join(",")} ${want.proofs.join(",")})`;
 		expect(x.disposition, `R7 disposition: ${wantLabel}`).toBe(want.disposition);
+		// 001B-R8 (Astra's oracle probes): the reasons the witness gives are the contract's, all of them and no others, and the requests
+		// it says match it are the contract's, each at its own place.
+		expect([...(x.reasons ?? [])].sort(), `R8 reasons: ${wantLabel}`).toEqual([...want.reasons].sort());
+		expect(x.associations ?? [], `R8 associations: ${wantLabel}`).toEqual(
+			want.associations.map((q) => ({ stream: "legacy", position: written.indexOf(q) + 1 })),
+		);
 		if (x.disposition === "excluded") {
 			// I8: the stated reason holds for this claim, on its own records, and no record of its request contests it.
 			expect(x.exclusion, label).not.toBeNull();
@@ -1420,6 +1525,11 @@ function checkWitnesses(
 			);
 			expect(kept, `I3 unresolved claim not kept, once: ${label}`).toHaveLength(1);
 			expect(kept[0], label).toMatchObject({ resolution: "accepted", requestId: x.requestId, at: x.at });
+			// 001B-R8: the cause given for keeping it is true of its records.
+			expect(
+				r8CauseHolds(String(kept[0]?.cause), d, written, r.requests, auth),
+				`R8 the kept record's cause does not hold: ${kept[0]?.cause}: ${label}`,
+			).toBe(true);
 		} else {
 			// On a row: its own request's, which settles nothing.
 			expect(row.requestId, label).toBe(d.payload.requestId);
@@ -2481,5 +2591,183 @@ describe("REVIEW-PILOT-001B-R4: the transport outcome contract, over every combi
 									});
 								}
 		expect(n).toBe(672);
+	});
+});
+
+// ---- 001B-R8: the oracle checks each witness's meaning (Astra's R7 audit: oracle probes, R7-1 and R7-2) -----------------------------
+//
+// Astra corrupted witnesses the reader had produced correctly, and found the oracle accepted a made-up reason, an erased conflict and a
+// fabricated association, and a cause it never checked. Each corruption below must now be rejected, and the uncorrupted reading
+// accepted. The identity and session grids restate R7-1 and R7-2 for the oracle's own domain.
+
+describe("REVIEW-PILOT-001B-R8: the oracle rejects a witness whose meaning is wrong, and accepts the reading when it is right", () => {
+	const P = {
+		instanceId: "a",
+		requestId: "r",
+		turnId: "t",
+		threadId: FAKE_THREAD,
+		requestThreadId: FAKE_THREAD,
+		nativeMethod: "item/commandExecution/requestApproval",
+		approvalKind: "command-execution",
+		itemId: "i",
+	};
+	const request = (atMs: number, o: WrittenV0["payload"] = {}): WrittenV0 => ({
+		kind: "requested",
+		atMs,
+		source: "runtime-fact",
+		payload: { ...P, proposesBroadening: false, ...o },
+		eventThread: FAKE_THREAD,
+		eventTurn: typeof o.turnId === "string" || o.turnId === null ? o.turnId : "t",
+	});
+	const accept = (atMs: number, o: WrittenV0["payload"] = {}): WrittenV0 => ({
+		kind: "resolved",
+		atMs,
+		source: "authority-decision",
+		payload: { ...P, scope: "once", resolution: "accepted", reply: "sent", ...o },
+		eventThread: FAKE_THREAD,
+		eventTurn: typeof o.turnId === "string" || o.turnId === null ? o.turnId : "t",
+	});
+	const refuse = (atMs: number): WrittenV0 => ({
+		kind: "resolved",
+		atMs,
+		source: "authority-decision",
+		payload: { ...P, resolution: "declined", code: "reviewer-session-refused", reply: "sent" },
+		eventThread: FAKE_THREAD,
+		eventTurn: "t",
+	});
+	type ReadV0 = ReturnType<typeof readWritten>;
+	const check = (written: WrittenV0[], read: ReadV0, label: string, auth: AuthV = "local") =>
+		checkWitnesses(written, "t", read.r, read.gaps, label, undefined, read.ids, auth);
+	const rejects = (label: string, written: WrittenV0[], corrupt: (r: ReadV0["r"], gaps: string[]) => void) => {
+		const read = readWritten(written, "local", "t");
+		check(written, read, `${label} (uncorrupted)`);
+		corrupt(read.r, read.gaps as string[]);
+		expect(() => check(written, read, label), `the oracle accepts a corrupted witness: ${label}`).toThrow();
+	};
+	const first = (r: ReadV0["r"]) =>
+		r.interpretation.acceptanceWitnesses[0] as ReadV0["r"]["interpretation"]["acceptanceWitnesses"][number];
+
+	it("a fabricated or swapped record, a made-up reason, an erased conflict, a wrong match, proof or owner", () => {
+		rejects("fabricated record", [request(2_500), accept(3_000)], (r) => {
+			first(r).record = "endo.event.fabricated";
+		});
+		rejects("swapped records", [request(2_500), accept(3_000), accept(3_000)], (r) => {
+			const [a, b] = r.interpretation.acceptanceWitnesses;
+			if (a === undefined || b === undefined) throw new Error("two claims expected");
+			[a.record, b.record] = [b.record, a.record];
+		});
+		rejects("made-up reason", [request(2_500), accept(2_100)], (r) => {
+			first(r).reasons = ["ambiguous-request"];
+		});
+		rejects("an added reason", [request(2_500), accept(2_100)], (r) => {
+			first(r).reasons = [...first(r).reasons, "lossy"];
+		});
+		rejects("erased conflict", [request(2_500), accept(3_000), refuse(3_000)], (r) => {
+			first(r).reasons = [];
+		});
+		rejects("fabricated association", [request(2_500), accept(3_000)], (r) => {
+			first(r).associations = [{ stream: "attachment", position: 33 }];
+		});
+		rejects("removed association", [request(2_500), accept(3_000)], (r) => {
+			first(r).associations = [];
+		});
+		rejects("association on an unresolved claim", [accept(3_000)], (r) => {
+			first(r).associations = [{ stream: "legacy", position: 1 }];
+		});
+		rejects("false proof", [request(1_500), accept(3_000)], (r) => {
+			first(r).exclusion = "proven-unrelated";
+		});
+		rejects("wrong owner", [request(2_500), accept(3_000)], (r) => {
+			first(r).attribution = "none";
+		});
+	});
+
+	it("an unsupported exclusion made to balance, and a cause that is not true of the kept record", () => {
+		rejects("unsupported exclusion", [accept(3_000)], (r, gaps) => {
+			const i = r.interpretation;
+			const w = first(r);
+			i.acceptanceAccount[w.disposition as "uncertain"] -= 1;
+			i.acceptanceAccount.excluded += 1;
+			w.disposition = "excluded";
+			w.exclusion = "earlier-exchange";
+			i.decisionAccount.standalone -= 1;
+			i.decisionAccount.beforeWindow += 1;
+			i.unmatchedDecisions = [];
+			i.state = "complete";
+			gaps.length = 0;
+		});
+		for (const cause of [
+			"ambiguous",
+			"identity-unusable",
+			"identity-conflict",
+			"request-not-listed",
+			"exclusion-unsupported",
+		] as const)
+			rejects(`a no-request decision given cause ${cause}`, [accept(3_000)], (r) => {
+				const [kept] = r.interpretation.unmatchedDecisions;
+				if (kept === undefined) throw new Error("a kept decision expected");
+				expect(kept.cause).toBe("no-request");
+				kept.cause = cause;
+			});
+	});
+
+	it("a malformed companion request: the acceptance it challenges is disputed (Astra: bare-id)", () => {
+		const written = [request(1_500), request(1_500, { requestId: String.fromCharCode(0xd800) }), accept(3_000)];
+		const read = readWritten(written, "local", "t");
+		check(written, read, "bare-id companion");
+		expect(read.r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "disputed", exclusion: null }]);
+	});
+
+	it("a historical null-turn exchange whose string id body is over 256 units is unreadable, and the oracle agrees (Astra: legacy-seq)", () => {
+		const id = `codex-req:string:${"x".repeat(256)}:1`;
+		const q = request(1_500, { requestId: id, turnId: null });
+		const d = accept(3_000, { requestId: id, turnId: null });
+		delete q.payload.requestThreadId;
+		delete d.payload.requestThreadId;
+		delete d.payload.reply;
+		const read = readWritten([q, d], "local", "t");
+		check([q, d], read, "legacy-seq");
+		expect(read.r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "unreadable" }]);
+	});
+
+	it("exhaustively (R8, R7-1): a lone surrogate in an id outside the RPC encoding joins nothing and excludes nothing", () => {
+		const HIGH = String.fromCharCode(0xd800);
+		const LOW = String.fromCharCode(0xdc00);
+		const ids = [HIGH, LOW, `a${HIGH}b`, `codex-req:string:${HIGH}`, `x${String.fromCodePoint(0x1f600)}`];
+		let seen = 0;
+		for (const id of ids)
+			for (const [what, written] of [
+				["pair before the window", [request(1_500, { requestId: id }), accept(3_000, { requestId: id })]],
+				["pair in the window", [request(2_500, { requestId: id }), accept(3_000, { requestId: id })]],
+				["companion", [request(1_500), request(1_500, { requestId: id }), accept(3_000)]],
+				["companion after", [request(1_500), accept(3_000), request(3_500, { requestId: id })]],
+			] as const) {
+				const read = readWritten([...written], "local", "t");
+				check([...written], read, `R8 identity grid ${JSON.stringify(id)} ${what}`);
+				seen += read.r.interpretation.acceptanceWitnesses.length;
+			}
+		expect(seen).toBe(ids.length * 4);
+	});
+
+	it("exhaustively (R8, R7-2): under an invalid session nothing is established or excluded, and nothing is this turn's", () => {
+		for (const [what, written] of [
+			["exchange in the window", [request(2_500), accept(3_000)]],
+			["earlier exchange", [request(1_500), accept(2_500)]],
+			["before the window", [request(1_200), accept(1_500)]],
+			["later, another turn", [request(4_500, { turnId: "u" }), accept(4_600, { turnId: "u" })]],
+			["later, another instance", [accept(4_600, { instanceId: "b" })]],
+			["alone in the window", [accept(3_000)]],
+		] as const) {
+			const read = readWritten([...written], "invalid", "t");
+			check([...written], read, `R8 session grid: ${what}`, "invalid");
+			for (const w of read.r.interpretation.acceptanceWitnesses) {
+				expect(w.disposition, what).toBe("uncertain");
+				expect(w.reasons, what).toContain("invalid-context");
+			}
+			expect(
+				read.r.requests.map((q) => q.attribution),
+				what,
+			).not.toContain("this-turn");
+		}
 	});
 });

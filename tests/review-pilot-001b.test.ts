@@ -29,6 +29,8 @@ import { CodexDevelopAdapterV0 } from "../adapters/codex/develop-adapter.ts";
 import { buildCodexCanonicalEventV0, codexEndoSessionIdV0 } from "../adapters/codex/events.ts";
 import {
 	CODEX_NATIVE_APPROVAL_METHOD_KINDS_V0,
+	codexExactIdentityV0,
+	codexRequestIdIdentityV0,
 	parseCodexServerRequestV0,
 } from "../adapters/codex/native-approvals.ts";
 import {
@@ -47,6 +49,7 @@ import {
 import {
 	assessEndoNativeApprovalRecordsV0,
 	type EndoNativeApprovalRecordV0,
+	endoCodexAuthorisedSessionV0,
 } from "../adapters/develop/native-escalation-assessment.ts";
 import {
 	endoNativeEscalationGapsV0,
@@ -4694,11 +4697,15 @@ describe("REVIEW-PILOT-001B-R7: the assessment's own stages, called directly", (
 		stream: "attachment",
 		position: o.position ?? live,
 	});
-	const assess = (records: EndoNativeApprovalRecordV0[]) =>
+	// 001B-R8 (R7-2): the context carries the authorised session itself, which the assessment validates; not a thread derived from it.
+	const assess = (
+		records: EndoNativeApprovalRecordV0[],
+		session: { source: string; sessionKey: string } | null = BOUND,
+	) =>
 		assessEndoNativeApprovalRecordsV0(records, {
 			instanceId: "a",
 			turnId: "t",
-			authorisedThread: FAKE_THREAD,
+			session,
 			fromMs: 2_000,
 			toMs: 4_000,
 			complete: true,
@@ -4748,5 +4755,362 @@ describe("REVIEW-PILOT-001B-R7: the assessment's own stages, called directly", (
 			record("resolved", r7Decision("accepted"), 2_500, 2),
 		]);
 		expect(d).toMatchObject({ disposition: "excluded", proofs: ["earlier-exchange"], attribution: "none" });
+	});
+
+	// 001B-R8 (R7-2): the session is part of the context. Invalid, it supports no definitive conclusion and owns nothing; a valid one
+	// naming no thread (a launch key, a hash-form coordinate) still supports conclusions, at session level.
+	const INVALID_SESSIONS: readonly [string, { source: string; sessionKey: string } | null][] = [
+		["no session", null],
+		[
+			"a persistent key outside the session grammar",
+			{ source: "codex-live", sessionKey: "codex-live:persistent:foreign" },
+		],
+		["an empty launch suffix", { source: "codex-live", sessionKey: "codex-live:launch:" }],
+		["another source", { source: "pi-live", sessionKey: BOUND.sessionKey }],
+		["a key of another source", { source: "codex-live", sessionKey: "pi-live:launch:x" }],
+		[
+			"a persistent coordinate over 200 characters",
+			{ source: "codex-live", sessionKey: `codex-live:persistent:endo.session.codex.${"x".repeat(201)}` },
+		],
+		[
+			"a launch key with a control character",
+			{ source: "codex-live", sessionKey: `codex-live:launch:a${String.fromCharCode(10)}b` },
+		],
+		["a launch key over 512 units", { source: "codex-live", sessionKey: `codex-live:launch:${"x".repeat(500)}` }],
+	];
+	for (const [label, session] of INVALID_SESSIONS)
+		it(`an invalid authorised session (${label}) establishes nothing, excludes nothing and owns nothing`, () => {
+			expect(endoCodexAuthorisedSessionV0(session).valid, label).toBe(false);
+			for (const [qAt, dAt] of [
+				[2_500, 3_000],
+				[1_500, 2_500],
+				[1_500, 1_800],
+			] as const) {
+				const [q, d] = assess(
+					[record("requested", r7Request(), qAt, 1), record("resolved", r7Decision("accepted"), dAt, 2)],
+					session,
+				);
+				expect(d, `${label} ${qAt}`).toMatchObject({
+					disposition: "uncertain",
+					proofs: [],
+					attribution: "none",
+					request: null,
+				});
+				expect(d?.reasons, `${label} ${qAt}`).toContain("invalid-context");
+				expect(q?.attribution, `${label} ${qAt}`).toBe("session");
+			}
+		});
+
+	for (const [label, session] of [
+		["a launch key", { source: "codex-live", sessionKey: "codex-live:launch:legitimate" }],
+		[
+			"a hash-form persistent coordinate",
+			{ source: "codex-live", sessionKey: `codex-live:persistent:${codexEndoSessionIdV0("thread:source")}` },
+		],
+	] as const)
+		it(`control: a valid session naming no thread (${label}) supports conclusions at session level`, () => {
+			expect(endoCodexAuthorisedSessionV0(session)).toEqual({ valid: true, thread: null });
+			const [, d] = assess(
+				[record("requested", r7Request(), 2_500, 1), record("resolved", r7Decision("accepted"), 3_000, 2)],
+				session,
+			);
+			expect(d).toMatchObject({ disposition: "established", attribution: "session", reasons: [] });
+			const [, e] = assess(
+				[record("requested", r7Request(), 1_500, 1), record("resolved", r7Decision("accepted"), 2_500, 2)],
+				session,
+			);
+			expect(e).toMatchObject({ disposition: "excluded", proofs: ["earlier-exchange"] });
+		});
+
+	it("the authorised session's owner is the raw thread its persistent coordinate names exactly", () => {
+		expect(endoCodexAuthorisedSessionV0(BOUND)).toEqual({ valid: true, thread: FAKE_THREAD });
+	});
+});
+
+// ---- 001B-R8: Astra's R7 acceptance audit (R7-1, R7-2, R7-3) ---------------------------------------------------------------------
+//
+// Each finding through the production evidence CLI, on a closed synthetic reviewer dispatch, with the controls that must stand. A lone
+// surrogate and a supplementary character are built from code points, so no escape sequence sits in this file.
+
+const R8_LONE_HIGH = String.fromCharCode(0xd800);
+const R8_LONE_LOW = String.fromCharCode(0xdc00);
+const R8_SUPPLEMENTARY = String.fromCodePoint(0x1f600);
+
+async function r8Dispatched() {
+	const { f, turnId, instanceId } = await dispatchedAndClosed();
+	const end = await afterRunNow(f);
+	const store = DevelopAdapterAuthorizationsStoreV0.forRoot(f.root);
+	const auth = store.read(f.attemptId).authorization;
+	if (auth.state !== "present") throw new Error("missing authorisation");
+	const { proposesBroadening, ...shared } = nativeRequest({ instanceId, turnId, requestId: "codex-req:number:42:1" });
+	return { f, end, early: auth.record.recordedAtMs - 5, store, shared, proposesBroadening };
+}
+type R8FixtureV0 = Awaited<ReturnType<typeof r8Dispatched>>;
+const r8Request = (x: R8FixtureV0, o: SyntheticNativeV0["payload"] = {}): SyntheticNativeV0["payload"] => ({
+	...x.shared,
+	proposesBroadening: x.proposesBroadening,
+	...o,
+});
+const r8Accept = (
+	x: R8FixtureV0,
+	o: SyntheticNativeV0["payload"] = {},
+	reply: "sent" | "not-sent" = "sent",
+): SyntheticNativeV0["payload"] => nativeResolution({ ...x.shared, ...o }, { resolution: "accepted", reply });
+const r8Refuse = (x: R8FixtureV0, reply: "sent" | "not-sent"): SyntheticNativeV0["payload"] =>
+	nativeResolution(x.shared, { resolution: "declined", code: "reviewer-session-refused", reply });
+/** The authorisation's own files carrying another session key, as a damaged or foreign file would. */
+function r8SessionKey(x: R8FixtureV0, key: string, files: readonly ("authorized" | "outcome")[]): void {
+	for (const suffix of files) {
+		const file = join(x.store.directory, `${x.f.attemptId}.${suffix}.json`);
+		const o = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		o.sessionKey = key;
+		rmSync(file);
+		writeFileSync(file, JSON.stringify(o));
+	}
+}
+/** The operator's reading (`endo assign evidence`) and the evidence it states, which must be the same. */
+function r8Read(x: R8FixtureV0) {
+	const out = spawnSync(
+		process.execPath,
+		[CLI, "assign", "evidence", "--root", x.f.root, "--attempt", x.f.attemptId],
+		{
+			encoding: "utf8",
+			timeout: 60_000,
+			maxBuffer: 16_000_000,
+		},
+	);
+	expect(out.status, out.stderr).toBe(0);
+	const evidence = readEndoAdapterDispatchEvidenceV0(x.f.root, x.f.attemptId);
+	const printed = JSON.parse(out.stdout) as { evidence: typeof evidence };
+	expect(printed.evidence.nativeEscalation.interpretation.acceptanceWitnesses).toEqual(
+		evidence.nativeEscalation.interpretation.acceptanceWitnesses,
+	);
+	return { native: evidence.nativeEscalation, gaps: evidence.gaps, words: out.stderr };
+}
+/** One acceptance claim, kept unresolved and said: never excluded, never established, no decision attribution. */
+function r8Unresolved(o: ReturnType<typeof r8Read>, label: string) {
+	const [w, ...more] = o.native.interpretation.acceptanceWitnesses;
+	expect(more, label).toEqual([]);
+	expect(["disputed", "unreadable", "uncertain"], `${label}: ${JSON.stringify(w)}`).toContain(w?.disposition);
+	expect(w?.exclusion, label).toBeNull();
+	expect(w?.attribution, label).toBe("none");
+	expect(
+		o.native.requests.filter((q) => q.resolution === "operator-accepted"),
+		label,
+	).toEqual([]);
+	expect(o.gaps, label).toContain("native-escalation-accepted");
+	expect(o.words, label).toMatch(/HISTORY INCOMPLETE/);
+	expect(o.words, label).not.toMatch(/acceptance record\(s\) EXCLUDED/);
+	return w;
+}
+
+describe("REVIEW-PILOT-001B-R8 R7-1: a malformed opaque request id neither joins nor disappears", () => {
+	it("a malformed companion request beside the one answered: the acceptance is disputed, never excluded (Astra: companion)", async () => {
+		const x = await r8Dispatched();
+		appendNative(x.f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: x.early, payload: r8Request(x) },
+			{ kind: "requested", atMs: x.early, payload: r8Request(x, { requestId: R8_LONE_HIGH }) },
+			{ kind: "resolved", atMs: x.end, payload: r8Accept(x) },
+		]);
+		const w = r8Unresolved(r8Read(x), "companion");
+		expect(w?.disposition).toBe("disputed");
+		expect(w?.reasons).toEqual(expect.arrayContaining(["writer-shape", "ambiguous-request", "identity-conflict"]));
+	});
+
+	for (const [label, at] of [
+		["before the window", "early"],
+		["in the window", "end"],
+	] as const)
+		it(`an exchange whose request id is a lone surrogate, ${label}: unreadable, neither excluded nor established (Astra: bare)`, async () => {
+			const x = await r8Dispatched();
+			const id = { requestId: R8_LONE_HIGH };
+			appendNative(x.f.root, "codex.reviewer", [
+				{ kind: "requested", atMs: x[at], payload: r8Request(x, id) },
+				{ kind: "resolved", atMs: x.end, payload: r8Accept(x, id) },
+			]);
+			const w = r8Unresolved(r8Read(x), label);
+			expect(w?.disposition).toBe("unreadable");
+			expect(w?.reasons).toContain("writer-shape");
+		});
+
+	for (const [label, requestId] of [
+		["a lone surrogate inside the RPC string encoding", `codex-req:string:${R8_LONE_HIGH}`],
+		["a supplementary character", `x${R8_SUPPLEMENTARY}`],
+		["a supplementary character inside the RPC string encoding", `codex-req:string:${R8_SUPPLEMENTARY}`],
+	] as const)
+		it(`control: an earlier exchange whose request id is ${label} is still excluded`, async () => {
+			const x = await r8Dispatched();
+			appendNative(x.f.root, "codex.reviewer", [
+				{ kind: "requested", atMs: x.early, payload: r8Request(x, { requestId }) },
+				{ kind: "resolved", atMs: x.end, payload: r8Accept(x, { requestId }) },
+			]);
+			const o = r8Read(x);
+			expect(o.native.interpretation.acceptanceWitnesses).toMatchObject([
+				{ disposition: "excluded", exclusion: "earlier-exchange", attribution: "none" },
+			]);
+			expect(o.words).toMatch(/1 acceptance record\(s\) EXCLUDED \(1 earlier-exchange\)/);
+		});
+
+	it("one opaque rule for every identity: a lone surrogate names nothing; inside the RPC string encoding it is the id the client sent", () => {
+		for (const bad of [R8_LONE_HIGH, R8_LONE_LOW, `a${R8_LONE_HIGH}b`, `${R8_SUPPLEMENTARY}${R8_LONE_LOW}`]) {
+			expect(codexExactIdentityV0(bad), JSON.stringify(bad)).toEqual({ value: null, lossy: true });
+			expect(codexRequestIdIdentityV0(bad), JSON.stringify(bad)).toBeNull();
+		}
+		expect(codexExactIdentityV0(`a${R8_SUPPLEMENTARY}`)).toEqual({ value: `a${R8_SUPPLEMENTARY}`, lossy: false });
+		expect(codexRequestIdIdentityV0(`codex-req:string:${R8_LONE_LOW}:3`)).toBe(`codex-req:string:${R8_LONE_LOW}:3`);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R8 R7-2: an invalid authorised session supports no definitive conclusion", () => {
+	for (const [label, key, files] of [
+		[
+			"a foreign persistent key on the authorisation alone (Astra: authOnly)",
+			"codex-live:persistent:foreign",
+			["authorized"],
+		],
+		[
+			"a foreign persistent key on authorisation and outcome (Astra: auth)",
+			"codex-live:persistent:foreign",
+			["authorized", "outcome"],
+		],
+		["an empty launch suffix (Astra: badLaunch)", "codex-live:launch:", ["authorized", "outcome"]],
+	] as const)
+		for (const [placed, at] of [
+			["an earlier exchange", "early"],
+			["an exchange in the window", "end"],
+		] as const)
+			it(`${label}: ${placed} is neither excluded nor established`, async () => {
+				const x = await r8Dispatched();
+				r8SessionKey(x, key, files);
+				appendNative(x.f.root, "codex.reviewer", [
+					{ kind: "requested", atMs: x[at], payload: r8Request(x) },
+					{ kind: "resolved", atMs: x.end, payload: r8Accept(x) },
+				]);
+				const o = r8Read(x);
+				const w = r8Unresolved(o, `${label}, ${placed}`);
+				expect(w?.disposition).toBe("uncertain");
+				expect(w?.reasons).toContain("invalid-context");
+				expect(o.native.requests.map((q) => q.attribution)).not.toContain("this-turn");
+				expect(o.native.requests.map((q) => q.thread)).not.toContain("owned");
+			});
+
+	it("control: a well-formed launch session, which names no thread, still excludes an earlier exchange", async () => {
+		const x = await r8Dispatched();
+		r8SessionKey(x, "codex-live:launch:legitimate", ["authorized", "outcome"]);
+		appendNative(x.f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: x.early, payload: r8Request(x) },
+			{ kind: "resolved", atMs: x.end, payload: r8Accept(x) },
+		]);
+		expect(r8Read(x).native.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "excluded", exclusion: "earlier-exchange" },
+		]);
+	});
+
+	it("control: under a well-formed launch session an exchange in the window is established, at session level", async () => {
+		const x = await r8Dispatched();
+		r8SessionKey(x, "codex-live:launch:legitimate", ["authorized", "outcome"]);
+		appendNative(x.f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+			{ kind: "resolved", atMs: x.end, payload: r8Accept(x) },
+		]);
+		const o = r8Read(x);
+		expect(o.native.requests).toMatchObject([
+			{ resolution: "operator-accepted", attribution: "session", thread: "unbound" },
+		]);
+		expect(o.native.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "established", attribution: "session" },
+		]);
+	});
+
+	it("control: an outcome turn over 256 units starts no known turn, and a late claim stays uncertain", async () => {
+		const x = await r8Dispatched();
+		const file = join(x.store.directory, `${x.f.attemptId}.outcome.json`);
+		const o = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		o.turnId = "Z".repeat(257);
+		rmSync(file);
+		writeFileSync(file, JSON.stringify(o));
+		appendNative(x.f.root, "codex.reviewer", [{ kind: "resolved", atMs: x.end + 1, payload: r8Accept(x) }]);
+		expect(r8Unresolved(r8Read(x), "long turn")?.disposition).toBe("uncertain");
+	});
+});
+
+describe("REVIEW-PILOT-001B-R8 R7-3: the operator is told a decision was made only when one is established", () => {
+	for (const [label, events, resolution, disposition] of [
+		[
+			"an acceptance with a scope no writer writes",
+			(x: R8FixtureV0): SyntheticNativeV0[] => [
+				{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+				{ kind: "resolved", atMs: x.end, payload: r8Accept(x, { scope: "invalid" }, "not-sent") },
+			],
+			"decision-unreadable",
+			"unreadable",
+		],
+		[
+			"an acceptance recorded before its request's time",
+			(x: R8FixtureV0): SyntheticNativeV0[] => [
+				{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+				{ kind: "resolved", atMs: x.end - 1, payload: r8Accept(x, {}, "not-sent") },
+			],
+			"uncertain",
+			"uncertain",
+		],
+		[
+			"an acceptance and a refusal of one request",
+			(x: R8FixtureV0): SyntheticNativeV0[] => [
+				{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+				{ kind: "resolved", atMs: x.end, payload: r8Accept(x, {}, "not-sent") },
+				{ kind: "resolved", atMs: x.end, payload: r8Refuse(x, "not-sent") },
+			],
+			"disputed",
+			"disputed",
+		],
+	] as const)
+		it(`${label}, its reply recorded as not sent: a recorded field, not a decision made (Astra)`, async () => {
+			const x = await r8Dispatched();
+			appendNative(x.f.root, "codex.reviewer", events(x));
+			const o = r8Read(x);
+			expect(o.native.requests).toMatchObject([{ resolution, attribution: "this-turn", reply: "not-sent" }]);
+			expect(o.native.interpretation.acceptanceWitnesses).toMatchObject([{ disposition, attribution: "none" }]);
+			expect(o.words).not.toMatch(/the decision was made/);
+			expect(o.words).not.toMatch(/REPLY NOT SENT/);
+			expect(o.words).toMatch(
+				/1 request\(s\) whose decision is UNSETTLED record a reply not sent \(a recorded field: no decision is established\)/,
+			);
+		});
+
+	it("control: an established acceptance whose reply was not sent is said as a decision made, Codex not told", async () => {
+		const x = await r8Dispatched();
+		appendNative(x.f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+			{ kind: "resolved", atMs: x.end, payload: r8Accept(x, {}, "not-sent") },
+		]);
+		const o = r8Read(x);
+		expect(o.native.requests).toMatchObject([{ resolution: "operator-accepted", reply: "not-sent" }]);
+		expect(o.words).toMatch(/1 REPLY NOT SENT \(the decision was made, Codex was not told\)/);
+		expect(o.words).not.toMatch(/UNSETTLED/);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R8: the same acceptance on each side of a migration reaches the provenance stage through the reader", () => {
+	// Astra's R7 audit: R7's docs said a duplicate event id across the streams always makes the read incomplete. An identical record
+	// (same id, same data) on each side leaves the stream `read`; only the unique-id requirement (metadata-or-provenance) keeps it.
+	it("both copies unreadable, neither established (Astra: dup)", async () => {
+		const x = await r8Dispatched();
+		appendNative(x.f.root, "codex.reviewer", [
+			{ kind: "requested", atMs: x.end, payload: r8Request(x) },
+			{ kind: "resolved", atMs: x.end, payload: r8Accept(x) },
+		]);
+		expect(migrateEndoEventStoreV0(x.f.root, true).state.state).toBe("mixed");
+		syntheticLive -= 1;
+		appendNative(x.f.root, "codex.reviewer", [{ kind: "resolved", atMs: x.end, payload: r8Accept(x) }]);
+		const o = r8Read(x);
+		expect(o.native.stream).toBe("read");
+		const ws = o.native.interpretation.acceptanceWitnesses;
+		expect(ws.map((w) => [w.disposition, w.occurrence.stream, w.attribution])).toEqual([
+			["unreadable", "legacy", "none"],
+			["unreadable", "attachment", "none"],
+		]);
+		for (const w of ws) expect(w.reasons).toContain("metadata-or-provenance");
+		expect(o.native.requests.filter((q) => q.resolution === "operator-accepted")).toEqual([]);
 	});
 });

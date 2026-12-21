@@ -80,6 +80,11 @@
   contested group is a recorded claim, not the outcome (new row resolution `uncertain`, gaps `native-decision-unsettled` and
   `native-decision-exclusion-unsupported`). Unresolved claims carry no decision attribution. Claims kept apart are labelled
   disputed, unreadable or uncertain.
+  **001B-R8 (Astra's R7 audit):** one opaque identity rule. An identifier holding a lone surrogate names nothing, wherever it is
+  validated, joined on or compared, so a malformed record neither joins nor lets an exchange be excluded or established. The
+  authorised session is validated before it supports a conclusion (new `endoCodexAuthorisedSessionV0`). An invalid session gives
+  `invalid-context`, owns nothing and names no dispatched turn. `endo assign evidence` says a reply not sent is "the decision was
+  made" only for a settled row. On any other row it is a recorded field of an unsettled decision.
 
 ### Documentation
 - **README and Claude Code guide refresh (16 December 2026).** The README, [docs/status.md](docs/status.md) and

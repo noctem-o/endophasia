@@ -937,6 +937,201 @@ be re-aimed first.
 5.  Rerun the mutations, and judge the survivors and their stated assumptions.
 6.  Check the CLI wording for an unresolved claim: no decision attribution, and no refusal shown as a settled outcome.
 
+## 001B-R8: Astra's R7 acceptance audit
+
+Astra's R7 audit found two P1 defects and one P2 defect. Each let the reader reach a conclusion that one stage of the ratified
+contract does not allow. The five-stage design and the ratified contract are unchanged, with no new exclusion and no second
+interpretation layer: each fix makes one existing rule hold everywhere it was meant to.
+
+### R7-1 (P1): one opaque identity rule
+
+The validity stage rejected an identifier holding a lone surrogate, but the request-id and overlap checks used
+`codexExactIdentityV0`, which accepted one. A malformed record therefore failed validity yet still joined, or else could not be told
+apart. An earlier exchange with a malformed companion request was excluded, and a malformed pair in the window was established.
+
+`codexExactIdentityV0` now requires well-formed UTF-16. Validity, overlap, request ids outside the RPC encoding and the reader's
+join keys (`usableId`, `keyOfRecord`) all go through it, so the rule is the same wherever an identity is validated, joined on or
+compared. Eligibility to establish and relevance to consistency stay apart:
+*   A malformed record establishes nothing.
+*   An unusable identity tells nothing apart, so the record stays in the support of every record it may be, where it blocks
+    exclusion as `writer-shape` and `ambiguous-request`.
+
+Inside `codex-req:string:` the body is the client's own id, and a lone surrogate there is still the id it sent. Supplementary
+characters are well formed. An unrelated record with a usable, different id still does not overlap. The assessment's own
+`wellFormed` helper is removed, now that the shared rule covers it.
+
+### R7-2 (P1): the authorised session is validated before it is used
+
+The assessment took the authorised thread as a given and checked only the instance and the window. A session key outside the session
+grammar (a foreign persistent key, an empty launch suffix) still supported exclusions and establishments, at the reader and on the
+direct path.
+
+The assessment context now carries the session itself (`session: {source, sessionKey} | null`), not a thread derived from it. A new
+export, `endoCodexAuthorisedSessionV0`, reads it as the contract does:
+*   **`valid`:** the source is `codex-live`, and the key is kept exactly at 512 units and is either a persistent coordinate
+    (`codex-live:persistent:endo.session.codex.<1-200 of [A-Za-z0-9._-]>`) or a launch key (`codex-live:launch:<any>`).
+*   **`thread`:** the raw thread a persistent coordinate names exactly. It is null for a launch key and for a hash-form coordinate.
+
+Only a valid session is a reference. An invalid one gives `invalid-context` to every record, so nothing is established or
+excluded, and the transport outcome's turn is no turn of this dispatch's. Whether a record names another session is still read from
+`thread`, as the contract reads it, whatever `valid` says. The dispatched turn must also be kept exactly (256 units).
+
+The reader calls the same function, so the two cannot disagree:
+*   Ownership comes only from a valid session's thread. Under an invalid session every request is `unbound`.
+*   Under an invalid session no late request is bound to the dispatched turn, and none is placed by it.
+
+A valid session that names no thread (a launch key, a hash-form coordinate) still supports conclusions, at session level.
+
+There is one assessment entry point, the reader. Its only production caller is `readEndoAdapterDispatchEvidenceV0`, which passes
+the authorisation's own source and key. It passes the outcome's turn only when the transport is recorded, accepted and bound to
+that authorisation.
+
+### R7-3 (P2): the words agree with the assessment
+
+`endo assign evidence` said "REPLY NOT SENT (the decision was made, Codex was not told)" for every row whose reply field was
+`not-sent`. That included disputed, uncertain and unreadable rows, where no decision is established.
+
+The reader now exports `ENDO_NATIVE_SETTLED_RESOLUTIONS_V0`: `operator-accepted`, `policy-refused`, `operator-declined`,
+`declined-other` and `cancelled`. The CLI keeps the old words for a settled row. For any other row it says "N request(s) whose
+decision is UNSETTLED record a reply not sent (a recorded field: no decision is established)". The three cases the CLI now keeps
+apart:
+*   **A recorded claim:** a field of a record.
+*   **A disputed decision:** an unresolved row, with every claim kept and said.
+*   **A supported resolution:** a settled row.
+
+The structured gap `native-escalation-reply-not-sent` is unchanged.
+
+### Oracle
+
+Astra corrupted witnesses the reader had produced correctly. The R7 oracle accepted a made-up reason, an erased conflict, a
+fabricated association, and a cause on a kept record that it never checked. The oracle now checks each witness's meaning:
+*   **Reasons:** exactly the contract's, all of them and no others.
+*   **Associations:** exactly the requests of its support that match it in every copied field, both records valid, each at its own
+    place.
+*   **Kept causes:** each kept record's cause must be true of its records, restated by meaning without the reader's classification
+    (`r8CauseHolds`):
+    *   `identity-unusable`: the record has no usable key.
+    *   `no-request`: it has no request of its key.
+    *   `exclusion-unsupported`: it has none either, and its time alone lies outside the window.
+    *   `ambiguous`: it has more than one request of its key.
+    *   `identity-conflict`: it has requests of its key that do not join it, or a record it cannot be told apart from differs from it.
+    *   `request-not-listed` and `exchange-unestablished`: it has a request of its key that no row lists.
+
+Each of Astra's corruptions is a test that must be rejected, with its uncorrupted reading accepted: fake, swap, made-up reason, an
+added reason, erased conflict, fabricated and removed associations, an association on an unresolved claim, false proof, wrong owner,
+a balanced unsupported exclusion, and five fabricated causes. `bare-id` (a malformed companion request) is disputed, and the oracle
+agrees. `legacy-seq` is unreadable, and the oracle now agrees: its unsequenced id holds the RPC string body to 256 units.
+
+Strengthening the oracle found two errors in it, both now corrected:
+*   It took a missing thread for another session.
+*   Its first `identity-conflict` rule was too narrow.
+
+With these corrections, the generated domains agree with R7 production on every reason, association and cause. That agreement was
+checked before any production change.
+
+The oracle's identifiers are now well-formed UTF-16. Its `r8ContextValid` gives `invalid-context` under an invalid session and no
+dispatched turn. Two new exhaustive grids restate R7-1 (five malformed or supplementary ids, in four placements) and R7-2 (six
+placements under an invalid session).
+
+**Fixture change, disclosed.** The generated domains' `auth: "none"` was a null session. Under R7-2 that is an invalid context, so
+it is now a valid launch key, a session naming no thread, which is what those tests meant. At R7 this change is behaviour-neutral
+(the R7 assessment did not check the session), and the R4, R5 and R6 domains pass unchanged at `ae148beece` with it. A fourth value,
+`invalid`, is used only by the R8 grid.
+
+### Tests first
+
+`1b70005b22` added the tests and the oracle changes before any production change. At `ae148beece` 30 tests fail:
+*   **16 behavioural:** R7-1 4, R7-2 6, R7-3 3, and the oracle's R7-1, R7-2 and `bare-id` grids 3.
+*   **14 on the new interface only:** the context's `session` and `endoCodexAuthorisedSessionV0`, in 11 new direct tests and 3
+    existing ones.
+
+Every other test passes.
+
+One fixture error was found after that commit, and is disclosed in `9301ec0d0e`. `r8Accept` applied its overrides before
+`nativeResolution` set the scope to `once`, so the "scope no writer writes" case did not write that scope. Overrides now apply last.
+The corrected test fails at `ae148beece` on the operator's words and passes at the fix.
+
+The direct-assessment tests now pass the session (the bound persistent key by default) where they passed the thread. No expectation
+of an earlier round changed.
+
+### Verification
+
+*   **Astra's independent domain, replayed privately against the candidate:**
+    *   Grid, history for history: 659 histories and 799 acceptance claims, all aligned.
+    *   Every stage, the partial-prefix assessment, the projection and every claim: no disagreement.
+    *   R7's 20 unsupported exclusions and 20 unsupported establishments, each accounted for. The `barecomp`/`barecompsuffix` claims
+        are disputed (`writer-shape`, `ambiguous-request`, `identity-conflict`). The `low`/`high` ones are unreadable
+        (`writer-shape`). The `badkey`/`badlaunch` ones are uncertain (`invalid-context`).
+    *   The 16 retained-label claims match the reference too.
+    *   The probe was adapted in one place: its direct-assessment context passes the session (`h.auth.source`, `h.auth.session`)
+        where it passed the derived thread. Nothing else in it changed.
+*   **Astra's CLI cases, through the production CLI:** all 19 aligned with the reference. "The decision was made" appears only for
+    the established not-sent case. Her R6/R5/R4 CLI probes and the earlier regressions pass (pairs 7, earlier 17, regression 35).
+*   **Astra's oracle probe:** every corruption is rejected for its own reason. `bare-id` and `legacy-seq` are accepted, and both
+    readings are now right.
+*   **The frozen candidate runner:** run on the final revision, with the seal checked before and after (see the PR body).
+*   **Suites at `fb4f4af860`:**
+    *   Focused (001B, invariants, PTY, coordination CLI): 284/284.
+    *   Related (12 files): 278/278.
+    *   Full `npm test`, default `TMPDIR`: 371 files passed, 10 skipped; 8,929 tests passed, 208 skipped, 0 failed.
+    *   Typecheck clean. Biome at its baseline (3 warnings, 19 infos). Hidden-character scan clean.
+
+### Mutations
+
+24 targeted mutants, one for each rule R8 corrected or added. Each ran on its own, in a disposable copy outside `/tmp` that was
+removed afterwards, against the 001B and invariants suites:
+*   **Identity:** P01, a lone surrogate admitted.
+*   **Session and context:**
+    *   P02: the session not part of context validity.
+    *   P03, P04: the dispatched turn under an invalid session, and not kept exactly.
+    *   P05-P10: no grammar, an unbounded coordinate, an empty launch suffix, any persistent key, no source check, a key not kept
+        exactly.
+    *   P11: session-conflict read only under a valid session.
+*   **Reader:** P12 and P13, ownership and late binding under an invalid session. P14, the reader passing a session of its own.
+*   **CLI and the settled set:** P15-P19, every not-sent reply called a decision made, the unsettled words dropped, disputed,
+    uncertain or unreadable counted settled, an established acceptance not settled.
+*   **Oracle:** O01-O05, reasons, associations or kept causes ignored, a lone surrogate admitted, every session taken as valid.
+
+**Results.** 20 were killed. P04, P11, P12 and P13 survived, and the controls in `fb4f4af860` kill all four:
+*   **P04:** the transport outcome's own check masks it through the reader, so it is checked on the assessment.
+*   **P11:** the contract reads the bound thread from the key alone.
+*   **P12, P13:** the R7-2 tests used keys that name no thread. The new controls read a session whose key names the fake thread and
+    whose source is not Codex's live source.
+
+No mutant is left as equivalent. The R7 set was not re-run as a whole.
+
+### Correction to R7's mutation account
+
+R7's section above says R7-M04 (no `metadata-or-provenance` reason) is masked through the reader because "a duplicate across
+streams ... makes the read incomplete". That generalised from conflicting duplicates and is wrong. Astra showed it: the same
+acceptance, with the same id and data, on each side of a migration leaves the stream `read`. M04 then establishes both copies.
+R8 adds that path through the reader as a test: both copies are unreadable, and neither is established. Re-run against R7-M04 on
+its own, that test fails, so R7-M04 is killed through the reader as well as directly. The R7 text is left as written, and this
+corrects it.
+
+### Limitations
+
+*   R7's limitation on `invalid-context` is superseded. The assessment now validates the authorised session as well as the instance
+    and the window, and takes the dispatched turn only under a valid session. It still trusts the caller to pass the turn only from
+    a recorded transport outcome, bound to that authorisation; the reader's one production caller does so.
+*   The R8 grids are bounded. The identity grid covers five ids in four placements, and the session grid six placements under one
+    invalid key. Astra's 659 histories are the wider check.
+*   The replay used Astra's probe with one adaptation, the context's session. Its direct-assessment context still fixes the
+    instance and the dispatched turn (`a`, `t`) as her probe did.
+*   The other R7 limitations stand: no clock provenance, the legacy log taken as sealed at migration, no writer revision for
+    null-turn acceptances, the I1/I2 grid's time under load, and no live observation. Both live experiments remain blocked.
+
+### R8 audit requirements
+
+1.  Rerun the frozen candidate runner on the pushed revision, with the seal checked before and after.
+2.  Check that `codexExactIdentityV0` is the one rule for every opaque identity the assessment and the reader validate, join or
+    compare, and that the RPC string body is unchanged.
+3.  Read `endoCodexAuthorisedSessionV0` against the contract's session grammar and bound thread, and check that the reader takes
+    ownership and the dispatched turn only from a valid session.
+4.  Check the CLI's not-sent wording against each row resolution.
+5.  Replay the independent domain and the CLI cases, and judge the probe adaptation.
+6.  Rerun the R8 mutants, and judge the controls for P04, P11, P12 and P13.
+
 ## Independent audit requirements
 
 1.  Read the comparison in Decision 1 against the assignment's requirements, and decide whether the per-session design is acceptable,

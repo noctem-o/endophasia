@@ -4825,6 +4825,47 @@ describe("REVIEW-PILOT-001B-R7: the assessment's own stages, called directly", (
 	it("the authorised session's owner is the raw thread its persistent coordinate names exactly", () => {
 		expect(endoCodexAuthorisedSessionV0(BOUND)).toEqual({ valid: true, thread: FAKE_THREAD });
 	});
+
+	// 001B-R8 mutation controls R8-P04 and P11.
+	it("a dispatched turn over 256 units is no turn: a later exchange of another turn is kept, not proven unrelated (R8-P04)", () => {
+		const late = (turnId: string) => [
+			record("requested", r7Request({ turnId }), 4_500, 1),
+			record("resolved", r7Decision("accepted", { turnId }), 4_600, 2),
+		];
+		const ctx = (turnId: string) => ({
+			instanceId: "a",
+			turnId,
+			session: BOUND,
+			fromMs: 2_000,
+			toMs: 4_000,
+			complete: true,
+		});
+		const [, kept] = assessEndoNativeApprovalRecordsV0(late("u"), ctx("Z".repeat(257)));
+		expect(kept).toMatchObject({ disposition: "uncertain", proofs: [], attribution: "none" });
+		// Control: a dispatched turn kept exactly proves the same exchange unrelated.
+		const [, excluded] = assessEndoNativeApprovalRecordsV0(late("u"), ctx("Z".repeat(256)));
+		expect(excluded).toMatchObject({ disposition: "excluded", proofs: ["proven-unrelated"] });
+	});
+
+	it("a record naming another session is a session conflict whatever the session's validity, as the contract reads it (R8-P11)", () => {
+		const invalid = { source: "pi-live", sessionKey: BOUND.sessionKey };
+		expect(endoCodexAuthorisedSessionV0(invalid)).toEqual({ valid: false, thread: FAKE_THREAD });
+		const other = {
+			threadId: "019a0000-0000-7000-8000-0000000000ff",
+			requestThreadId: "019a0000-0000-7000-8000-0000000000ff",
+		};
+		for (const session of [invalid, BOUND]) {
+			const [, d] = assess(
+				[
+					record("requested", r7Request(other), 2_500, 1),
+					record("resolved", r7Decision("accepted", other), 3_000, 2),
+				],
+				session,
+			);
+			expect(d?.reasons, session.source).toContain("session-conflict");
+			expect(d?.disposition, session.source).not.toBe("established");
+		}
+	});
 });
 
 // ---- 001B-R8: Astra's R7 acceptance audit (R7-1, R7-2, R7-3) ---------------------------------------------------------------------
@@ -5112,5 +5153,44 @@ describe("REVIEW-PILOT-001B-R8: the same acceptance on each side of a migration 
 		]);
 		for (const w of ws) expect(w.reasons).toContain("metadata-or-provenance");
 		expect(o.native.requests.filter((q) => q.resolution === "operator-accepted")).toEqual([]);
+	});
+});
+
+describe("REVIEW-PILOT-001B-R8: the reader under a session that names a thread but is not valid (mutation controls R8-P12, P13)", () => {
+	// The authorisation's key is a well-formed persistent coordinate of the fake thread; its source is not Codex's live source.
+	const read = (items: SyntheticNativeV0[]) => {
+		const root = migratedStore();
+		appendNative(root, "codex.reviewer", items);
+		return readEndoNativeEscalationRequestsV0({
+			root,
+			attachmentId: "codex.reviewer",
+			instanceId: "a",
+			turnId: "t",
+			session: { source: "pi-live", sessionKey: BOUND.sessionKey },
+			fromMs: 2_000,
+			toMs: 4_000,
+		});
+	};
+
+	it("nothing is owned: a request of the thread the key names is unbound (R8-P12)", () => {
+		const r = read([
+			{ kind: "requested", atMs: 2_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 3_000, payload: r7Decision("accepted") },
+		]);
+		expect(r.requests).toMatchObject([{ thread: "unbound", attribution: "session" }]);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([{ disposition: "uncertain", attribution: "none" }]);
+		expect(r.interpretation.acceptanceWitnesses[0]?.reasons).toContain("invalid-context");
+	});
+
+	it("no later request is bound to the outcome's turn, so none is listed as this turn's (R8-P13)", () => {
+		const r = read([
+			{ kind: "requested", atMs: 4_500, payload: r7Request() },
+			{ kind: "resolved", atMs: 4_600, payload: r7Decision("accepted") },
+		]);
+		expect(r.requests).toEqual([]);
+		expect(r.beyondWindow.listedThisTurn).toBe(0);
+		expect(r.interpretation.acceptanceWitnesses).toMatchObject([
+			{ disposition: "uncertain", exclusion: null, attribution: "none" },
+		]);
 	});
 });

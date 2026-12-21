@@ -99,11 +99,14 @@ const optStr = (value: unknown, max = 256): string | null => {
 /**
  * 001B-R3 (R2-1): an opaque identifier, kept apart from display sanitising. A string that sanitising would not change is kept
  * exactly; one it would change is lossy; an empty or non-string value names nothing. 001B-R4 (R3-F01): used for every Codex thread
- * and turn identifier that identity is established from (requests, thread/start, turn/start).
+ * and turn identifier that identity is established from (requests, thread/start, turn/start). 001B-R8 (R7-1): and well-formed
+ * UTF-16, with no lone surrogate.
  */
 export const codexExactIdentityV0 = (value: unknown, max = 256): { value: string | null; lossy: boolean } => {
 	if (typeof value !== "string" || value.length === 0) return { value: null, lossy: false };
-	return value.length <= max && sanitize(value, max) === value
+	// 001B-R8 (R7-1): a lone surrogate is no character, so an identifier holding one names nothing: one rule for every opaque
+	// identity, whether it is validated, joined on or compared. Inside the RPC string encoding the body is the client's own id.
+	return value.length <= max && sanitize(value, max) === value && value.isWellFormed()
 		? { value, lossy: false }
 		: { value: null, lossy: true };
 };

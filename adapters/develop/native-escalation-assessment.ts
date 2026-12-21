@@ -32,8 +32,12 @@ export interface EndoNativeAssessmentContextV0 {
 	readonly instanceId: string;
 	/** The dispatched turn, only as a recorded transport outcome gave it. */
 	readonly turnId: string | null;
-	/** The raw thread the authorised persistent session names exactly; null when it names none. */
-	readonly authorisedThread: string | null;
+	/**
+	 * 001B-R8 (R7-2): the authorised session as the authorisation recorded it (source and source-qualified key), null when there is
+	 * none. The assessment validates it (`endoCodexAuthorisedSessionV0`): an invalid one is no usable reference, so it supports no
+	 * definitive conclusion and names no dispatched turn.
+	 */
+	readonly session: { readonly source: string; readonly sessionKey: string } | null;
 	readonly fromMs: number;
 	readonly toMs: number;
 	/**
@@ -45,7 +49,7 @@ export interface EndoNativeAssessmentContextV0 {
 
 /** Why a record supports no definitive conclusion. The contract's vocabulary; several may hold at once. */
 export type EndoNativeAssessmentReasonV0 =
-	/** The authorised instance or the window is no usable reference. */
+	/** The authorised instance, session or window is no usable reference. */
 	| "invalid-context"
 	/** Some record may not have been read or verified (`complete` false). */
 	| "incomplete-coverage"
@@ -156,24 +160,50 @@ const COPIED = [
 const TERMINAL = ["resolution", "scope", "code", "reply"] as const;
 const MAX_INSTANT = 8_640_000_000_000_000;
 
-/** UTF-16 without a lone surrogate. */
-const wellFormed = (s: string): boolean => {
-	for (let i = 0; i < s.length; i += 1) {
-		const c = s.charCodeAt(i);
-		if (c >= 0xd800 && c <= 0xdbff) {
-			const next = s.charCodeAt(i + 1);
-			if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
-			i += 1;
-		} else if (c >= 0xdc00 && c <= 0xdfff) return false;
-	}
-	return true;
-};
-/** An opaque identity kept exactly: 1 to `max` UTF-16 units, nothing a sanitiser would change, no lone surrogate. */
-const exact = (v: unknown, max = 256): v is string =>
-	typeof v === "string" && codexExactIdentityV0(v, max).value === v && wellFormed(v);
+/**
+ * An opaque identity kept exactly: 1 to `max` UTF-16 units, nothing a sanitiser would change, no lone surrogate. 001B-R8 (R7-1): the
+ * Codex adapter's own rule, which request ids outside the RPC encoding and join keys use too.
+ */
+const exact = (v: unknown, max = 256): v is string => typeof v === "string" && codexExactIdentityV0(v, max).value === v;
 const requestIdOf = (v: unknown, o: { sequenced?: boolean } = {}): v is string =>
 	codexRequestIdIdentityV0(v, o) !== null;
 const instant = (n: number): boolean => Number.isInteger(n) && n >= 0 && n <= MAX_INSTANT;
+
+const CODEX_LIVE_SOURCE = "codex-live";
+const PERSISTENT_PREFIX = `${CODEX_LIVE_SOURCE}:persistent:`;
+const LAUNCH_PREFIX = `${CODEX_LIVE_SOURCE}:launch:`;
+const SESSION_COORDINATE_PREFIX = "endo.session.codex.";
+/** The coordinate `codexEndoSessionIdV0` gives a thread outside its alphabet, which the literal thread of that name also has. */
+const HASHED_SESSION_COORDINATE = /^endo\.session\.codex\.sha256-[0-9a-f]{48}$/;
+
+/**
+ * 001B-R8 (R7-2): what an authorised Codex session supports. `valid`: a live Codex session whose key the session grammar admits, a
+ * persistent coordinate (`codex-live:persistent:endo.session.codex.<1-200 of [A-Za-z0-9._-]>`) or a launch key
+ * (`codex-live:launch:<any>`), kept exactly (512 units). Only a valid session is a reference for a definitive conclusion. `thread`:
+ * the raw thread its persistent coordinate names exactly, from the key alone; null for a launch key and for a hash-form coordinate,
+ * which is also the coordinate of the literal thread of that name. Whether a record names another session is read from `thread`
+ * whatever `valid` says; nothing is owned, and no turn is this one's, under an invalid session.
+ */
+export function endoCodexAuthorisedSessionV0(
+	session: { readonly source: string; readonly sessionKey: string } | null,
+): { valid: boolean; thread: string | null } {
+	if (session === null) return { valid: false, thread: null };
+	const key = session.sessionKey;
+	const coordinate =
+		typeof key === "string" && key.startsWith(PERSISTENT_PREFIX) ? key.slice(PERSISTENT_PREFIX.length) : null;
+	const raw =
+		coordinate?.startsWith(SESSION_COORDINATE_PREFIX) === true
+			? coordinate.slice(SESSION_COORDINATE_PREFIX.length)
+			: null;
+	const thread =
+		raw !== null && !HASHED_SESSION_COORDINATE.test(coordinate as string) && codexEndoSessionIdV0(raw) === coordinate
+			? raw
+			: null;
+	const grammar =
+		(raw !== null && /^[A-Za-z0-9._-]{1,200}$/.test(raw)) ||
+		(typeof key === "string" && key.startsWith(LAUNCH_PREFIX) && key.length > LAUNCH_PREFIX.length);
+	return { valid: session.source === CODEX_LIVE_SOURCE && exact(key, 512) && grammar, thread };
+}
 const has = (p: Record<string, unknown>, k: string) => Object.hasOwn(p, k);
 /** Field value with absence kept apart from null. */
 const MISSING = Symbol("missing");
@@ -301,12 +331,17 @@ export function assessEndoNativeApprovalRecordsV0(
 					((o.stream === r.stream && o.position === r.position) || o.event.id === r.event.id),
 			),
 	);
-	const contextValid = exact(ctx.instanceId) && instant(ctx.fromMs) && instant(ctx.toMs) && ctx.fromMs <= ctx.toMs;
-	const S = ctx.authorisedThread;
+	// 001B-R8 (R7-2): the session is part of the context. An invalid one is no reference: it supports no definitive conclusion, and
+	// the turn a transport outcome under it gave is no turn of this dispatch's.
+	const authorised = endoCodexAuthorisedSessionV0(ctx.session);
+	const contextValid =
+		authorised.valid && exact(ctx.instanceId) && instant(ctx.fromMs) && instant(ctx.toMs) && ctx.fromMs <= ctx.toMs;
+	const T = authorised.valid && exact(ctx.turnId) ? ctx.turnId : null;
+	const S = authorised.thread;
 	const onTurn = (p: Record<string, unknown>) =>
-		ctx.turnId !== null &&
+		T !== null &&
 		p.instanceId === ctx.instanceId &&
-		p.turnId === ctx.turnId &&
+		p.turnId === T &&
 		S !== null &&
 		p.threadId === S &&
 		p.requestThreadId === S;
@@ -389,14 +424,12 @@ export function assessEndoNativeApprovalRecordsV0(
 		if (reasons.length === 0) {
 			const q = qi === undefined ? undefined : at(qi);
 			const inScope =
-				q !== undefined &&
-				q.at >= ctx.fromMs &&
-				(q.at <= ctx.toMs || (local && known(turn) && turn === ctx.turnId));
+				q !== undefined && q.at >= ctx.fromMs && (q.at <= ctx.toMs || (local && known(turn) && turn === T));
 			established = inScope && d.role === "decision";
 			if (!inScope) {
 				if (d.at < ctx.fromMs) proofs.push("recorded-before-window");
 				if (q !== undefined && q.at < ctx.fromMs && ctx.fromMs <= d.at) proofs.push("earlier-exchange");
-				if (d.at > ctx.toMs && (!local || (ctx.turnId !== null && known(turn) && turn !== ctx.turnId)))
+				if (d.at > ctx.toMs && (!local || (T !== null && known(turn) && turn !== T)))
 					proofs.push("proven-unrelated");
 			}
 			if (proofs.length === 0 && !established && d.role === "decision")

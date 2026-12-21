@@ -4855,7 +4855,7 @@ const r8Accept = (
 	x: R8FixtureV0,
 	o: SyntheticNativeV0["payload"] = {},
 	reply: "sent" | "not-sent" = "sent",
-): SyntheticNativeV0["payload"] => nativeResolution({ ...x.shared, ...o }, { resolution: "accepted", reply });
+): SyntheticNativeV0["payload"] => ({ ...nativeResolution(x.shared, { resolution: "accepted", reply }), ...o });
 const r8Refuse = (x: R8FixtureV0, reply: "sent" | "not-sent"): SyntheticNativeV0["payload"] =>
 	nativeResolution(x.shared, { resolution: "declined", code: "reviewer-session-refused", reply });
 /** The authorisation's own files carrying another session key, as a damaged or foreign file would. */

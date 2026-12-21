@@ -18,11 +18,8 @@ import {
 	ENDO_NATIVE_UNRESOLVED_DISPOSITIONS_V0,
 	type EndoNativeAssessmentReasonV0,
 	type EndoNativeRecordAssessmentV0,
+	endoCodexAuthorisedSessionV0,
 } from "./native-escalation-assessment.ts";
-
-const CODEX_SESSION_COORDINATE_PREFIX = "endo.session.codex.";
-/** The coordinate `codexEndoSessionIdV0` gives a thread outside its alphabet, which the literal thread of that name also has. */
-const CODEX_HASHED_SESSION_COORDINATE = /^endo\.session\.codex\.sha256-[0-9a-f]{48}$/;
 
 export interface EndoNativeEscalationRequestViewV0 {
 	requestId: string;
@@ -309,6 +306,15 @@ export interface EndoNativeEscalationDecisionAccountV0 {
 	provenUnrelated: number;
 }
 
+/**
+ * 001B-R8 (R7-3): the resolutions that settle a request: a decision the records establish, and nothing else. A row with any other
+ * (`disputed`, `uncertain`, `decision-unreadable`, Codex's notice alone, none recorded) has records of a decision, which may be
+ * said as recorded but never as a decision made.
+ */
+export const ENDO_NATIVE_SETTLED_RESOLUTIONS_V0: ReadonlySet<EndoNativeEscalationRequestViewV0["resolution"]> = new Set(
+	["operator-accepted", "policy-refused", "operator-declined", "declined-other", "cancelled"] as const,
+);
+
 export const ENDO_NATIVE_INTERPRETATION_NOT_READ_V0: EndoNativeEscalationInterpretationV0 = {
 	state: "not-read",
 	malformedRequests: 0,
@@ -459,6 +465,13 @@ export function readEndoNativeEscalationRequestsV0(args: {
 	// 001B-R2 (A4) / 001B-R3 (R2-4) / 001B-R4 (R3-F03): why a record matters to this dispatch, or why it does not. In the window it
 	// matters. Later, it is proven unrelated only by a known other instance, or by this instance with a known turn other than a known
 	// dispatched turn; a missing or contradicted coordinate on either side proves nothing, so the record stays, as uncertain.
+	// 001B-R3 (R2-1) / 001B-R4 (R3-F01, I2): the raw thread the authorisation names, from its key alone (a hash-form coordinate names
+	// none). 001B-R8 (R7-2): the assessment's own reading of the session, so the two cannot differ, and only a valid session's: an
+	// invalid identity is evidence of no ownership, and every request under it is `unbound`.
+	const authorised = endoCodexAuthorisedSessionV0(args.session);
+	const authorisedThread = authorised.valid ? authorised.thread : null;
+	// 001B-R8 (R7-2): the dispatched turn only under a valid session, as the assessment takes it.
+	const dispatchedTurn = authorised.valid ? args.turnId : null;
 	// 001B-R7: this is the record's placement alone, which decides what is listed and how a kept record is described. Whether a
 	// record is excluded is the assessment's (`assessEndoNativeApprovalRecordsV0`), which needs every stage, not a placement.
 	type PlacementV0 = EndoNativeEscalationUnmatchedDecisionV0["relevance"] | "proven-unrelated";
@@ -471,28 +484,11 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		const known = writerValid && instanceId !== null && sessionCoordinateAgrees(e, p) && runCoordinateAgrees(e, p);
 		if (!known) return "uncertain-late";
 		if (instanceId !== args.instanceId) return "proven-unrelated";
-		if (turnId !== null && args.turnId !== null && turnId !== args.turnId) return "proven-unrelated";
-		return turnId !== null && turnId === args.turnId ? "matching-late" : "uncertain-late";
+		if (turnId !== null && dispatchedTurn !== null && turnId !== dispatchedTurn) return "proven-unrelated";
+		return turnId !== null && turnId === dispatchedTurn ? "matching-late" : "uncertain-late";
 	};
 	const relevant = (placement: PlacementV0): boolean =>
 		placement !== "before-window" && placement !== "proven-unrelated";
-	// 001B-R3 (R2-1) / 001B-R4 (R3-F01, I2): the raw thread the authorisation names, from its key alone. A coordinate is the thread
-	// itself when the thread is in the coordinate alphabet, and a hash otherwise; a hash-form coordinate is also the coordinate of the
-	// literal thread of that name, so it names no thread exactly, and nothing is owned under it.
-	const persistentPrefix = args.session === null ? null : `${args.session.source}:persistent:`;
-	const authorisedSessionId =
-		args.session !== null && persistentPrefix !== null && args.session.sessionKey.startsWith(persistentPrefix)
-			? args.session.sessionKey.slice(persistentPrefix.length)
-			: null;
-	const authorisedCandidate =
-		authorisedSessionId?.startsWith(CODEX_SESSION_COORDINATE_PREFIX) === true &&
-		!CODEX_HASHED_SESSION_COORDINATE.test(authorisedSessionId)
-			? authorisedSessionId.slice(CODEX_SESSION_COORDINATE_PREFIX.length)
-			: null;
-	const authorisedThread =
-		authorisedCandidate !== null && codexEndoSessionIdV0(authorisedCandidate) === authorisedSessionId
-			? authorisedCandidate
-			: null;
 	const requestThreadOf = (p: Record<string, unknown>): string | null =>
 		"requestThreadId" in p && p.requestThreadIdLossy !== true ? str(p.requestThreadId) : null;
 	const threadOf = (e: EndoEventV0, p: Record<string, unknown>): EndoNativeEscalationRequestViewV0["thread"] => {
@@ -556,7 +552,7 @@ export function readEndoNativeEscalationRequestsV0(args: {
 	const assessed = assessEndoNativeApprovalRecordsV0(approvals, {
 		instanceId: args.instanceId,
 		turnId: args.turnId,
-		authorisedThread,
+		session: args.session,
 		fromMs: args.fromMs,
 		toMs: args.toMs,
 		complete: found.stream === "read",
@@ -596,7 +592,7 @@ export function readEndoNativeEscalationRequestsV0(args: {
 		const at = Date.parse(e.at);
 		const requestId = str(p.requestId);
 		const instanceId = str(p.instanceId);
-		const bound = args.turnId !== null && str(p.turnId) === args.turnId && instanceId === args.instanceId;
+		const bound = dispatchedTurn !== null && str(p.turnId) === dispatchedTurn && instanceId === args.instanceId;
 		const listed = Number.isFinite(at) && requestId !== null && at >= args.fromMs && (at <= args.toMs || bound);
 		const q: SeenRequestV0 = { event: e, payload: p, at, verified, requestId, listed, assessment: assessmentFor(e) };
 		seen.push(q);

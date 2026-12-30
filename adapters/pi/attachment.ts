@@ -1516,9 +1516,12 @@ export class PiSessionAttachmentV0 {
 		return settled;
 	}
 
-	/** Catch up once more, end Pi's input (orderly shutdown) and close the store. */
-	close(): Promise<void> {
-		this.#closing ??= this.#close(false);
+	/**
+	 * Catch up once more, end Pi's input (orderly shutdown) and close the store. When `giveUp` aborts while Pi has not answered that
+	 * last read, Pi is stopped instead of waited for; once it has answered, the shutdown takes its usual course.
+	 */
+	close(giveUp?: AbortSignal): Promise<void> {
+		this.#closing ??= this.#close(false, giveUp);
 		return this.#closing;
 	}
 
@@ -1530,12 +1533,17 @@ export class PiSessionAttachmentV0 {
 		return Promise.all([stopped, this.#closing]).then(() => {});
 	}
 
-	async #close(skipCatchUp: boolean): Promise<void> {
+	async #close(skipCatchUp: boolean, giveUp?: AbortSignal): Promise<void> {
 		if (!skipCatchUp) {
+			// Whether Pi could be stopped is waited for, and reported, by the close below.
+			const stop = () => void this.#ownedClient?.terminate().catch(() => {});
+			giveUp?.addEventListener("abort", stop, { once: true });
 			try {
 				await this.catchUp();
 			} catch {
 				// A failing final read is recorded by the exit event; closing proceeds.
+			} finally {
+				giveUp?.removeEventListener("abort", stop);
 			}
 		}
 		this.#closed = true;

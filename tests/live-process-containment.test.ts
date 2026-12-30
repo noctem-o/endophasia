@@ -5,7 +5,7 @@
 // Real containment needs a systemd user manager (this suite detects one and says so when it skips); GitHub's runners have none, so
 // there only the uncontained reproduction, the reporting and the end-to-end attach in its uncontained form run.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -506,7 +506,12 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 	const attaching = (
 		scenario: string,
 		args: string[],
-		{ recorded = true, installed = "" }: { recorded?: boolean; installed?: string } = {},
+		{
+			recorded = true,
+			installed = "",
+			node = [CLI],
+			env = {},
+		}: { recorded?: boolean; installed?: string; node?: string[]; env?: Record<string, string> } = {},
 	) => {
 		const install = installFakePi("1.0.0");
 		cleanup.push(() => install.remove());
@@ -523,8 +528,8 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 		}
 		if (installed !== "") install.setScenario(installed);
 		const attach = ["harness", "attach", root, "--pi", install.bin, "--cwd", cwd];
-		const child = spawn(process.execPath, [CLI, ...attach, ...args], {
-			env: { ...process.env, ...fakePiEnv({ FAKE_PI_SCENARIO: scenario, FAKE_PI_LOG: log }) },
+		const child = spawn(process.execPath, [...node, ...attach, ...args], {
+			env: { ...process.env, ...fakePiEnv({ FAKE_PI_SCENARIO: scenario, FAKE_PI_LOG: log, ...env }) },
 			stdio: ["ignore", "ignore", "pipe"],
 		});
 		let stderr = "";
@@ -542,6 +547,21 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 			install,
 			stderr: () => stderr,
 			received: (command: string) => existsSync(log) && readFileSync(log, "utf8").split("\n").includes(command),
+			times: (command: string) =>
+				readFileSync(log, "utf8")
+					.split("\n")
+					.filter((line) => line === command).length,
+			/** A signal to Pi itself (needs `record-rpc-pid`); a stopped Pi no longer answers, as if it hung. */
+			signalPi: (signal: NodeJS.Signals) => {
+				const pi = Number(readFileSync(join(dirname(install.packageJson), "rpc-pid"), "utf8"));
+				owned(pi);
+				process.kill(pi, signal);
+			},
+			/** What Pi itself saved of its sessions. */
+			saved: () =>
+				readdirSync(join(root, "pi-sessions", "pi.default"))
+					.map((file) => readFileSync(join(root, "pi-sessions", "pi.default", file), "utf8"))
+					.join("\n"),
 			/** How it ended, or null when it is still running after 15 s: the signal was lost. */
 			ended: () => Promise.race([closed, new Promise<null>((done) => setTimeout(done, 15_000, null))]),
 			/** The recording was left whole: an ordinary attach opens the same store again. */
@@ -572,8 +592,117 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 			expect(run.stderr()).toMatch(REPORTED);
 			expect(run.stderr()).not.toContain("serving control at");
 			expect(run.received("prompt")).toBe(false);
+			// The start was given up: Pi is not asked for its entries once more.
+			expect(run.times("get_entries")).toBe(1);
 			run.expectAttachable();
 		}, 90_000);
+
+	for (const signal of ["SIGINT", "SIGTERM"] as const)
+		it(`${signal} while the control endpoint is starting: nothing is served and the prompt is not sent`, async () => {
+			// endo raises the signal itself as it starts to listen, so it is always waiting at the same place.
+			const raise = `import { Server } from "node:net";
+				const listen = Server.prototype.listen;
+				Server.prototype.listen = function (...args) {
+					if (String(args[0]).endsWith("endpoint.sock")) process.kill(process.pid, "${signal}");
+					return listen.apply(this, args);
+				};`;
+			const run = attaching("", ["--control", "--prompt", "hello"], {
+				node: ["--import", `data:text/javascript,${encodeURIComponent(raise)}`, CLI],
+			});
+			expect(await run.ended()).toEqual({ code: 1, signal: null });
+			expect(run.stderr()).toContain(`${signal} while Pi was starting: the session was not opened`);
+			expect(run.stderr()).toMatch(REPORTED);
+			expect(run.stderr()).not.toContain("serving control at");
+			expect(run.received("prompt")).toBe(false);
+			run.expectAttachable();
+		}, 90_000);
+
+	it("Ctrl-C as the open completes, with a Pi that no longer answers: the start ends without waiting for it", async () => {
+		const hold = join(temp("endo-sig-hold-"), "answer");
+		const run = attaching(`record-rpc-pid,hold-answer:get_entries:${hold}`, ["--control"]);
+		expect(await until(() => run.received("get_entries"), 30_000)).toBe(true);
+		run.child.kill("SIGSTOP");
+		writeFileSync(hold, "");
+		expect(await until(() => existsSync(`${hold}.sent`))).toBe(true);
+		run.signalPi("SIGSTOP");
+		run.child.kill("SIGINT");
+		run.child.kill("SIGCONT");
+		expect(await run.ended()).toEqual({ code: 1, signal: null });
+		expect(run.stderr()).toMatch(REPORTED);
+		run.expectAttachable();
+	}, 90_000);
+
+	for (const [control, code] of [
+		[false, 1],
+		[true, 0],
+	] as const)
+		it(`Ctrl-C during --prompt ${control ? "with" : "without"} --control, with a Pi that no longer answers: the last read is given up, and the session is closed and reported`, async () => {
+			const run = attaching("record-rpc-pid,hang-on:prompt", [
+				...(control ? ["--control"] : []),
+				"--prompt",
+				"hello",
+			]);
+			expect(await until(() => run.received("prompt"), 30_000)).toBe(true);
+			run.signalPi("SIGSTOP");
+			run.child.kill("SIGINT");
+			expect(await run.ended()).toEqual({ code, signal: null });
+			expect(run.stderr()).toMatch(REPORTED);
+			run.expectAttachable();
+		}, 90_000);
+
+	it("Ctrl-C while an attach is already closing, with a Pi that does not answer the last read: that read is given up too", async () => {
+		const hold = join(temp("endo-sig-hold-"), "answer");
+		const run = attaching(`hold-answer:get_entries:${hold}`, []);
+		expect(await until(() => run.received("get_entries"), 30_000)).toBe(true);
+		// The read that completes the open is answered; the last one, which follows at once, is held again.
+		run.child.kill("SIGSTOP");
+		writeFileSync(hold, "");
+		expect(await until(() => existsSync(`${hold}.sent`))).toBe(true);
+		rmSync(hold);
+		run.child.kill("SIGCONT");
+		expect(await until(() => run.times("get_entries") === 2)).toBe(true);
+		run.child.kill("SIGINT");
+		expect(await run.ended()).toEqual({ code: 0, signal: null });
+		expect(run.stderr()).toMatch(REPORTED);
+		run.expectAttachable();
+	}, 90_000);
+
+	it("Ctrl-C during a run, with a Pi that still answers: Pi keeps its usual time to finish and save its session", async () => {
+		// The run ends 7 s after the prompt: later than a Pi that no longer answers is stopped (5 s), and within the usual 10 s.
+		const run = attaching("", ["--prompt", "hello"], { env: { FAKE_PI_STEP_MS: "3500" } });
+		expect(await until(() => run.received("prompt"), 30_000)).toBe(true);
+		run.child.kill("SIGINT");
+		expect(await run.ended()).toEqual({ code: 1, signal: null });
+		expect(run.stderr()).toMatch(REPORTED);
+		expect(run.saved()).toContain("fake reply");
+	}, 90_000);
+
+	it("Ctrl-C while the run after --prompt has not settled leaves no timer that keeps the process alive", async () => {
+		// Called as a function, so that nothing but its own work ends this process.
+		const program = `const { harnessAttachCommand } = await import(${JSON.stringify(new URL("../cli/harness.ts", import.meta.url).href)});
+			await harnessAttachCommand(process.argv.slice(3)).catch((error) => {
+				console.error(error.message);
+				process.exitCode = 1;
+			});`;
+		const run = attaching("record-rpc-pid", ["--prompt", "hello", "--wait", "60000"], {
+			node: ["--input-type=module", "--eval", program, "--"],
+			env: { FAKE_PI_STEP_MS: "60000" },
+		});
+		expect(await until(() => run.received("prompt"), 30_000)).toBe(true);
+		// Pi accepts the prompt at once; endo then waits for the run.
+		await new Promise((done) => setTimeout(done, 500));
+		const reads = run.times("get_entries");
+		run.child.kill("SIGINT");
+		expect(await until(() => run.times("get_entries") > reads)).toBe(true);
+		// Pi ends once the last read has reached it, so the close has nothing left to wait for.
+		const interrupted = performance.now();
+		run.signalPi("SIGKILL");
+		expect(await run.ended()).toEqual({ code: 1, signal: null });
+		// Less than the 5 s limit of a last read, whose timer is not left behind either.
+		expect(performance.now() - interrupted).toBeLessThan(4000);
+		expect(run.stderr()).toContain("SIGINT while waiting for Pi: the session was closed");
+		expect(run.stderr()).toMatch(REPORTED);
+	}, 90_000);
 
 	for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		it(`two ${signal} in quick succession while Pi is starting: the start is still closed and reported, and the store can be attached again`, async () => {

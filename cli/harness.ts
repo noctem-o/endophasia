@@ -177,6 +177,28 @@ function attachSignalsV0(): {
 	};
 }
 
+/** How long Pi has for the last read of a close once a signal has asked for the end; the read itself may take a minute. */
+const LAST_READ_AFTER_SIGNAL_MS = 5000;
+
+/** An orderly close. After a signal, also one that comes during the close, a Pi that does not answer the last read in time is stopped. */
+async function closeSessionV0(
+	session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>,
+	signals: ReturnType<typeof attachSignalsV0>,
+): Promise<void> {
+	const giveUp = new AbortController();
+	let limit: ReturnType<typeof setTimeout> | undefined;
+	let closed = false;
+	void signals.requested.then(() => {
+		if (!closed) limit = setTimeout(() => giveUp.abort(), LAST_READ_AFTER_SIGNAL_MS);
+	});
+	try {
+		await session.close(giveUp.signal);
+	} finally {
+		closed = true;
+		clearTimeout(limit);
+	}
+}
+
 /** The error an interrupted start ends with (a non-zero exit); a failure other than the cancellation itself is kept in it. */
 function startInterruptedV0(signal: NodeJS.Signals, launched: boolean, error: unknown): Error {
 	const cancelled =
@@ -494,8 +516,8 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		// The end of an open is one synchronous stretch: a signal that came during it is seen here, before anything is served or sent.
 		await deliverWaitingSignals();
 		if (signals.received !== null) {
-			// The signal came as the open completed: the session is closed and reported like an interrupted start.
-			await session.close();
+			// The signal came as the open completed: Pi is stopped and reported like in an interrupted start, without a last read.
+			await session.terminate();
 			await reportCleanup(session);
 			throw startInterruptedV0(signals.received, true, null);
 		}
@@ -534,13 +556,13 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 				});
 				const answer = (async () => {
 					disposition = await session.prompt(prompt);
-					settled = await session.waitForSettled(wait);
+					settled = await session.waitForSettled(wait, signals.signal);
 				})();
 				answer.catch(() => {});
 				await Promise.race([answer, interrupted]);
 			}
 		} finally {
-			await session.close();
+			await closeSessionV0(session, signals);
 			await reportCleanup(session);
 		}
 		print({
@@ -603,6 +625,12 @@ async function attachWithControl(
 				...(control.maxSends === undefined ? {} : { maxSends: control.maxSends }),
 				...(control.confirm === undefined ? {} : { confirm: control.confirm }),
 			});
+		// Starting to serve does not let a waiting signal in: one that came meanwhile is seen here, before the prompt is sent.
+		await deliverWaitingSignals();
+		if (signals.received !== null) {
+			await session.terminate();
+			throw startInterruptedV0(signals.received, true, null);
+		}
 		process.stderr.write(`serving control at ${server.path} (endo steer … ${parsed.root})\n`);
 		const prompt = parsed.flags.get("--prompt");
 		const ended = Promise.race([server.closeRequested, signals.requested]);
@@ -617,7 +645,7 @@ async function attachWithControl(
 	} finally {
 		await workbench?.stop();
 		await server?.close();
-		await session.close();
+		await closeSessionV0(session, signals);
 		await reportCleanup(session);
 	}
 	print({

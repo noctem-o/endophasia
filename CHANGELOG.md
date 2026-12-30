@@ -67,7 +67,10 @@
   One listener spans the whole attach, so a signal that arrives just as the start completes is not lost, and none stays behind afterwards.
   A second signal within two seconds is ignored: before, two quick ones could end the command while it was closing the recording, and the
   next attach then refused the store. A later one still ends a start or a close that hangs. `endo harness attach --prompt` without
-  `--control` now also closes and reports on Ctrl-C.
+  `--control` now also closes and reports on Ctrl-C. With `--control --prompt`, a signal that arrives while the control endpoint is starting
+  is seen before the prompt is sent. After a signal, a Pi that no longer answers is stopped at once when the session was only just
+  starting, and otherwise after five seconds, instead of being waited for up to about a minute. A Pi that still answers keeps its usual
+  time to end.
 
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a

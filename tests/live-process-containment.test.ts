@@ -5,7 +5,7 @@
 // Real containment needs a systemd user manager (this suite detects one and says so when it skips); GitHub's runners have none, so
 // there only the uncontained reproduction, the reporting and the end-to-end attach in its uncontained form run.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type ProcessCleanupV0, ProcessGroupV0, type ProcessScopeV0 } from "../adapters/rpc-jsonl/process-group.ts";
 import { RpcConnectionV0 } from "../adapters/rpc-jsonl/rpc-connection.ts";
 import { detectContainmentV0, liveScopesV0, liveScopeV0, stopScopeV0 } from "../adapters/sandbox/containment.ts";
+import { harnessAttachCommand } from "../cli/harness.ts";
 import { describeProcessCleanupV0, liveContainmentV0 } from "../cli/process-cleanup.ts";
 import { fakePiEnv, installFakePi } from "./fixtures/fake-pi/install.ts";
 
@@ -494,4 +495,154 @@ describe.runIf(linux)("F-02: SIGINT or SIGTERM while Pi is starting (fake Pi tha
 					}
 				}
 			}, 90_000);
+});
+
+// F230-01, F230-02 and F230-04 of the independent review of #230 (30 December 2026): one listener has to span the whole attach. A signal
+// that is waiting when its listener is removed is lost, and a listener that goes with the first signal lets a quick second one end endo
+// while it is closing the recording, after which the next attach refuses the store.
+describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)", () => {
+	const REPORTED = /^harness: Pi (has exited; whether every|and every) process it started/m;
+	/** An attach, by default with its local checks already recorded, so that it goes straight to the session's own Pi. */
+	const attaching = (
+		scenario: string,
+		args: string[],
+		{ recorded = true, installed = "" }: { recorded?: boolean; installed?: string } = {},
+	) => {
+		const install = installFakePi("1.0.0");
+		cleanup.push(() => install.remove());
+		const root = temp("endo-sig-");
+		const cwd = temp("endo-sig-cwd-");
+		const log = join(temp("endo-sig-log-"), "commands.log");
+		if (recorded) {
+			const checked = spawnSync(process.execPath, [CLI, "harness", "check", root, "--pi", install.bin], {
+				env: { ...process.env, ...fakePiEnv() },
+				encoding: "utf8",
+				timeout: 60_000,
+			});
+			expect(checked.status, checked.stderr).toBe(0);
+		}
+		if (installed !== "") install.setScenario(installed);
+		const attach = ["harness", "attach", root, "--pi", install.bin, "--cwd", cwd];
+		const child = spawn(process.execPath, [CLI, ...attach, ...args], {
+			env: { ...process.env, ...fakePiEnv({ FAKE_PI_SCENARIO: scenario, FAKE_PI_LOG: log }) },
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		let stderr = "";
+		child.stderr?.on("data", (chunk) => {
+			stderr += chunk;
+		});
+		cleanup.push(() => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		});
+		const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) =>
+			child.on("close", (code, signal) => done({ code, signal })),
+		);
+		return {
+			child,
+			install,
+			stderr: () => stderr,
+			received: (command: string) => existsSync(log) && readFileSync(log, "utf8").split("\n").includes(command),
+			/** How it ended, or null when it is still running after 15 s: the signal was lost. */
+			ended: () => Promise.race([closed, new Promise<null>((done) => setTimeout(done, 15_000, null))]),
+			/** The recording was left whole: an ordinary attach opens the same store again. */
+			expectAttachable: () => {
+				const next = spawnSync(process.execPath, [CLI, ...attach], {
+					env: { ...process.env, ...fakePiEnv() },
+					encoding: "utf8",
+					timeout: 60_000,
+				});
+				expect(next.status, next.stderr).toBe(0);
+			},
+		};
+	};
+
+	for (const signal of ["SIGINT", "SIGTERM"] as const)
+		it(`${signal} together with the answer that completes the open is not lost: nothing is served, the prompt is not sent, and the cleanup is reported`, async () => {
+			const hold = join(temp("endo-sig-hold-"), "answer");
+			const run = attaching(`hold-answer:get_entries:${hold}`, ["--control", "--prompt", "hello"]);
+			expect(await until(() => run.received("get_entries"), 30_000)).toBe(true);
+			// endo is stopped while the answer and the signal arrive, so it finds both at once however busy this host is.
+			run.child.kill("SIGSTOP");
+			writeFileSync(hold, "");
+			expect(await until(() => existsSync(`${hold}.sent`))).toBe(true);
+			run.child.kill(signal);
+			run.child.kill("SIGCONT");
+			expect(await run.ended()).toEqual({ code: 1, signal: null });
+			expect(run.stderr()).toContain(`${signal} while Pi was starting: the session was not opened`);
+			expect(run.stderr()).toMatch(REPORTED);
+			expect(run.stderr()).not.toContain("serving control at");
+			expect(run.received("prompt")).toBe(false);
+			run.expectAttachable();
+		}, 90_000);
+
+	for (const signal of ["SIGINT", "SIGTERM"] as const) {
+		it(`two ${signal} in quick succession while Pi is starting: the start is still closed and reported, and the store can be attached again`, async () => {
+			const run = attaching("hang-on:get_state", ["--control"]);
+			expect(await until(() => run.received("get_state"), 30_000)).toBe(true);
+			run.child.kill(signal);
+			await new Promise((done) => setTimeout(done, 5));
+			run.child.kill(signal);
+			expect(await run.ended()).toEqual({ code: 1, signal: null });
+			expect(run.stderr()).toMatch(REPORTED);
+			run.expectAttachable();
+		}, 90_000);
+
+		it(`two ${signal} in quick succession on a served session: it is still closed and reported, and the store can be attached again`, async () => {
+			const run = attaching("", ["--control"]);
+			expect(await until(() => run.stderr().includes("serving control at"), 30_000)).toBe(true);
+			run.child.kill(signal);
+			await new Promise((done) => setTimeout(done, 5));
+			run.child.kill(signal);
+			expect(await run.ended()).toEqual({ code: 0, signal: null });
+			expect(run.stderr()).toMatch(REPORTED);
+			run.expectAttachable();
+		}, 90_000);
+	}
+
+	it("a start that does not stop is still ended by a second Ctrl-C more than two seconds after the first", async () => {
+		const run = attaching("", ["--control"], { recorded: false, installed: "version-hang" });
+		expect(await until(() => existsSync(join(dirname(run.install.packageJson), "version-asked")), 30_000)).toBe(true);
+		run.child.kill("SIGINT");
+		await new Promise((done) => setTimeout(done, 2500));
+		expect(run.child.exitCode ?? run.child.signalCode).toBeNull();
+		const second = performance.now();
+		run.child.kill("SIGINT");
+		expect(await run.ended()).toEqual({ code: null, signal: "SIGINT" });
+		// By the signal, not because the version was answered (9 s after it was asked).
+		expect(performance.now() - second).toBeLessThan(3000);
+	}, 60_000);
+
+	it("Ctrl-C without --control while Pi has not answered --prompt closes the session and reports its cleanup", async () => {
+		const run = attaching("hang-on:prompt", ["--prompt", "hello"]);
+		expect(await until(() => run.received("prompt"), 30_000)).toBe(true);
+		run.child.kill("SIGINT");
+		expect(await run.ended()).toEqual({ code: 1, signal: null });
+		expect(run.stderr()).toContain("SIGINT while waiting for Pi: the session was closed");
+		expect(run.stderr()).toMatch(REPORTED);
+		run.expectAttachable();
+	}, 90_000);
+
+	it("an attach leaves no signal listener behind, however it ends, and has one of each while it runs", async () => {
+		const install = installFakePi("1.0.0");
+		cleanup.push(() => install.remove());
+		const root = temp("endo-sig-listeners-");
+		const cwd = temp("endo-sig-listeners-cwd-");
+		const counts = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+		const before = counts();
+		const args = [root, "--pi", install.bin, "--cwd", cwd];
+		await harnessAttachCommand(args);
+		expect(counts()).toEqual(before);
+
+		const served = harnessAttachCommand([...args, "--control"]);
+		const socket = join(root, "control", "pi.default", "endpoint.sock");
+		expect(await until(() => existsSync(socket), 30_000)).toBe(true);
+		expect(counts()).toEqual(before.map((count) => count + 1));
+		const close = spawn(process.execPath, [CLI, "steer", "close", root], { stdio: "ignore" });
+		await Promise.all([served, new Promise((done) => close.on("close", done))]);
+		expect(counts()).toEqual(before);
+
+		install.setScenario("refuse-get-state");
+		await expect(harnessAttachCommand(args)).rejects.toThrow();
+		expect(counts()).toEqual(before);
+	}, 90_000);
 });

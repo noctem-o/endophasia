@@ -27,7 +27,10 @@
 //                       message, is the request; a `read` tool call reads the file from the working directory, and its
 //                       content goes into the next request; abort drops the HTTP request),
 //                       system-variant (model-endpoint with a different system message: every request differs),
-//                       drop-queue (steer and follow_up are acknowledged as queued and never delivered)
+//                       drop-queue (steer and follow_up are acknowledged as queued and never delivered),
+//                       hold-answer:<command>:<file> (a persistent session's answer to that command waits until the file
+//                       exists; `<file>.sent` is written once the answer has left this process),
+//                       version-hang (`--version` writes `version-asked` beside the package.json and answers after 9 s)
 //   FAKE_PI_STEP_MS     delay between streamed run steps (default 20)
 //   FAKE_PI_TOOL_CALLS  a JSON array of { toolName, args, isError, resultText? } the first turn of each prompted run
 //                       calls, in order, before a second turn ends the run (any tool name; nothing is executed;
@@ -80,6 +83,10 @@ const scriptedToolCalls = process.env.FAKE_PI_TOOL_CALLS ? JSON.parse(process.en
 const argv = process.argv.slice(2);
 if (argv.includes("--version")) {
 	if (has("version-fail")) process.exit(3);
+	if (has("version-hang")) {
+		writeFileSync(join(packageDirectory, "version-asked"), "");
+		await new Promise((done) => setTimeout(done, 9000));
+	}
 	process.stdout.write(has("version-garbage") ? "pi build from source (dirty)\n" : `${nearestVersion()}\n`);
 	process.exit(0);
 }
@@ -547,6 +554,11 @@ async function handle(command) {
 		if (has("record-rpc-pid") && packageDirectory !== undefined)
 			writeFileSync(join(packageDirectory, "rpc-hung"), type);
 		return;
+	}
+	const hold = ephemeral ? undefined : option(`hold-answer:${type}:`);
+	if (hold !== undefined) {
+		while (!existsSync(hold)) await sleep(5);
+		setTimeout(() => process.stdout.write("", () => writeFileSync(`${hold}.sent`, "")), 20);
 	}
 	switch (type) {
 		case "get_state":

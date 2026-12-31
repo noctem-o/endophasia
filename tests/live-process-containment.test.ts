@@ -562,6 +562,12 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 				readdirSync(join(root, "pi-sessions", "pi.default"))
 					.map((file) => readFileSync(join(root, "pi-sessions", "pi.default", file), "utf8"))
 					.join("\n"),
+			/** How the store says that the session before the last one ended, as an attach that resumes it records it. */
+			previousEnd: () =>
+				readdirSync(root, { recursive: true, encoding: "utf8" })
+					.filter((file) => file.endsWith("events.log"))
+					.flatMap((file) => [...readFileSync(join(root, file), "utf8").matchAll(/"previousEnd":\s*"([^"]*)"/g)])
+					.at(-1)?.[1],
 			/** How it ended, or null when it is still running after 15 s: the signal was lost. */
 			ended: () => Promise.race([closed, new Promise<null>((done) => setTimeout(done, 15_000, null))]),
 			/** The recording was left whole: an ordinary attach opens the same store again. */
@@ -648,6 +654,8 @@ describe.runIf(linux)("F-02: one signal listener for the whole attach (fake Pi)"
 			expect(await run.ended()).toEqual({ code, signal: null });
 			expect(run.stderr()).toMatch(REPORTED);
 			run.expectAttachable();
+			// endo stopped Pi itself, so the recording must not call it a crash (F230F-01).
+			expect(run.previousEnd()).toBe("runtime-exited-expected");
 		}, 90_000);
 
 	it("Ctrl-C while an attach is already closing, with a Pi that does not answer the last read: that read is given up too", async () => {

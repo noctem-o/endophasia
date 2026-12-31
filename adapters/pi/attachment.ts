@@ -1535,8 +1535,11 @@ export class PiSessionAttachmentV0 {
 
 	async #close(skipCatchUp: boolean, giveUp?: AbortSignal): Promise<void> {
 		if (!skipCatchUp) {
-			// Whether Pi could be stopped is waited for, and reported, by the close below.
-			const stop = () => void this.#ownedClient?.terminate().catch(() => {});
+			// This end is ours, so it is recorded as expected. Whether Pi could be stopped is waited for, and reported, by the close below.
+			const stop = () => {
+				this.#closed = true;
+				void this.#ownedClient?.terminate().catch(() => {});
+			};
 			giveUp?.addEventListener("abort", stop, { once: true });
 			try {
 				await this.catchUp();

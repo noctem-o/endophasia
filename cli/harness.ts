@@ -22,6 +22,7 @@
 import { resolve } from "node:path";
 import { piAssessmentV0, renderPiAssessmentV0 } from "../adapters/pi/assessment.ts";
 import { type PiAttachmentOptionsV0, PiAttachmentV0 } from "../adapters/pi/attachment.ts";
+import { PiLocalChecksCancelledV0 } from "../adapters/pi/checks.ts";
 import { PiInterventionDeskV0 } from "../adapters/pi/intervention.ts";
 import { piVersionStandingV0 } from "../adapters/pi/version.ts";
 import { type EndoContainmentV0, liveScopeV0 } from "../adapters/sandbox/containment.ts";
@@ -117,6 +118,97 @@ function options(parsed: ParsedV0): PiAttachmentOptionsV0 {
 /** After the session closed: how each Pi it started, and what that Pi started, was cleaned up (never just "Pi exited"). */
 async function reportCleanup(session: { processCleanup(): Promise<Parameters<typeof describeProcessCleanupV0>[0]> }) {
 	for (const line of describeProcessCleanupV0(await session.processCleanup())) process.stderr.write(`${line}\n`);
+}
+
+/**
+ * Two turns of the event loop. A signal that reached this process while it was running synchronously is delivered in the next poll, and
+ * the first of these turns can end before that poll.
+ */
+async function deliverWaitingSignals(): Promise<void> {
+	for (let turn = 0; turn < 2; turn += 1) await new Promise<void>((done) => setImmediate(done));
+}
+
+/** A repeated signal this soon after the first belongs to the same request to stop (a key held down, a wrapper that sends its own). */
+const REPEATED_SIGNAL_MS = 2000;
+
+/**
+ * F-02: one SIGINT and SIGTERM listener for the whole of `attach`, from before Pi is first launched until everything is closed and
+ * reported. It is never handed over: a signal that is waiting in the event loop when its listener is removed is lost. The first signal
+ * abandons a start (`signal`) or ends a session (`requested`). A repeat within REPEATED_SIGNAL_MS is ignored, so it cannot end this
+ * process while the recording is being closed. A later one ends this process at once, so a close that hangs can still be ended.
+ */
+function attachSignalsV0(): {
+	signal: AbortSignal;
+	requested: Promise<void>;
+	readonly received: NodeJS.Signals | null;
+	stop(): void;
+} {
+	const controller = new AbortController();
+	let received: NodeJS.Signals | null = null;
+	let since = 0;
+	let done!: () => void;
+	const requested = new Promise<void>((resolved) => {
+		done = resolved;
+	});
+	const stop = () => {
+		process.removeListener("SIGINT", take);
+		process.removeListener("SIGTERM", take);
+	};
+	const take = (name: NodeJS.Signals) => {
+		if (received === null) {
+			received = name;
+			since = performance.now();
+			controller.abort();
+			done();
+		} else if (performance.now() - since > REPEATED_SIGNAL_MS) {
+			stop();
+			process.kill(process.pid, name);
+		}
+	};
+	process.on("SIGINT", take);
+	process.on("SIGTERM", take);
+	return {
+		signal: controller.signal,
+		requested,
+		get received() {
+			return received;
+		},
+		stop,
+	};
+}
+
+/** How long Pi has for the last read of a close once a signal has asked for the end; the read itself may take a minute. */
+const LAST_READ_AFTER_SIGNAL_MS = 5000;
+
+/** An orderly close. After a signal, also one that comes during the close, a Pi that does not answer the last read in time is stopped. */
+async function closeSessionV0(
+	session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>,
+	signals: ReturnType<typeof attachSignalsV0>,
+): Promise<void> {
+	const giveUp = new AbortController();
+	let limit: ReturnType<typeof setTimeout> | undefined;
+	let closed = false;
+	void signals.requested.then(() => {
+		if (!closed) limit = setTimeout(() => giveUp.abort(), LAST_READ_AFTER_SIGNAL_MS);
+	});
+	try {
+		await session.close(giveUp.signal);
+	} finally {
+		closed = true;
+		clearTimeout(limit);
+	}
+}
+
+/** The error an interrupted start ends with (a non-zero exit); a failure other than the cancellation itself is kept in it. */
+function startInterruptedV0(signal: NodeJS.Signals, launched: boolean, error: unknown): Error {
+	const cancelled =
+		error === null ||
+		error instanceof PiLocalChecksCancelledV0 ||
+		(error instanceof Error && error.message === "Pi session startup cancelled");
+	return new Error(
+		`${signal} while Pi was starting: the session was not opened, and nothing was served.${launched ? "" : " No Pi session process had been started."}${cancelled ? "" : ` The start also failed: ${error instanceof Error ? error.message : String(error)}`}`,
+		{ cause: error },
+	);
 }
 
 /** Print a notification to stderr as text. */
@@ -383,6 +475,8 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		profile !== "restricted" && mode === "everyday" && project === undefined && !parsed.flags.has("--prompt")
 			? prepareEverydayPiV0(selected)
 			: null;
+	// F-02: listening starts before Pi is first launched, and ends when everything is closed and reported.
+	const signals = attachSignalsV0();
 	try {
 		if (profile !== "none" && isolated === null) {
 			const seen = endoObserveProtectionV0(protection);
@@ -391,30 +485,41 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 					`--protection ${profile} cannot be observed as enforced on this host, so nothing was started. ${seen.limitations.join(" ")} Use --protection none (the default: the agent is not restricted) if that is acceptable.`,
 				);
 		}
-		const live = isolated === null ? await liveContainmentV0() : null;
-		for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
-		const pi = new PiAttachmentV0({
-			...(isolated?.options ?? selected),
-			...(parsed.switches.has("--workbench") ? { workbenchRunGuard: true } : {}),
-			...(live?.containment == null
-				? {}
-				: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),
-		});
 		let identified!: Awaited<ReturnType<PiAttachmentV0["identify"]>>;
 		let checked!: Awaited<ReturnType<PiAttachmentV0["checkLocal"]>>;
 		let session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>;
+		let pi: PiAttachmentV0 | null = null;
 		try {
-			session = await pi.openSession(undefined, async () => {
-				identified = await pi.identify();
+			const live = isolated === null ? await liveContainmentV0() : null;
+			for (const note of live?.notes ?? []) process.stderr.write(`${note}\n`);
+			const attachment = new PiAttachmentV0({
+				...(isolated?.options ?? selected),
+				...(parsed.switches.has("--workbench") ? { workbenchRunGuard: true } : {}),
+				...(live?.containment == null
+					? {}
+					: { processScope: () => liveScopeV0(live.containment as EndoContainmentV0) }),
+			});
+			pi = attachment;
+			session = await attachment.openSession(signals.signal, async () => {
+				identified = await attachment.identify();
 				printNotificationV0(identified.notification);
-				checked = await pi.checkLocal();
+				checked = await attachment.checkLocal({ signal: signals.signal });
 				if (parsed.flags.has("--prompt")) process.stderr.write(`note: ${ENDO_PROMPT_COST_NOTICE_V0}\n`);
 			});
 		} catch (error) {
 			// A start that failed after launching Pi still reports what it left (Codex, #133), then fails as before.
-			const failed = pi.failedStartCleanup();
+			const failed = pi?.failedStartCleanup() ?? null;
 			if (failed !== null) await reportCleanup({ processCleanup: () => failed });
+			if (signals.received !== null) throw startInterruptedV0(signals.received, failed !== null, error);
 			throw error;
+		}
+		// The end of an open is one synchronous stretch: a signal that came during it is seen here, before anything is served or sent.
+		await deliverWaitingSignals();
+		if (signals.received !== null) {
+			// The signal came as the open completed: Pi is stopped and reported like in an interrupted start, without a last read.
+			await session.terminate();
+			await reportCleanup(session);
+			throw startInterruptedV0(signals.received, true, null);
 		}
 		if (isolated !== null) {
 			try {
@@ -433,7 +538,7 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 			}
 		}
 		if (parsed.switches.has("--control"))
-			return await attachWithControl(parsed, identified.change, checked.state, session, {
+			return await attachWithControl(parsed, identified.change, checked.state, session, signals, {
 				mode,
 				profile,
 				protection,
@@ -445,12 +550,19 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		let settled: boolean | null = null;
 		try {
 			const prompt = parsed.flags.get("--prompt");
-			if (prompt !== undefined) {
-				disposition = await session.prompt(prompt);
-				settled = await session.waitForSettled(wait);
+			if (prompt !== undefined && signals.received === null) {
+				const interrupted = signals.requested.then(() => {
+					throw new Error(`${signals.received} while waiting for Pi: the session was closed.`);
+				});
+				const answer = (async () => {
+					disposition = await session.prompt(prompt);
+					settled = await session.waitForSettled(wait, signals.signal);
+				})();
+				answer.catch(() => {});
+				await Promise.race([answer, interrupted]);
 			}
 		} finally {
-			await session.close();
+			await closeSessionV0(session, signals);
 			await reportCleanup(session);
 		}
 		print({
@@ -462,7 +574,11 @@ async function attach(argv: readonly string[], everyday: boolean): Promise<void>
 		});
 		summarize(parsed, session.piSessionId, disposition === null ? null : { disposition, settled }, wait);
 	} finally {
-		await isolated?.dispose();
+		try {
+			await isolated?.dispose();
+		} finally {
+			signals.stop();
+		}
 	}
 }
 
@@ -476,6 +592,7 @@ async function attachWithControl(
 	change: unknown,
 	state: unknown,
 	session: Awaited<ReturnType<PiAttachmentV0["openSession"]>>,
+	signals: ReturnType<typeof attachSignalsV0>,
 	control: {
 		mode: EndoInteractionModeV0;
 		profile: EndoProtectionProfileV0;
@@ -492,18 +609,6 @@ async function attachWithControl(
 	let workbench: WorkbenchHandleV0 | null = null;
 	// "unanswered": the prompt was sent and the session was ended before Pi answered it. Null: none was sent.
 	let disposition: string | null = null;
-	// Before anything says the session is ready: until these exist, a signal ends this process at once, the recording keeps
-	// the session as "idle", and nothing says what became of Pi's processes.
-	// Each signal is taken once, so a second Ctrl-C still ends a close that hangs.
-	let stopped = false;
-	const signalled = new Promise<void>((done) => {
-		const stop = () => {
-			stopped = true;
-			done();
-		};
-		process.once("SIGINT", stop);
-		process.once("SIGTERM", stop);
-	});
 	try {
 		server = await startEndoControlServerV0(parsed.root, desk, session.owner.attachment);
 		if (parsed.switches.has("--workbench"))
@@ -520,10 +625,16 @@ async function attachWithControl(
 				...(control.maxSends === undefined ? {} : { maxSends: control.maxSends }),
 				...(control.confirm === undefined ? {} : { confirm: control.confirm }),
 			});
+		// Starting to serve does not let a waiting signal in: one that came meanwhile is seen here, before the prompt is sent.
+		await deliverWaitingSignals();
+		if (signals.received !== null) {
+			await session.terminate();
+			throw startInterruptedV0(signals.received, true, null);
+		}
 		process.stderr.write(`serving control at ${server.path} (endo steer … ${parsed.root})\n`);
 		const prompt = parsed.flags.get("--prompt");
-		const ended = Promise.race([server.closeRequested, signalled]);
-		if (prompt !== undefined && !stopped) {
+		const ended = Promise.race([server.closeRequested, signals.requested]);
+		if (prompt !== undefined && signals.received === null) {
 			const answer = session.prompt(prompt);
 			// Closing the session fails a prompt Pi has not answered; by then nothing waits for it.
 			answer.catch(() => {});
@@ -534,7 +645,7 @@ async function attachWithControl(
 	} finally {
 		await workbench?.stop();
 		await server?.close();
-		await session.close();
+		await closeSessionV0(session, signals);
 		await reportCleanup(session);
 	}
 	print({

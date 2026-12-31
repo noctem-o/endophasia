@@ -59,6 +59,18 @@
   it was ready before it listened for signals, and with `--prompt` it did not listen until Pi had answered, for up to a minute. Ctrl-C in
   that time left the session recorded as `idle` and printed no cleanup report. It now listens first, and a prompt Pi had not answered is
   reported as `unanswered`.
+- **Ctrl-C or SIGTERM while Pi is still starting ends the start properly** (`endo harness attach`, `endo develop`; F-02 of
+  ENDOPHASIA-INDEPENDENT-AUDIT-003). Before the session was open (while Pi had not answered `get_state`, in the automatic local check or
+  in the session's own start) the command listened for no signal, so it died by the signal with no exit code and no cleanup report. It
+  now listens from before Pi is first launched: the start is abandoned, the Pi it launched is ended, its cleanup is reported like a later
+  Ctrl-C's, and the command exits 1, saying the session was not opened.
+  One listener spans the whole attach, so a signal that arrives just as the start completes is not lost, and none stays behind afterwards.
+  A second signal within two seconds is ignored: before, two quick ones could end the command while it was closing the recording, and the
+  next attach then refused the store. A later one still ends a start or a close that hangs. `endo harness attach --prompt` without
+  `--control` now also closes and reports on Ctrl-C. With `--control --prompt`, a signal that arrives while the control endpoint is starting
+  is seen before the prompt is sent. After a signal, a Pi that no longer answers is stopped at once when the session was only just
+  starting, and otherwise after five seconds, instead of being waited for up to about a minute. A Pi that still answers keeps its usual
+  time to end.
 
 ### Added
 - **DEVELOP Field: Tempest** (experimental, opt-in). A separate lazy WebGL2 sky, rain and distant intracloud lightning, with a

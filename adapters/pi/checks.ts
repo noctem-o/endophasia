@@ -19,6 +19,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EndoConformanceClassificationV0 } from "../../protocol/evaluation.ts";
+import type { ProcessCleanupV0 } from "../rpc-jsonl/process-group.ts";
 import type { RpcEventV0 } from "../rpc-jsonl/rpc-connection.ts";
 import type { PiCheckDefinitionV0 } from "./evidence.ts";
 import { PiRpcClientV0, type PiRpcLaunchOptionsV0, PiRpcRefusalV0, type PiSessionEntryV0 } from "./rpc.ts";
@@ -347,10 +348,24 @@ export interface PiLocalCheckOptionsV0 {
 	/** Defaults to a fresh empty scratch directory, removed afterwards. */
 	readonly cwd?: string;
 	readonly requestTimeoutMs?: number;
+	/** Abandons the checks: the check's Pi is ended at once and PiLocalChecksCancelledV0 is thrown; nothing is returned to record. */
+	readonly signal?: AbortSignal;
+}
+
+/** The local checks were abandoned through their signal. `cleanup` says how the check's Pi was ended (empty: none was started). */
+export class PiLocalChecksCancelledV0 extends Error {
+	readonly cleanup: readonly ProcessCleanupV0[];
+	constructor(cleanup: readonly ProcessCleanupV0[]) {
+		super("Pi local checks cancelled");
+		this.name = "PiLocalChecksCancelledV0";
+		this.cleanup = cleanup;
+	}
 }
 
 /** Run the automatic local protocol checks in one ephemeral, offline, tool-less Pi process. */
 export async function runPiLocalChecksV0(options: PiLocalCheckOptionsV0): Promise<PiCheckRunV0[]> {
+	const { signal } = options;
+	if (signal?.aborted) throw new PiLocalChecksCancelledV0([]);
 	const scratch = options.cwd ?? mkdtempSync(join(tmpdir(), "endo-pi-local-"));
 	const recorder = new Recorder({
 		executable: options.executable,
@@ -364,6 +379,9 @@ export async function runPiLocalChecksV0(options: PiLocalCheckOptionsV0): Promis
 	});
 	const runs: PiCheckRunV0[] = [];
 	const take = (from: number) => recorder.transcript.slice(from);
+	// F-02: a check stalled on a Pi that does not answer is abandoned at once, not after each request's timeout.
+	const abandon = () => void recorder.client.terminate().catch(() => {});
+	signal?.addEventListener("abort", abandon, { once: true });
 	try {
 		const client = recorder.client;
 		// --- state ---
@@ -684,9 +702,11 @@ export async function runPiLocalChecksV0(options: PiLocalCheckOptionsV0): Promis
 			});
 		}
 	} finally {
+		signal?.removeEventListener("abort", abandon);
 		await recorder.close();
 		if (options.cwd === undefined) rmSync(scratch, { recursive: true, force: true });
 	}
+	if (signal?.aborted) throw new PiLocalChecksCancelledV0([await recorder.client.connection.cleanup()]);
 	return runs;
 }
 
